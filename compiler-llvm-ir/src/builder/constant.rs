@@ -962,6 +962,7 @@ pub struct ConstantExtraDataTrail {
 impl ConstantExtraDataTrail {
     /// The next `len` raw words, writable in place (convert with [`ExtraWord`]).
     // zig: Builder.zig:13277 nextMut
+    #[allow(dead_code)] // Unused upstream as well; ported like every other fn.
     pub(crate) fn next_mut<'a>(&mut self, len: u32, builder: &'a mut Builder) -> &'a mut [u32] {
         let mut trail = ExtraDataTrail { index: self.index };
         let items = trail.next_mut(len, &mut builder.constant_extra);
@@ -3327,7 +3328,7 @@ mod tests {
 
     #[test]
     fn conv_tag_unreachable_pairs() {
-        use ConstantCastSignedness::{Signed as S, Unneeded as N, Unsigned as U};
+        use ConstantCastSignedness::{Signed as S, Unneeded as N};
         // Same type, equal widths, unneeded signedness where one is required,
         // and pairs with no conversion.
         assert!(conv_tag_panics(N, Type::I32, N, Type::I32));

@@ -629,7 +629,12 @@ def emit(root):
     w('        assert_eq!(ModuleBlockTypeBlockSimple::OPS, &[AbbrevOp::Vbr(4)]);\n')
     w('    }\n')
     w('}\n')
-    return ''.join(out)
+    text = ''.join(out)
+    # Private op constants ir.zig declares but never uses stay, marked.
+    for name in re.findall(r'^const (\w+): AbbrevOp', text, re.M):
+        if len(re.findall(r'\b' + name + r'\b', text)) == 1:
+            text = text.replace(f'const {name}: AbbrevOp', f'#[allow(dead_code)] // Unused in ir.zig as well.\nconst {name}: AbbrevOp')
+    return text
 
 
 if __name__ == '__main__':

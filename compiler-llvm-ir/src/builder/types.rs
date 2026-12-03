@@ -101,31 +101,31 @@ crate::zig_enum! {
     /// simple type.
     pub enum TypeSimple: u8, bits = 5 {
         /// `Code.VOID`
-        Void = 2 => "void",
+        Void = TypeSimpleCode::Void as u8 => "void",
         /// `Code.HALF`
-        Half = 10 => "half",
+        Half = TypeSimpleCode::Half as u8 => "half",
         /// `Code.BFLOAT`
-        Bfloat = 23 => "bfloat",
+        Bfloat = TypeSimpleCode::Bfloat as u8 => "bfloat",
         /// `Code.FLOAT`
-        Float = 3 => "float",
+        Float = TypeSimpleCode::Float as u8 => "float",
         /// `Code.DOUBLE`
-        Double = 4 => "double",
+        Double = TypeSimpleCode::Double as u8 => "double",
         /// `Code.FP128`
-        Fp128 = 14 => "fp128",
+        Fp128 = TypeSimpleCode::Fp128 as u8 => "fp128",
         /// `Code.X86_FP80`
-        X86Fp80 = 13 => "x86_fp80",
+        X86Fp80 = TypeSimpleCode::X86Fp80 as u8 => "x86_fp80",
         /// `Code.PPC_FP128`
-        PpcFp128 = 15 => "ppc_fp128",
+        PpcFp128 = TypeSimpleCode::PpcFp128 as u8 => "ppc_fp128",
         /// `Code.X86_AMX`
-        X86Amx = 24 => "x86_amx",
+        X86Amx = TypeSimpleCode::X86Amx as u8 => "x86_amx",
         /// `Code.X86_MMX`
-        X86Mmx = 17 => "x86_mmx",
+        X86Mmx = TypeSimpleCode::X86Mmx as u8 => "x86_mmx",
         /// `Code.LABEL`
-        Label = 5 => "label",
+        Label = TypeSimpleCode::Label as u8 => "label",
         /// `Code.TOKEN`
-        Token = 22 => "token",
+        Token = TypeSimpleCode::Token as u8 => "token",
         /// `Code.METADATA`
-        Metadata = 16 => "metadata",
+        Metadata = TypeSimpleCode::Metadata as u8 => "metadata",
     }
 }
 
@@ -1204,6 +1204,7 @@ impl TypeExtraDataTrail {
     /// `nextMut`: the next `len` raw words, writable in place (convert with
     /// [`crate::intern::ExtraWord`]).
     // zig: Builder.zig:12335 nextMut
+    #[allow(dead_code)] // Unused upstream as well; ported like every other fn.
     pub(crate) fn next_mut<'a>(&mut self, len: u32, builder: &'a mut Builder) -> &'a mut [u32] {
         let mut trail = crate::intern::ExtraDataTrail { index: self.index };
         let items = trail.next_mut(len, &mut builder.type_extra);

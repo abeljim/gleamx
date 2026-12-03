@@ -19,6 +19,7 @@ pub const MAGIC: u32 = 0xdec04342;
 const VALUE_ABBREV: AbbrevOp = AbbrevOp::Vbr(6);
 const VALUE_ARRAY_ABBREV: AbbrevOp = AbbrevOp::ArrayVbr(6);
 const CONSTANT_ABBREV: AbbrevOp = AbbrevOp::Vbr(6);
+#[allow(dead_code)] // Unused in ir.zig as well.
 const CONSTANT_ARRAY_ABBREV: AbbrevOp = AbbrevOp::ArrayVbr(6);
 const METADATA_ABBREV: AbbrevOp = AbbrevOp::Vbr(16);
 const METADATA_ARRAY_ABBREV: AbbrevOp = AbbrevOp::ArrayVbr(16);

@@ -5,8 +5,6 @@
 
 use super::*;
 
-use std::fmt::Write as _;
-
 use indexmap::IndexMap;
 
 /// `if (need_newline) try w.writeByte('\n') else need_newline = true;`: the

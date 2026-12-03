@@ -1342,6 +1342,7 @@ impl FunctionExtraDataTrail {
     /// The next `len` raw words, writable in place (Zig returns `[]Item`;
     /// convert with [`ExtraWord`]).
     // zig: Builder.zig:6371 nextMut
+    #[allow(dead_code)] // Unused upstream as well; ported like every other fn.
     pub(crate) fn next_mut<'a>(&mut self, len: u32, function: &'a mut Function) -> &'a mut [u32] {
         let mut trail = ExtraDataTrail { index: self.index };
         let items = trail.next_mut(len, &mut function.extra);

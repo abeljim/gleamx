@@ -39,10 +39,13 @@ pub type DataLayoutPrimitiveSpecBitWidth = u32;
 pub type DataLayoutPrimitiveSpecMap =
     IndexMap<DataLayoutPrimitiveSpecBitWidth, DataLayoutPrimitiveSpec>;
 
-/// `DataLayout.PrimitiveSpec.Context`.
+/// `DataLayout.PrimitiveSpec.Context`. Unused: the `bit_width` key of
+/// [`DataLayoutPrimitiveSpecMap`] hashes and compares exactly as it does.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub(crate) struct DataLayoutPrimitiveSpecContext;
 
+#[allow(dead_code)]
 impl DataLayoutPrimitiveSpecContext {
     // zig: Builder.zig:403 hash
     pub fn hash(&self, spec: DataLayoutPrimitiveSpec) -> u32 {

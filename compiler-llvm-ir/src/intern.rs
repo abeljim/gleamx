@@ -241,7 +241,7 @@ macro_rules! extra_data {
             const LEN: usize = { let names: &[&str] = &[$(stringify!($field)),*]; names.len() };
 
             fn from_extra(extra: &[u32]) -> Self {
-                let mut words = extra[..Self::LEN].iter().copied();
+                let words = &mut extra[..Self::LEN].iter().copied();
                 $(
                     let $field = <$fty as $crate::intern::ExtraWord>::from_word(
                         words.next().unwrap(),

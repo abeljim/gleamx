@@ -1295,6 +1295,7 @@ impl<'a> WipFunction<'a> {
             args,
             name,
             false,
+            // zig: reference/Builder.zig:7479 call (Roc addition)
             false,
         )
     }
@@ -1433,6 +1434,7 @@ impl<'a> WipFunction<'a> {
             &[cond],
             b"",
             true,
+            // zig: reference/Builder.zig:7585 callIntrinsicAssumeCold (Roc addition)
             false,
         )
     }
@@ -2403,6 +2405,7 @@ impl<'a> WipFunction<'a> {
         name: Option<&[u8]>,
         instruction: WipFunctionInstruction,
     ) -> FunctionInstructionIndex {
+        // zig: reference/Builder.zig:8504 addInst (Roc addition)
         self.add_inst_inner(name, instruction, false)
     }
 
