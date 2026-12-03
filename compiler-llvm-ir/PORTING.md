@@ -223,7 +223,8 @@ General:
   Unquoted raw string output goes through `String::from_utf8_lossy` because
   `fmt::Write` is UTF-8 only (escaped output is ASCII and unaffected).
 - Floating-point constants: f16 as `u16` bits, f80 and f128 as `u128` bit
-  patterns; `comptime_float` parameters are `f64`.
+  patterns. A `comptime_float` parameter is either an `f64` (the convenient
+  entry point) or a `ComptimeFloat` (see `constant.rs` below).
 - `dump`/`printToFile`/`printToFilePath` take `std::io::Write`/`Path` instead
   of `Io.File`/`Io.Dir` and a buffer.
 
@@ -279,11 +280,24 @@ Per region:
   (`"{s}.{d}"` via `strtabStringFmtAssumeCapacity`/`fmtAssumeCapacity`) are
   built by appending the name's raw bytes and `.{d}` and then interning the
   trailing string, so non-UTF-8 names stay byte-exact.
-- `constant.rs` (phase 2): `fpConst` takes `f64` for `comptime_float`. It
-  rounds to `half` (ties to even, by a local helper) and to `bfloat`/`float`
-  (`as f32`) and widens exactly to `fp128`/`x86_fp80`, so values not exactly
-  representable in `f64` carry `f64` precision in `fp128`/`x86_fp80`/
-  `ppc_fp128` constants instead of `comptime_float`'s `f128` precision.
+- `constant.rs`: `fpConst(ty, comptime val: comptime_float)` has three Rust
+  entry points. `fp_const(ty, f64)` is `fpConst` for a `comptime_float` that
+  is exactly an `f64`. `fp_const_f128(ty, ComptimeFloat)` keeps Zig's full
+  `f128` precision: `ComptimeFloat` (`builder/comptime_float.rs`, a Rust-only
+  model of `comptime_float`) is an `f128` built from a Zig float literal
+  (`ComptimeFloat::parse`, decimal or hex, rounded like
+  `std.fmt.parseFloat(f128, ...)`), from a `(negative, exponent, mantissa)`
+  triple, from `f128` bits or from an `f64`, and its `to_f16_bits`/`to_f32`/
+  `to_f64`/`to_f80_bits` are `@floatCast` from `f128` (to nearest, ties to
+  even, computed exactly with big integers); `fp_const` goes through it.
+  `fp_const_bits(ty, u128)` takes the target format's raw bits for every
+  float type (exact), next to the per-kind constructors (`half_const` ...
+  `ppc_fp128_const`, also exact). As in Zig, `ppc_fp128` gets
+  `.{ @as(f64, val), -0.0 }` and `bfloat` goes through `f32`. Reference bits
+  for literals that need `f128` precision (double rounding through `f64`
+  would differ), ties, overflow and subnormals of every format come from
+  `scripts/zig-probes/fp_const_f128.zig`, checked in as
+  `fp_const_f128.expected`.
 - Reference values for the phase 2 type/constant/global tests come from
   `scripts/zig-probes/types_constants_globals.zig`; its output is checked in as
   `types_constants_globals.expected` and compared section by section.

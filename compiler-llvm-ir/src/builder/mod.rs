@@ -15,6 +15,7 @@ use crate::intern::InternMap;
 
 pub mod attribute;
 pub mod bitcode;
+pub mod comptime_float;
 pub mod constant;
 pub mod data_layout;
 pub mod function;
@@ -30,6 +31,7 @@ pub mod wip;
 
 pub use self::attribute::*;
 pub use self::bitcode::*;
+pub use self::comptime_float::*;
 pub use self::constant::*;
 pub use self::data_layout::*;
 pub use self::function::*;
