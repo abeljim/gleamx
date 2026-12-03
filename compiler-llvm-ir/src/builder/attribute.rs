@@ -1397,7 +1397,7 @@ crate::zig_enum! {
 
 impl AttributeMemory {
     // zig: Builder.zig:2565 all
-    pub(crate) fn all(effect: AttributeMemoryEffect) -> AttributeMemory {
+    pub fn all(effect: AttributeMemoryEffect) -> AttributeMemory {
         AttributeMemory {
             argmem: effect,
             inaccessiblemem: effect,
@@ -1728,7 +1728,7 @@ pub struct FunctionAttributesWip {
 
 impl FunctionAttributesWip {
     // zig: Builder.zig:2667 deinit
-    pub fn deinit(&mut self, builder: &Builder) {
+    pub fn deinit(&mut self, _builder: &Builder) {
         self.maps = Vec::new();
     }
 
@@ -1861,6 +1861,7 @@ impl FunctionAttributesWip {
     }
 
     // zig: Builder.zig:2774 ensureTotalLength
+    #[allow(dead_code)] // Unused upstream as well; ported like every other fn.
     pub(crate) fn ensure_total_length(&mut self, new_len: usize) {
         let Some(additional) = new_len.checked_sub(self.maps.len()) else {
             return;

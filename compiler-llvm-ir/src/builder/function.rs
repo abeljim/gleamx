@@ -19,6 +19,9 @@ pub struct Function {
     pub attributes: FunctionAttributes,
     /// Zig default: `.none`.
     pub section: String,
+    /// Zig default: `.none`.
+    // zig: reference/Builder.zig:5387 Function.comdat (Roc addition)
+    pub comdat: ComdatIndex,
     /// Zig default: `.default`.
     pub alignment: Alignment,
     pub blocks: Vec<FunctionBlock>,
@@ -42,6 +45,7 @@ impl Function {
             call_conv: CallConv::DEFAULT,
             attributes: FunctionAttributes::NONE,
             section: String::NONE,
+            comdat: ComdatIndex::NONE,
             alignment: Alignment::DEFAULT,
             blocks: Vec::new(),
             instructions: Vec::new(),
@@ -117,6 +121,11 @@ impl FunctionIndex {
     // zig: Builder.zig:5358 setCallConv
     pub fn set_call_conv(self, call_conv: CallConv, builder: &mut Builder) {
         self.ptr(builder).call_conv = call_conv;
+    }
+
+    // zig: reference/Builder.zig:5442 setComdat (Roc addition)
+    pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
+        self.ptr(builder).comdat = comdat;
     }
 
     // zig: Builder.zig:5362 setAttributes
@@ -1333,6 +1342,7 @@ impl FunctionExtraDataTrail {
     /// The next `len` raw words, writable in place (Zig returns `[]Item`;
     /// convert with [`ExtraWord`]).
     // zig: Builder.zig:6371 nextMut
+    #[allow(dead_code)] // Unused upstream as well; ported like every other fn.
     pub(crate) fn next_mut<'a>(&mut self, len: u32, function: &'a mut Function) -> &'a mut [u32] {
         let mut trail = ExtraDataTrail { index: self.index };
         let items = trail.next_mut(len, &mut function.extra);

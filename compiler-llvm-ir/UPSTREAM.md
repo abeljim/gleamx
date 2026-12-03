@@ -272,9 +272,15 @@ When a new Zig release (or a new Roc commit) changes the builder:
    fixed upstream). Add cases for any new API.
 6. **Rust port.** Port the same upstream diff hunk by hunk into the modules
    `PORTING.md` maps each region of `Builder.zig` to (it uses upstream line
-   numbers; update its table), then the Roc hunks. Transcribe any new oracle
-   cases. `cargo test -p compiler-llvm-ir` must reproduce every golden byte for
-   byte.
+   numbers; update its table), then the Roc hunks, marked
+   `// zig: reference/<File>.zig:<line> <name> (Roc addition)` (update those
+   line numbers too; `scripts/port_inventory.py` checks them). Regenerate
+   `src/ir.rs` with `scripts/gen_ir.py oracle/reference/ir.zig`. Transcribe any
+   new oracle cases into `tests/golden_print.rs`, which compares `.ll` and
+   `.bc`, and run `tests/golden_bitcode/harness/run.sh diff <dir>` with
+   `TOBITCODE_DIFF_DIR=<dir> cargo test -p compiler-llvm-ir reference_dumps -- --ignored`,
+   which checks `to_bitcode` on every case. `cargo test -p compiler-llvm-ir`
+   must reproduce every golden byte for byte.
 
 ## Compile step (`src/compile/`, `llvm-shim/`)
 

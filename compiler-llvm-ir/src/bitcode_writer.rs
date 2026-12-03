@@ -27,7 +27,6 @@ use crate::builder::{
     Constant, FunctionAttributes, Metadata, MetadataOptional, MetadataString,
     MetadataStringOptional, Value,
 };
-use crate::packed::PackedField;
 
 /// The types whose width is only known at runtime, keying
 /// [`BitcodeWriter::widths`]. Upstream's `toBitcode` instantiates

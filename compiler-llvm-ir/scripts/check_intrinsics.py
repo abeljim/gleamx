@@ -3,7 +3,10 @@
 
 Usage (from compiler-llvm-ir/):
 
-    python3 scripts/check_intrinsics.py ../../tools/upstream/Builder.zig [intrinsic.rs]
+    python3 scripts/check_intrinsics.py oracle/reference/Builder.zig [intrinsic.rs]
+
+(the reference adds Roc's `lifetime.start`/`lifetime.end`; upstream's
+`../../tools/upstream/Builder.zig` lacks them).
 
 Parses upstream's `Intrinsic` enum and `Intrinsic.signatures` table
 (`std.enums.EnumArray(Intrinsic, Signature).init(.{ ... })`) with a small

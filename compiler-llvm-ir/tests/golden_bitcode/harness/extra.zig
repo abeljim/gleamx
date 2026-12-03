@@ -1,8 +1,9 @@
-//! Extra cases for toBitcode branches the adapted oracle cases miss.
+//! Extra cases for toBitcode branches the oracle cases miss. Copied next to
+//! the oracle cases by `run.sh diff`, so `common.zig` is the oracle's.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Builder = std.zig.llvm.Builder;
+const Builder = @import("../reference/Builder.zig");
 const common = @import("common.zig");
 
 fn global(b: *Builder, name: []const u8, init: Builder.Constant) !void {

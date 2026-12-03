@@ -20,6 +20,39 @@ pub struct Options<'a> {
     /// Zig default: empty.
     pub name: &'a [u8],
     pub target: &'a Target,
+    /// Overrides the target triple derived from `target` when non-empty.
+    /// Zig default: empty.
+    // zig: reference/Builder.zig:115 Options.triple (Roc addition)
+    pub triple: &'a [u8],
+    /// Overrides the data layout derived from `target` when non-empty.
+    /// Zig default: empty.
+    // zig: reference/Builder.zig:117 Options.data_layout (Roc addition)
+    pub data_layout: &'a [u8],
+    /// DWARF source language code for compile units. Upstream hardcodes C99;
+    /// Roc uses 0x49 (DW_LANG_Roc).
+    /// Zig default: `std.dwarf.LANG.C99` ([`DW_LANG_C99`]).
+    // zig: reference/Builder.zig:120 Options.dwarf_source_language (Roc addition)
+    pub dwarf_source_language: u16,
+}
+
+/// `std.dwarf.LANG.C99`, the default `Options.dwarf_source_language`.
+pub const DW_LANG_C99: u16 = 0x0c;
+
+impl<'a> Options<'a> {
+    /// `.{ .target = target }`: the options with every Zig field default
+    /// (`strip = true`, no name, no triple or data layout override, C99 as
+    /// the DWARF source language). Override fields with struct update syntax:
+    /// `Options { strip: false, ..Options::new(&target) }`.
+    pub fn new(target: &'a Target) -> Options<'a> {
+        Options {
+            strip: true,
+            name: &[],
+            target,
+            triple: &[],
+            data_layout: &[],
+            dwarf_source_language: DW_LANG_C99,
+        }
+    }
 }
 
 impl Builder {

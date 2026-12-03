@@ -11,7 +11,7 @@
 //! of the output and compare it with the `.expected` file.
 
 const std = @import("std");
-const Builder = std.zig.llvm.Builder;
+const Builder = @import("llvm_builder");
 const Type = Builder.Type;
 const Constant = Builder.Constant;
 const print = std.debug.print;

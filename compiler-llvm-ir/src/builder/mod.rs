@@ -15,6 +15,7 @@ use crate::intern::InternMap;
 
 pub mod attribute;
 pub mod bitcode;
+pub mod comptime_float;
 pub mod constant;
 pub mod data_layout;
 pub mod function;
@@ -30,6 +31,7 @@ pub mod wip;
 
 pub use self::attribute::*;
 pub use self::bitcode::*;
+pub use self::comptime_float::*;
 pub use self::constant::*;
 pub use self::data_layout::*;
 pub use self::function::*;
@@ -55,6 +57,9 @@ pub struct MetadataNamedValue {
 #[derive(Debug)]
 pub struct Builder {
     pub strip: bool,
+    /// DWARF source language code written into compile units (`Options.dwarf_source_language`).
+    // zig: reference/Builder.zig:43 dwarf_source_language (Roc addition)
+    pub dwarf_source_language: u16,
 
     pub source_filename: String,
     pub data_layout: DataLayout,
@@ -86,6 +91,8 @@ pub struct Builder {
     pub aliases: Vec<Alias>,
     pub variables: Vec<Variable>,
     pub functions: Vec<Function>,
+    // zig: reference/Builder.zig:75 comdats (Roc addition)
+    pub comdats: Vec<Comdat>,
 
     pub strtab_string_map: InternMap,
     pub strtab_string_indices: Vec<u32>,
@@ -126,6 +133,8 @@ impl Builder {
     pub fn init(options: Options<'_>) -> Builder {
         let mut self_ = Builder {
             strip: options.strip,
+            // zig: reference/Builder.zig:10274 init (Roc addition)
+            dwarf_source_language: options.dwarf_source_language,
 
             source_filename: String::NONE,
             data_layout: DataLayout {
@@ -166,6 +175,8 @@ impl Builder {
             aliases: Vec::new(),
             variables: Vec::new(),
             functions: Vec::new(),
+            // zig: reference/Builder.zig:10315 init (Roc addition)
+            comdats: Vec::new(),
 
             strtab_string_map: InternMap::new(),
             strtab_string_indices: Vec::new(),
@@ -194,7 +205,13 @@ impl Builder {
 
         let llvm_triple = Builder::triple_for_target(options.target);
         self_.target_triple = self_.string(&llvm_triple);
-        let data_layout_string = self_.string(DataLayout::string_for_target(options.target));
+        // zig: reference/Builder.zig:10346 init (Roc addition)
+        let data_layout = if !options.data_layout.is_empty() {
+            options.data_layout
+        } else {
+            DataLayout::string_for_target(options.target)
+        };
+        let data_layout_string = self_.string(data_layout);
         self_.data_layout = DataLayout::parse_string(data_layout_string, &mut self_);
 
         self_.strtab_string_indices.push(0);
@@ -202,6 +219,11 @@ impl Builder {
 
         if !options.name.is_empty() {
             self_.source_filename = self_.string(options.name);
+        }
+
+        // zig: reference/Builder.zig:10357 init (Roc addition)
+        if !options.triple.is_empty() {
+            self_.target_triple = self_.string(options.triple);
         }
 
         {
@@ -285,6 +307,8 @@ impl Builder {
             function.deinit();
         }
         clear_and_free_vec(&mut self.functions);
+        // zig: reference/Builder.zig:10427 clearAndFree (Roc addition)
+        clear_and_free_vec(&mut self.comdats);
 
         self.strtab_string_map.clear_and_free();
         clear_and_free_vec(&mut self.strtab_string_indices);
@@ -317,11 +341,26 @@ impl Builder {
         }
     }
 
-    /// `finishModuleAsm`: takes the bytes written to an allocating writer as
-    /// the module assembly, terminating it with a newline.
+    /// Adds module-level inline assembly, ensuring the accumulated text ends with a newline.
+    ///
+    /// `aw` is the bytes written to an allocating writer. Successive calls
+    /// accumulate, separated by a newline (Roc addition; upstream replaces the
+    /// module assembly).
     // zig: Builder.zig:10174 finishModuleAsm
     pub fn finish_module_asm(&mut self, aw: Vec<u8>) {
-        self.module_asm = aw;
+        // zig: reference/Builder.zig:10508 finishModuleAsm (Roc addition)
+        if self.module_asm.is_empty() {
+            self.module_asm = aw;
+        } else {
+            if let Some(&last) = self.module_asm.last()
+                && last != b'\n'
+            {
+                self.module_asm.push(b'\n');
+            }
+
+            self.module_asm.extend_from_slice(&aw);
+        }
+
         if let Some(&last) = self.module_asm.last()
             && last != b'\n'
         {
@@ -348,7 +387,7 @@ mod tests {
         Builder::init(Options {
             strip: true,
             name: b"",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 
@@ -433,11 +472,46 @@ mod tests {
     #[test]
     fn finish_module_asm_appends_newline() {
         let mut b = builder();
-        b.finish_module_asm(b"nop".to_vec());
-        assert_eq!(b.module_asm, b"nop\n");
-        b.finish_module_asm(b"nop\n".to_vec());
-        assert_eq!(b.module_asm, b"nop\n");
         b.finish_module_asm(Vec::new());
         assert!(b.module_asm.is_empty());
+        b.finish_module_asm(b"nop".to_vec());
+        assert_eq!(b.module_asm, b"nop\n");
+    }
+
+    #[test]
+    fn finish_module_asm_accumulates() {
+        let mut b = builder();
+        b.finish_module_asm(b"a".to_vec());
+        b.finish_module_asm(b"b\n".to_vec());
+        assert_eq!(b.module_asm, b"a\nb\n");
+        b.finish_module_asm(b"c".to_vec());
+        assert_eq!(b.module_asm, b"a\nb\nc\n");
+        b.finish_module_asm(Vec::new());
+        assert_eq!(b.module_asm, b"a\nb\nc\n");
+    }
+
+    #[test]
+    fn init_applies_triple_data_layout_and_language_overrides() {
+        let target = x86_64_linux();
+        let b = Builder::init(Options {
+            triple: b"custom-triple",
+            data_layout: b"e-p:32:32",
+            dwarf_source_language: 0x49,
+            ..Options::new(&target)
+        });
+        assert_eq!(b.target_triple.slice(&b), Some(&b"custom-triple"[..]));
+        assert_eq!(b.data_layout.string_repr.slice(&b), Some(&b"e-p:32:32"[..]));
+        assert_eq!(b.dwarf_source_language, 0x49);
+        let defaults = builder();
+        assert_eq!(defaults.dwarf_source_language, DW_LANG_C99);
+    }
+
+    #[test]
+    fn clear_and_free_empties_comdats() {
+        let mut b = builder();
+        let name = b.strtab_string(b"c");
+        b.add_comdat(name, ComdatSelectionKind::Any);
+        b.clear_and_free();
+        assert!(b.comdats.is_empty());
     }
 }

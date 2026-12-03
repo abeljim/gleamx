@@ -211,6 +211,9 @@ macro_rules! zig_enum {
             )*
         }
 
+        // Every Zig enum gets the same helpers, like a derive; a crate-private
+        // enum need not use all of them.
+        #[allow(dead_code)]
         impl $name {
             /// `@bitSizeOf` of the Zig enum.
             pub const BITS: u32 = $bits;
@@ -252,7 +255,6 @@ macro_rules! zig_enum {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     crate::zig_enum! {
         enum Color: u8, bits = 2 {

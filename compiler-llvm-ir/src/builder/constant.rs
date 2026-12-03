@@ -962,6 +962,7 @@ pub struct ConstantExtraDataTrail {
 impl ConstantExtraDataTrail {
     /// The next `len` raw words, writable in place (convert with [`ExtraWord`]).
     // zig: Builder.zig:13277 nextMut
+    #[allow(dead_code)] // Unused upstream as well; ported like every other fn.
     pub(crate) fn next_mut<'a>(&mut self, len: u32, builder: &'a mut Builder) -> &'a mut [u32] {
         let mut trail = ExtraDataTrail { index: self.index };
         let items = trail.next_mut(len, &mut builder.constant_extra);
@@ -1112,106 +1113,6 @@ impl GepConstVectorInfo {
     }
 }
 
-/// The sign, biased exponent and fraction fields of an `f64`.
-fn constant_f64_fields(val: f64) -> (u64, u32, u64) {
-    let bits = val.to_bits();
-    (
-        bits >> 63,
-        ((bits >> 52) & 0x7ff) as u32,
-        bits & ((1 << 52) - 1),
-    )
-}
-
-/// `@as(f16, val)` for an `f64` value, as IEEE binary16 bits: rounds to
-/// nearest, ties to even. NaNs keep their top payload bits and are quieted.
-fn constant_f64_to_f16_bits(val: f64) -> u16 {
-    let (sign, exp, frac) = constant_f64_fields(val);
-    let sign = (sign as u16) << 15;
-    if exp == 0x7ff {
-        return if frac == 0 {
-            sign | 0x7c00
-        } else {
-            sign | 0x7e00 | (frac >> 42) as u16
-        };
-    }
-    if exp == 0 && frac == 0 {
-        return sign;
-    }
-    // `val` is `m * 2^e`.
-    let (m, e) = if exp == 0 {
-        (frac, -1074)
-    } else {
-        (frac | 1 << 52, exp as i32 - 1075)
-    };
-    let m_bits = 64 - m.leading_zeros() as i32;
-    // binary16 keeps 11 significant bits, the lowest of which is at least 2^-24.
-    let mut q_exp = (e + m_bits - 11).max(-24);
-    let shift = q_exp - e;
-    let mut q = if shift <= 0 {
-        m << -shift
-    } else if shift >= 64 {
-        0
-    } else {
-        let q = m >> shift;
-        let rem = m & ((1 << shift) - 1);
-        let half = 1u64 << (shift - 1);
-        if rem > half || (rem == half && q & 1 == 1) {
-            q + 1
-        } else {
-            q
-        }
-    };
-    if q >= 1 << 11 {
-        q >>= 1;
-        q_exp += 1;
-    }
-    if q < 1 << 10 {
-        // Subnormal (`q_exp` is -24).
-        return sign | q as u16;
-    }
-    let biased = q_exp + 25;
-    if biased >= 0x1f {
-        return sign | 0x7c00;
-    }
-    sign | (biased as u16) << 10 | (q as u16 & 0x3ff)
-}
-
-/// `@as(f128, val)` for an `f64` value (exact), as IEEE binary128 bits.
-fn constant_f64_to_f128_bits(val: f64) -> u128 {
-    let (sign, exp, frac) = constant_f64_fields(val);
-    let sign = (sign as u128) << 127;
-    let frac = frac as u128;
-    match exp {
-        0x7ff => sign | 0x7fff << 112 | frac << 60,
-        0 if frac == 0 => sign,
-        0 => {
-            // Subnormal `f64`: `frac * 2^-1074`, normal in binary128.
-            let p = 127 - frac.leading_zeros();
-            let biased = (p + 16383 - 1074) as u128;
-            sign | biased << 112 | ((frac << (112 - p)) & ((1 << 112) - 1))
-        }
-        _ => sign | ((exp + 16383 - 1023) as u128) << 112 | frac << 60,
-    }
-}
-
-/// `@as(f80, val)` for an `f64` value (exact), as x87 extended-precision bits
-/// (with the explicit integer bit).
-fn constant_f64_to_f80_bits(val: f64) -> u128 {
-    let (sign, exp, frac) = constant_f64_fields(val);
-    let sign = (sign as u128) << 79;
-    match exp {
-        0x7ff => sign | 0x7fff << 64 | 1 << 63 | (frac as u128) << 11,
-        0 if frac == 0 => sign,
-        0 => {
-            // Subnormal `f64`: `frac * 2^-1074`, normal in x87 format.
-            let p = 63 - frac.leading_zeros();
-            let biased = (p + 16383 - 1074) as u128;
-            sign | biased << 64 | (frac << (63 - p)) as u128
-        }
-        _ => sign | ((exp + 16383 - 1023) as u128) << 64 | 1 << 63 | (frac as u128) << 11,
-    }
-}
-
 impl Builder {
     // zig: Builder.zig:10560 intConst
     pub fn int_const(&mut self, ty: Type, value: impl Into<BigInt>) -> Constant {
@@ -1239,26 +1140,82 @@ impl Builder {
         self.big_int_const(ty, value).to_value()
     }
 
-    /// `comptime val: comptime_float` is modelled as `f64`. Zig coerces it to
-    /// each float type; the port rounds to `f16`/`f32` to nearest-even (as the
-    /// coercion does) and widens exactly to `f80`/`f128`.
+    /// `fpConst` for a `comptime_float` that is exactly an `f64` (the common
+    /// case: every `f64` is an `f128`). The conversion to `ty` rounds to
+    /// nearest, ties to even, exactly as Zig coerces the `comptime_float`;
+    /// see [`Builder::fp_const_f128`] for values that need `f128` precision
+    /// and [`Builder::fp_const_bits`] for a constant given by its bits.
     // zig: Builder.zig:10591 fpConst
     pub fn fp_const(&mut self, ty: Type, val: f64) -> Constant {
-        match ty {
-            Type::HALF => self.half_const(constant_f64_to_f16_bits(val)),
-            Type::BFLOAT => self.bfloat_const(val as f32),
-            Type::FLOAT => self.float_const(val as f32),
-            Type::DOUBLE => self.double_const(val),
-            Type::FP128 => self.fp128_const(constant_f64_to_f128_bits(val)),
-            Type::X86_FP80 => self.x86_fp80_const(constant_f64_to_f80_bits(val)),
-            Type::PPC_FP128 => self.ppc_fp128_const([val, -0.0]),
-            _ => unreachable!(),
-        }
+        self.fp_const_f128(ty, ComptimeFloat::from_f64(val))
     }
 
     // zig: Builder.zig:10604 fpValue
     pub fn fp_value(&mut self, ty: Type, value: f64) -> Value {
         self.fp_const(ty, value).to_value()
+    }
+
+    /// `fpConst` with Zig's full `comptime_float` precision: `val` is an
+    /// `f128` ([`ComptimeFloat::parse`] reads a Zig float literal into one,
+    /// as Zig does), coerced to `ty` by `@floatCast` (to nearest, ties to
+    /// even): `half`, `bfloat` (through `f32`, as `bfloatConst` takes an
+    /// `f32`), `float`, `double`, `fp128` (exact), `x86_fp80`, and
+    /// `ppc_fp128` as `.{ @as(f64, val), -0.0 }`.
+    pub fn fp_const_f128(&mut self, ty: Type, val: ComptimeFloat) -> Constant {
+        match ty {
+            Type::HALF => self.half_const(val.to_f16_bits()),
+            Type::BFLOAT => self.bfloat_const(val.to_f32()),
+            Type::FLOAT => self.float_const(val.to_f32()),
+            Type::DOUBLE => self.double_const(val.to_f64()),
+            Type::FP128 => self.fp128_const(val.to_bits()),
+            Type::X86_FP80 => self.x86_fp80_const(val.to_f80_bits()),
+            Type::PPC_FP128 => self.ppc_fp128_const([val.to_f64(), -0.0]),
+            _ => unreachable!(),
+        }
+    }
+
+    /// [`Builder::fp_const_f128`] as a value.
+    pub fn fp_value_f128(&mut self, ty: Type, value: ComptimeFloat) -> Value {
+        self.fp_const_f128(ty, value).to_value()
+    }
+
+    /// A float constant of type `ty` given exactly by the target format's
+    /// bits, in the low bits of `bits`: binary16 for `half`, the 16
+    /// `bfloat` bits (the top half of the `f32` that `bfloatConst` takes),
+    /// binary32 for `float`, binary64 for `double`, binary128 for `fp128`,
+    /// the 80 x87 extended-precision bits (explicit integer bit included)
+    /// for `x86_fp80`, and for `ppc_fp128` the 128 bits of Zig's `[2]f64`
+    /// operand of `ppc_fp128Const`, first element in the low 64 bits (as
+    /// `@bitCast` on a little-endian host). Bits above the format's width
+    /// must be zero.
+    pub fn fp_const_bits(&mut self, ty: Type, bits: u128) -> Constant {
+        let width = match ty {
+            Type::HALF | Type::BFLOAT => 16,
+            Type::FLOAT => 32,
+            Type::DOUBLE => 64,
+            Type::X86_FP80 => 80,
+            Type::FP128 | Type::PPC_FP128 => 128,
+            _ => unreachable!(),
+        };
+        assert!(width == 128 || bits >> width == 0);
+        match ty {
+            Type::HALF => self.half_const(bits as u16),
+            Type::BFLOAT => self.bfloat_const(f32::from_bits((bits as u32) << 16)),
+            Type::FLOAT => self.float_const(f32::from_bits(bits as u32)),
+            Type::DOUBLE => self.double_const(f64::from_bits(bits as u64)),
+            Type::FP128 => self.fp128_const(bits),
+            Type::X86_FP80 => self.x86_fp80_const(bits),
+            Type::PPC_FP128 => self.ppc_fp128_const([
+                f64::from_bits(bits as u64),
+                f64::from_bits((bits >> 64) as u64),
+            ]),
+            _ => unreachable!(),
+        }
+    }
+
+    /// [`Builder::fp_const_bits`] as a value.
+    pub fn fp_value_bits(&mut self, ty: Type, bits: u128) -> Value {
+        self.fp_const_bits(ty, bits).to_value()
     }
 
     // zig: Builder.zig:10608 nanConst
@@ -1270,6 +1227,7 @@ impl Builder {
             Type::DOUBLE => self.double_const(f64::from_bits(0x7ff8_0000_0000_0000)),
             Type::FP128 => self.fp128_const(0x7fff_8000_0000_0000_0000_0000_0000_0000),
             Type::X86_FP80 => self.x86_fp80_const(0x7fff_c000_0000_0000_0000),
+            // zig: reference/Builder.zig:10972 nanConst (Roc addition: both halves NaN)
             Type::PPC_FP128 => self.ppc_fp128_const([f64::from_bits(0x7ff8_0000_0000_0000); 2]),
             _ => unreachable!(),
         }
@@ -1280,7 +1238,7 @@ impl Builder {
         self.nan_const(ty).to_value()
     }
 
-    /// `val: f16`, passed as its IEEE binary16 bits.
+    /// `val: f16`, passed as its IEEE binary16 bits (exact).
     // zig: Builder.zig:10625 halfConst
     pub fn half_const(&mut self, val: u16) -> Constant {
         self.ensure_unused_constant_capacity::<NoExtra>(1, 0);
@@ -1293,6 +1251,9 @@ impl Builder {
         self.half_const(value).to_value()
     }
 
+    /// `val` must be exactly a `bfloat` (its low 16 bits zero); the
+    /// constant is that value. [`Builder::fp_const_bits`] takes the 16
+    /// `bfloat` bits instead.
     // zig: Builder.zig:10634 bfloatConst
     pub fn bfloat_const(&mut self, val: f32) -> Constant {
         self.ensure_unused_constant_capacity::<NoExtra>(1, 0);
@@ -1304,6 +1265,8 @@ impl Builder {
         self.bfloat_const(value).to_value()
     }
 
+    /// Exact: the constant is `val` (any `f32` bit pattern, NaN payloads
+    /// included).
     // zig: Builder.zig:10643 floatConst
     pub fn float_const(&mut self, val: f32) -> Constant {
         self.ensure_unused_constant_capacity::<NoExtra>(1, 0);
@@ -1315,6 +1278,8 @@ impl Builder {
         self.float_const(value).to_value()
     }
 
+    /// Exact: the constant is `val` (any `f64` bit pattern, NaN payloads
+    /// included).
     // zig: Builder.zig:10652 doubleConst
     pub fn double_const(&mut self, val: f64) -> Constant {
         self.ensure_unused_constant_capacity::<ConstantDouble>(1, 0);
@@ -1326,7 +1291,7 @@ impl Builder {
         self.double_const(value).to_value()
     }
 
-    /// `val: f128`, passed as its IEEE binary128 bits.
+    /// `val: f128`, passed as its IEEE binary128 bits (exact).
     // zig: Builder.zig:10661 fp128Const
     pub fn fp128_const(&mut self, val: u128) -> Constant {
         self.ensure_unused_constant_capacity::<ConstantFp128>(1, 0);
@@ -1339,7 +1304,8 @@ impl Builder {
         self.fp128_const(value).to_value()
     }
 
-    /// `val: f80`, passed as its x87 extended-precision bits (low 80 bits).
+    /// `val: f80`, passed as its x87 extended-precision bits (low 80 bits,
+    /// explicit integer bit included; exact).
     // zig: Builder.zig:10670 x86_fp80Const
     pub fn x86_fp80_const(&mut self, val: u128) -> Constant {
         self.ensure_unused_constant_capacity::<ConstantFp80>(1, 0);
@@ -1352,6 +1318,8 @@ impl Builder {
         self.x86_fp80_const(value).to_value()
     }
 
+    /// Exact: `val` is the double-double pair, high part first, as in Zig's
+    /// `[2]f64` operand.
     // zig: Builder.zig:10679 ppc_fp128Const
     pub fn ppc_fp128_const(&mut self, val: [f64; 2]) -> Constant {
         self.ensure_unused_constant_capacity::<ConstantFp128>(1, 0);
@@ -2661,7 +2629,7 @@ mod tests {
         Builder::init(Options {
             strip: true,
             name: b"",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 
@@ -2759,31 +2727,111 @@ mod tests {
         assert_eq!(out, probe_section("fpConst"));
     }
 
+    /// `scripts/zig-probes/fp_const_f128.zig`: every literal's `f128` bits
+    /// (from the Zig literal and from `parseFloat`), its `@floatCast`s, and
+    /// the constants `fpConst` stores, rebuilt from the literal's text with
+    /// `ComptimeFloat::parse` and `fp_const_f128`.
+    #[test]
+    fn fp_const_f128_matches_zig() {
+        let expected = include_str!("../../scripts/zig-probes/fp_const_f128.expected");
+        let mut b = builder();
+        let mut out = std::string::String::new();
+        for line in expected.lines() {
+            let Some(text) = line.strip_prefix("lit ") else {
+                continue;
+            };
+            let val = ComptimeFloat::parse(text).unwrap();
+            writeln!(out, "lit {text}").unwrap();
+            writeln!(
+                out,
+                "f128 {:032x} parse {:032x}",
+                val.to_bits(),
+                val.to_bits()
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "f16 {:04x} f32 {:08x} f64 {:016x} f80 {:020x}",
+                val.to_f16_bits(),
+                val.to_f32().to_bits(),
+                val.to_f64().to_bits(),
+                val.to_f80_bits()
+            )
+            .unwrap();
+            for (label, ty) in [
+                ("half", Type::HALF),
+                ("float", Type::FLOAT),
+                ("double", Type::DOUBLE),
+                ("fp128", Type::FP128),
+                ("x86_fp80", Type::X86_FP80),
+                ("ppc_fp128", Type::PPC_FP128),
+            ] {
+                let c = b.fp_const_f128(ty, val);
+                dump_const(&mut out, &b, label, c);
+            }
+        }
+        pretty_assertions::assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn fp_const_bits_is_exact() {
+        let mut b = builder();
+        let half = b.fp_const_bits(Type::HALF, 0x7c01);
+        assert_eq!(half, b.half_const(0x7c01));
+        let bfloat = b.fp_const_bits(Type::BFLOAT, 0x3fc0);
+        assert_eq!(bfloat, b.bfloat_const(1.5));
+        let float = b.fp_const_bits(Type::FLOAT, 0x7f80_0001);
+        assert_eq!(float, b.float_const(f32::from_bits(0x7f80_0001)));
+        let double = b.fp_const_bits(Type::DOUBLE, 0x3fb9_9999_9999_999a);
+        assert_eq!(double, b.double_const(0.1));
+        let fp128 = b.fp_const_bits(Type::FP128, 0x3ffb_9999_9999_9999_9999_9999_9999_999a);
+        assert_eq!(
+            fp128,
+            b.fp_const_f128(Type::FP128, ComptimeFloat::parse("0.1").unwrap())
+        );
+        let fp80 = b.fp_const_bits(Type::X86_FP80, 0x3ffb_cccc_cccc_cccc_cccd);
+        assert_eq!(
+            fp80,
+            b.fp_const_f128(Type::X86_FP80, ComptimeFloat::parse("0.1").unwrap())
+        );
+        let ppc = b.fp_const_bits(Type::PPC_FP128, 0x3c80_0000_0000_0000_3ff0_0000_0000_0000);
+        assert_eq!(ppc, b.ppc_fp128_const([1.0, f64::EPSILON / 8.0]));
+        assert_eq!(
+            b.fp_value_bits(Type::DOUBLE, 0),
+            b.fp_value(Type::DOUBLE, 0.0)
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn fp_const_bits_rejects_bits_above_the_format() {
+        let mut b = builder();
+        let _ = b.fp_const_bits(Type::HALF, 0x1_0000);
+    }
+
     #[test]
     fn fp_conversions_of_special_values() {
-        assert_eq!(constant_f64_to_f16_bits(f64::INFINITY), 0x7c00);
-        assert_eq!(constant_f64_to_f16_bits(f64::NEG_INFINITY), 0xfc00);
-        assert_eq!(constant_f64_to_f16_bits(f64::NAN), 0x7e00);
-        assert_eq!(constant_f64_to_f16_bits(f64::MAX), 0x7c00);
-        assert_eq!(constant_f64_to_f16_bits(f64::from_bits(1)), 0);
-        assert_eq!(constant_f64_to_f16_bits(-f64::from_bits(1)), 0x8000);
-        assert_eq!(constant_f64_to_f16_bits(65504.0), 0x7bff);
+        let f = ComptimeFloat::from_f64;
+        assert_eq!(f(f64::INFINITY).to_f16_bits(), 0x7c00);
+        assert_eq!(f(f64::NEG_INFINITY).to_f16_bits(), 0xfc00);
+        assert_eq!(f(f64::NAN).to_f16_bits(), 0x7e00);
+        assert_eq!(f(f64::MAX).to_f16_bits(), 0x7c00);
+        assert_eq!(f(f64::from_bits(1)).to_f16_bits(), 0);
+        assert_eq!(f(-f64::from_bits(1)).to_f16_bits(), 0x8000);
+        assert_eq!(f(65504.0).to_f16_bits(), 0x7bff);
         assert_eq!(
-            constant_f64_to_f128_bits(f64::INFINITY),
+            f(f64::INFINITY).to_bits(),
             0x7fff_0000_0000_0000_0000_0000_0000_0000
         );
         assert_eq!(
-            constant_f64_to_f128_bits(f64::NAN),
+            f(f64::NAN).to_bits(),
             0x7fff_8000_0000_0000_0000_0000_0000_0000
         );
         assert_eq!(
-            constant_f64_to_f80_bits(f64::NEG_INFINITY),
+            f(f64::NEG_INFINITY).to_f80_bits(),
             0xffff_8000_0000_0000_0000
         );
-        assert_eq!(
-            constant_f64_to_f80_bits(f64::NAN),
-            0x7fff_c000_0000_0000_0000
-        );
+        assert_eq!(f(f64::NAN).to_f80_bits(), 0x7fff_c000_0000_0000_0000);
         // `fp_const` agrees with `nan_const`'s canonical NaN patterns.
         let mut b = builder();
         for ty in [
@@ -3280,7 +3328,7 @@ mod tests {
 
     #[test]
     fn conv_tag_unreachable_pairs() {
-        use ConstantCastSignedness::{Signed as S, Unneeded as N, Unsigned as U};
+        use ConstantCastSignedness::{Signed as S, Unneeded as N};
         // Same type, equal widths, unneeded signedness where one is required,
         // and pairs with no conversion.
         assert!(conv_tag_panics(N, Type::I32, N, Type::I32));

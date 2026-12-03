@@ -1,10 +1,11 @@
-//! Differential harness for the Rust `toBitcode` port: builds each case with
-//! Zig 0.17.1's std.zig.llvm.Builder and writes `<name>.bc` (upstream
-//! toBitcode) and `<name>.dump` (the builder state toBitcode reads).
+//! Differential harness for the Rust `toBitcode` port: builds each oracle
+//! case (plus `extra.zig`) with the reference builder
+//! (`oracle/reference/Builder.zig`: Zig 0.17.1 plus Roc's additions) and
+//! writes `<name>.bc` (reference toBitcode) and `<name>.dump` (the builder
+//! state toBitcode reads).
 
 const std = @import("std");
-const Builder = std.zig.llvm.Builder;
-const common = @import("cases/common.zig");
+const Builder = @import("reference/Builder.zig");
 
 const areas = .{
     @import("cases/module.zig"),
@@ -71,6 +72,7 @@ fn scalar(w: *std.Io.Writer, name: []const u8, x: anytype) !void {
 
 fn dump(b: *Builder, w: *std.Io.Writer) !void {
     try scalar(w, "strip", b.strip);
+    try scalar(w, "dwarf_source_language", b.dwarf_source_language);
     try scalar(w, "source_filename", b.source_filename);
     try scalar(w, "target_triple", b.target_triple);
     try scalar(w, "data_layout", b.data_layout.string_repr);
@@ -130,10 +132,16 @@ fn dump(b: *Builder, w: *std.Io.Writer) !void {
     }
     {
         try w.writeAll("variables");
-        for (b.variables.items) |v| try w.print(" {d} {d} {d} {d} {d} {d}", .{
+        for (b.variables.items) |v| try w.print(" {d} {d} {d} {d} {d} {d} {d}", .{
             word(v.global), word(v.thread_local), word(v.mutability),
-            word(v.init),   word(v.section),      word(v.alignment),
+            word(v.init),   word(v.section),      word(v.comdat),
+            word(v.alignment),
         });
+        try w.writeAll("\n");
+    }
+    {
+        try w.writeAll("comdats");
+        for (b.comdats.items) |c| try w.print(" {d} {d}", .{ word(c.name), word(c.selection_kind) });
         try w.writeAll("\n");
     }
     {
@@ -143,8 +151,8 @@ fn dump(b: *Builder, w: *std.Io.Writer) !void {
     }
     for (b.functions.items) |f| {
         const len = f.instructions.len;
-        try w.print("function {d} {d} {d} {d} {d} {d}\n", .{
-            word(f.global), word(f.call_conv), word(f.attributes), word(f.section), word(f.alignment),
+        try w.print("function {d} {d} {d} {d} {d} {d} {d}\n", .{
+            word(f.global), word(f.call_conv), word(f.attributes), word(f.section), word(f.comdat), word(f.alignment),
             // `strip` is undefined for declarations made by `addFunction`.
             if (len == 0) 1 else word(f.strip),
         });
@@ -173,7 +181,6 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    common.setup();
 
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, args[1]);

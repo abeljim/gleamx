@@ -5,7 +5,7 @@
 //! (Zig 0.17.1) from the crate directory.
 
 const std = @import("std");
-const Builder = std.zig.llvm.Builder;
+const Builder = @import("llvm_builder");
 const print = std.debug.print;
 
 fn printName(b: *Builder, s: Builder.String) void {

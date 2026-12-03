@@ -59,9 +59,8 @@ pub fn tool(names: &[&str]) -> Option<PathBuf> {
 pub fn host_builder(name: &str) -> Builder {
     let target = Target::x86_64_linux_gnu();
     let mut b = Builder::init(Options {
-        strip: true,
         name: name.as_bytes(),
-        target: &target,
+        ..Options::new(&target)
     });
     b.target_triple = IrString::NONE;
     b.data_layout.string_repr = IrString::NONE;

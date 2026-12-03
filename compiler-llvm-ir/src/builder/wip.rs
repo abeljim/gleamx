@@ -29,6 +29,17 @@ pub struct WipFunction<'a> {
     pub debug_locations: IndexMap<FunctionInstructionIndex, DebugLocation>,
     pub debug_values: IndexMap<FunctionInstructionIndex, ()>,
     pub extra: Vec<u32>,
+
+    /// Fixed entry allocations in creation order. Materialized as a single
+    /// reversed prefix so repeated prepend operations do not move the body.
+    /// Zig default: empty.
+    // zig: reference/Builder.zig:6552 WipFunction.entry_allocas (Roc addition)
+    pub entry_allocas: Vec<FunctionInstructionIndex>,
+    /// Words of `extra` that no instruction refers to any more: the
+    /// placeholder records of open phis that `WipPhi.finishOpen` replaced.
+    /// Zig default: `0`.
+    // zig: reference/Builder.zig:6555 WipFunction.abandoned_extra_len (Roc addition)
+    pub abandoned_extra_len: u32,
 }
 
 /// `WipFunction.Cursor`: the block being appended to and the position of the
@@ -171,6 +182,41 @@ impl WipFunctionWipPhi {
             *word = block.to_word();
         }
     }
+
+    /// Finish a phi made by `openPhi`: its block's final incoming count
+    /// becomes the number of edges given, which must equal the branches
+    /// into it.
+    // zig: reference/Builder.zig:7412 finishOpen (Roc addition)
+    pub fn finish_open(
+        self,
+        vals: &[Value],
+        blocks: &[WipFunctionBlockIndex],
+        wip: &mut WipFunction<'_>,
+    ) {
+        assert!(vals.len() == blocks.len());
+        let block_ptr = self.block.ptr(wip);
+        assert!(vals.len() == block_ptr.branches as usize);
+        block_ptr.incoming = u32::try_from(vals.len()).unwrap();
+        let ty = wip
+            .extra_data::<FunctionInstructionPhi>(
+                wip.instructions[self.instruction.0 as usize].data,
+            )
+            .type_;
+        for &val in vals {
+            assert!(val.type_of_wip(wip) == ty);
+        }
+        wip.ensure_unused_extra_capacity::<FunctionInstructionPhi>(1, vals.len() * 2);
+        let data = wip.add_extra_assume_capacity(FunctionInstructionPhi { type_: ty });
+        for &val in vals {
+            wip.extra.push(val.to_word());
+        }
+        for &block_index in blocks {
+            wip.extra.push(block_index.to_word());
+        }
+        wip.instructions[self.instruction.0 as usize].data = data;
+        wip.abandoned_extra_len +=
+            u32::try_from(<FunctionInstructionPhi as ExtraData>::LEN).unwrap();
+    }
 }
 
 /// `WipFunction.ExtraDataTrail`: the variable-length data after an extra
@@ -220,6 +266,8 @@ impl<'a> WipFunction<'a> {
             debug_locations: IndexMap::new(),
             debug_values: IndexMap::new(),
             extra: Vec::new(),
+            entry_allocas: Vec::new(),
+            abandoned_extra_len: 0,
         };
 
         let params_len = options
@@ -577,14 +625,17 @@ impl<'a> WipFunction<'a> {
 
     // zig: Builder.zig:6802 shuffleVector
     pub fn shuffle_vector(&mut self, lhs: Value, rhs: Value, mask: Value, name: &[u8]) -> Value {
-        assert!(lhs.type_of_wip(self).is_vector(self.builder));
+        // zig: reference/Builder.zig:6900 shuffleVector (Roc addition)
         let lhs_ty = lhs.type_of_wip(self);
-        assert!(lhs_ty == rhs.type_of_wip(self));
-        assert!(
-            mask.type_of_wip(self)
-                .scalar_type(self.builder)
-                .is_integer(self.builder)
-        );
+        let rhs_ty = rhs.type_of_wip(self);
+        let mask_ty = mask.type_of_wip(self);
+        assert!(lhs_ty.is_vector(self.builder));
+        assert!(lhs_ty == rhs_ty);
+        assert!(mask_ty.scalar_type(self.builder).is_integer(self.builder));
+        // `typeOfWip` reconstructs this result with assume-capacity APIs, so
+        // intern the result type while allocation failure can still be returned.
+        let mask_len = mask_ty.vector_len(self.builder);
+        let _ = lhs_ty.change_length(mask_len, self.builder);
         self.ensure_unused_extra_capacity::<FunctionInstructionShuffleVector>(1, 0);
         let data =
             self.add_extra_assume_capacity(FunctionInstructionShuffleVector { lhs, rhs, mask });
@@ -704,6 +755,58 @@ impl<'a> WipFunction<'a> {
     /// Upstream passes an `undefined` sync scope to `loadAtomic`; it is
     /// replaced by `.system` there because the ordering is `.none`, so any
     /// value works. The port passes `.system`.
+    /// Prepend a fixed allocation to the function entry, deferring the list
+    /// movement until finalization. The returned value is immediately usable.
+    // zig: reference/Builder.zig:7021 allocaInEntry (Roc addition)
+    pub fn alloca_in_entry(
+        &mut self,
+        ty: Type,
+        len: Value,
+        alignment: Alignment,
+        addr_space: AddrSpace,
+        name: &[u8],
+    ) -> Value {
+        assert!(len == Value::NONE || len.to_const().is_some());
+        self.entry_allocas.reserve(1);
+        let saved_cursor = self.cursor;
+        let entry = WipFunctionBlockIndex::ENTRY;
+        self.cursor = WipFunctionCursor {
+            block: entry,
+            instruction: u32::try_from(entry.ptr_const(self).instructions.len()).unwrap(),
+        };
+        let result = self.alloca(
+            FunctionInstructionAllocaKind::Normal,
+            ty,
+            len,
+            alignment,
+            addr_space,
+            name,
+        );
+        let instruction = entry.ptr(self).instructions.pop().unwrap();
+        self.entry_allocas.push(instruction);
+        self.cursor = saved_cursor;
+        result
+    }
+
+    // zig: reference/Builder.zig:7040 flushEntryAllocas (Roc addition)
+    pub fn flush_entry_allocas(&mut self) {
+        let count = self.entry_allocas.len();
+        if count == 0 {
+            return;
+        }
+        let entry = WipFunctionBlockIndex::ENTRY;
+        let entry_allocas = std::mem::take(&mut self.entry_allocas);
+        let body = &mut entry.ptr(self).instructions;
+        body.reserve(count);
+        body.splice(0..0, entry_allocas.iter().rev().copied());
+        // `clearRetainingCapacity`.
+        self.entry_allocas = entry_allocas;
+        self.entry_allocas.clear();
+        if self.cursor.block == entry {
+            self.cursor.instruction += u32::try_from(count).unwrap();
+        }
+    }
+
     // zig: Builder.zig:6922 load
     pub fn load(
         &mut self,
@@ -1128,6 +1231,28 @@ impl<'a> WipFunction<'a> {
         self.phi_tag(FunctionInstructionTag::PhiFast, ty, name)
     }
 
+    /// A phi for a block whose predecessors are not all known yet. Its
+    /// incoming edges are supplied by `WipPhi.finishOpen` once every branch
+    /// into the block has been emitted, and the block's declared incoming
+    /// count is not consulted until then.
+    // zig: reference/Builder.zig:7445 openPhi (Roc addition)
+    pub fn open_phi(&mut self, ty: Type, name: &[u8]) -> WipFunctionWipPhi {
+        assert!(ty.is_sized(self.builder));
+        self.ensure_unused_extra_capacity::<FunctionInstructionPhi>(1, 0);
+        let data = self.add_extra_assume_capacity(FunctionInstructionPhi { type_: ty });
+        let instruction = self.add_inst(
+            Some(name),
+            WipFunctionInstruction {
+                tag: FunctionInstructionTag::Phi,
+                data,
+            },
+        );
+        WipFunctionWipPhi {
+            block: self.cursor.block,
+            instruction,
+        }
+    }
+
     // zig: Builder.zig:7285 select
     pub fn select(
         &mut self,
@@ -1170,6 +1295,8 @@ impl<'a> WipFunction<'a> {
             args,
             name,
             false,
+            // zig: reference/Builder.zig:7479 call (Roc addition)
+            false,
         )
     }
 
@@ -1185,6 +1312,8 @@ impl<'a> WipFunction<'a> {
         args: &[Value],
         name: &[u8],
         has_op_bundle_cold: bool,
+        // zig: reference/Builder.zig:7492 callInner (Roc addition)
+        force_debug_location: bool,
     ) -> Value {
         let ret_ty = ty.function_return(self.builder);
         assert!(ty.is_function(self.builder));
@@ -1206,7 +1335,7 @@ impl<'a> WipFunction<'a> {
             callee,
             args_len: u32::try_from(args.len()).unwrap(),
         });
-        let instruction = self.add_inst(
+        let instruction = self.add_inst_inner(
             match ret_ty {
                 Type::VOID => None,
                 _ => Some(name),
@@ -1228,6 +1357,7 @@ impl<'a> WipFunction<'a> {
                 },
                 data,
             },
+            force_debug_location,
         );
         self.extra.extend(args.iter().map(|&arg| arg.to_word()));
         instruction.to_value()
@@ -1270,7 +1400,8 @@ impl<'a> WipFunction<'a> {
         let intrinsic = self.builder.get_intrinsic(id, overload);
         let ty = intrinsic.type_of(self.builder);
         let callee = intrinsic.to_value(self.builder);
-        self.call(
+        // zig: reference/Builder.zig:7558 callIntrinsic (Roc addition)
+        self.call_inner(
             fast.to_call_kind(),
             CallConv::DEFAULT,
             function_attributes,
@@ -1278,6 +1409,13 @@ impl<'a> WipFunction<'a> {
             callee,
             args,
             name,
+            false,
+            match id {
+                Intrinsic::DbgDeclare | Intrinsic::DbgValue => {
+                    self.debug_location != DebugLocation::NoLocation
+                }
+                _ => false,
+            },
         )
     }
 
@@ -1296,6 +1434,8 @@ impl<'a> WipFunction<'a> {
             &[cond],
             b"",
             true,
+            // zig: reference/Builder.zig:7585 callIntrinsicAssumeCold (Roc addition)
+            false,
         )
     }
 
@@ -1484,6 +1624,179 @@ impl<'a> WipFunction<'a> {
         metadata.to_optional()
     }
 
+    /// The successor `index` of `block`'s terminator, or null past the last.
+    // zig: reference/Builder.zig:7701 blockSuccessor (Roc addition)
+    fn block_successor(
+        &self,
+        from: WipFunctionBlockIndex,
+        index: u32,
+    ) -> Option<WipFunctionBlockIndex> {
+        let instructions = &from.ptr_const(self).instructions;
+        let &last = instructions.last()?;
+        let terminator = self.instructions[last.0 as usize];
+        match terminator.tag {
+            FunctionInstructionTag::Br => {
+                if index == 0 {
+                    Some(WipFunctionBlockIndex(terminator.data))
+                } else {
+                    None
+                }
+            }
+            FunctionInstructionTag::BrCond => {
+                let extra = self.extra_data::<FunctionInstructionBrCond>(terminator.data);
+                match index {
+                    0 => Some(extra.then),
+                    1 => Some(extra.else_),
+                    _ => None,
+                }
+            }
+            FunctionInstructionTag::Switch => {
+                let mut extra = self.extra_data_trail::<FunctionInstructionSwitch>(terminator.data);
+                if index == 0 {
+                    return Some(extra.data.default);
+                }
+                if index > extra.data.cases_len {
+                    return None;
+                }
+                let _ = extra.trail.next::<Constant>(extra.data.cases_len, self);
+                Some(
+                    extra
+                        .trail
+                        .next::<WipFunctionBlockIndex>(extra.data.cases_len, self)
+                        [index as usize - 1],
+                )
+            }
+            FunctionInstructionTag::Indirectbr => {
+                let mut extra =
+                    self.extra_data_trail::<FunctionInstructionIndirectBr>(terminator.data);
+                if index >= extra.data.targets_len {
+                    return None;
+                }
+                Some(
+                    extra
+                        .trail
+                        .next::<WipFunctionBlockIndex>(extra.data.targets_len, self)
+                        [index as usize],
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Order the blocks so each follows every block that dominates it: the
+    /// reverse postorder from the entry, then each block no path from the
+    /// entry reaches, from its own depth-first walk. The bitcode writer
+    /// encodes an operand by its distance back from its use, which needs an
+    /// instruction's operands, apart from a phi's, defined before it in
+    /// layout order, and a definition dominates its uses.
+    // zig: reference/Builder.zig:7737 layoutBlocksInReversePostorder (Roc addition)
+    fn layout_blocks_in_reverse_postorder(&mut self) {
+        struct Frame {
+            block: WipFunctionBlockIndex,
+            next: u32,
+        }
+
+        let len = self.blocks.len();
+        if len <= 1 {
+            return;
+        }
+        let mut order = vec![WipFunctionBlockIndex(0); len];
+        let mut new_index = vec![0u32; len];
+        let mut visited = vec![false; len];
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut postorder: Vec<WipFunctionBlockIndex> = Vec::new();
+
+        let mut placed: usize = 0;
+        for root_index in 0..len {
+            if visited[root_index] {
+                continue;
+            }
+            postorder.clear();
+            visited[root_index] = true;
+            stack.push(Frame {
+                block: WipFunctionBlockIndex(u32::try_from(root_index).unwrap()),
+                next: 0,
+            });
+            while let Some(top) = stack.last() {
+                if let Some(successor) = self.block_successor(top.block, top.next) {
+                    stack.last_mut().unwrap().next += 1;
+                    if visited[successor.0 as usize] {
+                        continue;
+                    }
+                    visited[successor.0 as usize] = true;
+                    stack.push(Frame {
+                        block: successor,
+                        next: 0,
+                    });
+                } else {
+                    postorder.push(top.block);
+                    let _ = stack.pop();
+                }
+            }
+            for &block in postorder.iter().rev() {
+                order[placed] = block;
+                placed += 1;
+            }
+        }
+        assert!(placed == len);
+
+        let mut identity = true;
+        for (position, &old_block) in order.iter().enumerate() {
+            new_index[old_block.0 as usize] = u32::try_from(position).unwrap();
+            if old_block.0 as usize != position {
+                identity = false;
+            }
+        }
+        if identity {
+            return;
+        }
+
+        for current_block in &self.blocks {
+            for &instruction in &current_block.instructions {
+                let index = instruction.0 as usize;
+                let data = self.instructions[index].data;
+                match self.instructions[index].tag {
+                    FunctionInstructionTag::Br => {
+                        self.instructions[index].data = new_index[data as usize];
+                    }
+                    FunctionInstructionTag::BrCond => {
+                        let fields = &mut self.extra[data as usize..];
+                        fields[1] = new_index[fields[1] as usize];
+                        fields[2] = new_index[fields[2] as usize];
+                    }
+                    FunctionInstructionTag::Switch => {
+                        let fields = &mut self.extra[data as usize..];
+                        fields[1] = new_index[fields[1] as usize];
+                        let cases_len = fields[2] as usize;
+                        for target in &mut fields[4 + cases_len..][..cases_len] {
+                            *target = new_index[*target as usize];
+                        }
+                    }
+                    FunctionInstructionTag::Indirectbr => {
+                        let fields = &mut self.extra[data as usize..];
+                        let targets_len = fields[1] as usize;
+                        for target in &mut fields[2..][..targets_len] {
+                            *target = new_index[*target as usize];
+                        }
+                    }
+                    FunctionInstructionTag::Phi | FunctionInstructionTag::PhiFast => {
+                        let fields = &mut self.extra[data as usize..];
+                        let incoming = current_block.incoming as usize;
+                        for source in &mut fields[1 + incoming..][..incoming] {
+                            *source = new_index[*source as usize];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let reordered: Vec<WipFunctionBlock> = order
+            .iter()
+            .map(|old| self.blocks[old.0 as usize].clone())
+            .collect();
+        self.blocks = reordered;
+    }
+
     /// Moves the instructions, names, debug info and extra data into the
     /// builder's `Function`, numbering instructions block by block.
     ///
@@ -1495,6 +1808,9 @@ impl<'a> WipFunction<'a> {
     pub fn finish(&mut self) {
         use FunctionInstructionTag as T;
 
+        // zig: reference/Builder.zig:7828 finish (Roc addition)
+        self.flush_entry_allocas();
+        self.layout_blocks_in_reverse_postorder();
         let params_len = self
             .function
             .type_of(self.builder)
@@ -1522,9 +1838,10 @@ impl<'a> WipFunction<'a> {
 
         let mut debug_values = vec![FunctionInstructionIndex(0); self.debug_values.len()];
 
+        // zig: reference/Builder.zig:7915 finish (Roc addition)
         let mut wip_extra = WipFunctionFinishWipExtra {
             index: 0,
-            items: vec![0; self.extra.len()],
+            items: vec![0; self.extra.len() - self.abandoned_extra_len as usize],
         };
 
         let function = self.function.ptr(self.builder);
@@ -1945,6 +2262,8 @@ impl<'a> WipFunction<'a> {
     /// Frees the function's working state (Zig then sets `self.* = undefined`).
     // zig: Builder.zig:8052 deinit
     pub fn deinit(&mut self) {
+        // zig: reference/Builder.zig:8363 deinit (Roc addition)
+        self.entry_allocas = Vec::new();
         self.extra = Vec::new();
         self.debug_values = IndexMap::new();
         self.debug_locations = IndexMap::new();
@@ -2086,6 +2405,17 @@ impl<'a> WipFunction<'a> {
         name: Option<&[u8]>,
         instruction: WipFunctionInstruction,
     ) -> FunctionInstructionIndex {
+        // zig: reference/Builder.zig:8504 addInst (Roc addition)
+        self.add_inst_inner(name, instruction, false)
+    }
+
+    // zig: reference/Builder.zig:8507 addInstInner (Roc addition)
+    fn add_inst_inner(
+        &mut self,
+        name: Option<&[u8]>,
+        instruction: WipFunctionInstruction,
+        force_debug_location: bool,
+    ) -> FunctionInstructionIndex {
         let block = self.cursor.block.0 as usize;
         self.instructions.reserve(1);
         if !self.strip {
@@ -2108,7 +2438,8 @@ impl<'a> WipFunction<'a> {
         self.instructions.push(instruction);
         if !self.strip {
             self.names.push(final_name);
-            if self.blocks[block].instructions.is_empty()
+            if force_debug_location
+                || self.blocks[block].instructions.is_empty()
                 || self.debug_location != self.prev_debug_location
             {
                 self.debug_locations.insert(index, self.debug_location);
@@ -2147,7 +2478,8 @@ impl<'a> WipFunction<'a> {
     }
 
     // zig: Builder.zig:8301 extraData
-    pub(crate) fn extra_data<T: ExtraData>(&self, index: FunctionInstructionExtraIndex) -> T {
+    // zig: reference/Builder.zig:8622 extraData (Roc addition: `pub`)
+    pub fn extra_data<T: ExtraData>(&self, index: FunctionInstructionExtraIndex) -> T {
         self.extra_data_trail::<T>(index).data
     }
 }
@@ -2321,7 +2653,7 @@ mod tests {
         Builder::init(Options {
             strip: true,
             name: b"",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 
@@ -2423,6 +2755,10 @@ mod tests {
     /// The result type of every instruction in block order, skipping
     /// `block` pseudo-instructions, computed from the wip function.
     fn wip_types(wip: &mut WipFunction<'_>) -> Vec<Type> {
+        // In the final block order: `finish` starts with these two steps, and
+        // running them again there changes nothing.
+        wip.flush_entry_allocas();
+        wip.layout_blocks_in_reverse_postorder();
         let mut types = Vec::new();
         for block in 0..wip.blocks.len() {
             for index in 0..wip.blocks[block].instructions.len() {
@@ -2455,9 +2791,11 @@ mod tests {
     }
 
     // The `ZIG_*` constants are the output of `scripts/zig-probes/wip_finish.zig`
-    // (`../tools/zig/zig run scripts/zig-probes/wip_finish.zig`), which builds
-    // the same three functions with upstream `std.zig.llvm.Builder` in one
-    // builder, in the order `fa`, `fb`, `fc`.
+    // (`scripts/zig-probes/run.sh scripts/zig-probes/wip_finish.zig`), which
+    // builds the same three functions with the reference builder in one
+    // builder, in the order `fa`, `fb`, `fc`. Since the reference lays
+    // blocks out in reverse postorder, `fb` and `fc` list their blocks in
+    // that order rather than in creation order.
 
     /// Zig reference output for function `fa` (every instruction that needs no
     /// constant operand, names, debug locations, cursor insertion).
@@ -2562,10 +2900,10 @@ blocks: 3 9 11\n\
 7 call 11 v4 %5\n\
 8 br_cond 17 v5 none\n\
 9 block 1 v5 %6\n\
-10 unreachable U v5 none\n\
+10 ret void U v5 none\n\
 11 block 1 v5 %7\n\
-12 ret void U v5 none\n\
-extra: 0 0 516222 4 1 0 0 34 1 1 4 0 0 30 1 1 4 2 1 2 2147483649\n\
+12 unreachable U v5 none\n\
+extra: 0 0 516222 4 1 0 0 34 1 1 4 0 0 30 1 1 4 2 2 1 2147483649\n\
 debug_values:\n\
 ";
 
@@ -2573,7 +2911,7 @@ debug_values:\n\
     /// weights, memory intrinsics, constant operands).
     const ZIG_FC: &str = "\
 strip false\n\
-blocks: 3 11 14 16\n\
+blocks: 3 11 13 16\n\
 0 arg 0 v0 %0\n\
 1 arg 1 v1 %1\n\
 2 arg 2 v2 %2\n\
@@ -2585,15 +2923,15 @@ blocks: 3 11 14 16\n\
 8 add 36 v3 \"k\"\n\
 9 call 38 v4 none\n\
 10 br_cond 44 v4 none\n\
-11 block 2 v4 \"left\"\n\
-12 phi 48 v4 \"lp\" @none\n\
-13 br_cond 53 v5 none\n\
-14 block 1 v5 \"right\"\n\
-15 switch 57 v5 none @none\n\
+11 block 1 v4 \"right\"\n\
+12 switch 48 v4 none @none\n\
+13 block 2 v4 \"left\"\n\
+14 phi 56 v4 \"lp\" @none\n\
+15 br_cond 61 v5 none\n\
 16 block 4 v5 \"merge\"\n\
 17 phi fast 65 v5 %3 @none\n\
 18 ret 17 v6 none\n\
-extra: 0 3 36 1610612739 4 1 1 0 1073741824 0 9 36 1610612740 4 1 1 0 1073741825 0 10 36 1610612741 4 1 1 0 1073741824 0 14 37 1610612742 4 1 1073741829 0 1073741825 0 1073741830 1024 0 38 1610612743 1 1073741825 2 1 2 4 17 0 8 0 2 2 3 3 5 8 3 2 2147483649 3 9 1 3 17 8 8 12 12 2 2 1 1\n\
+extra: 0 3 36 1610612739 4 1 1 0 1073741824 0 9 36 1610612740 4 1 1 0 1073741825 0 10 36 1610612741 4 1 1 0 1073741824 0 14 37 1610612742 4 1 1073741829 0 1073741825 0 1073741830 1024 0 38 1610612743 1 1073741825 2 2 1 4 8 3 2 2147483649 3 9 2 3 17 0 8 0 1 2 3 3 5 17 8 8 14 14 1 1 2 2\n\
 debug_values:\n\
 ";
 
@@ -3145,7 +3483,7 @@ debug_values:\n\
         let mut b = Builder::init(Options {
             strip: false,
             name: b"",
-            target: &target,
+            ..Options::new(&target)
         });
         assert_eq!(
             DebugLocation::NoLocation.to_metadata(&mut b),

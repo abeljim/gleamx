@@ -271,10 +271,13 @@ impl MetadataString {
 
 /// `Metadata.String.Adapter`: hashes and compares metadata string bytes for
 /// `metadata_string_map` lookups. The hash is 64 bits (see `crate::intern`);
-/// hash values never affect output.
+/// hash values never affect output. Upstream holds the builder; this holds
+/// the two tables `eql` reads (`MetadataString.slice`), so it can be used
+/// while `metadata_string_map` is borrowed mutably.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MetadataStringAdapter<'a> {
-    pub builder: &'a Builder,
+    pub metadata_string_indices: &'a [u32],
+    pub metadata_string_bytes: &'a [u8],
 }
 
 impl MetadataStringAdapter<'_> {
@@ -285,8 +288,9 @@ impl MetadataStringAdapter<'_> {
 
     // zig: Builder.zig:9278 eql
     pub fn eql(&self, lhs_key: &[u8], rhs_index: usize) -> bool {
-        let rhs_metadata = MetadataString(u32::try_from(rhs_index).unwrap());
-        lhs_key == rhs_metadata.slice(self.builder)
+        let start = self.metadata_string_indices[rhs_index] as usize;
+        let end = self.metadata_string_indices[rhs_index + 1] as usize;
+        lhs_key == &self.metadata_string_bytes[start..end]
     }
 }
 
@@ -959,6 +963,7 @@ pub(crate) enum MetadataFormatterFormatDataNode<'a> {
 
     String(MetadataString),
     Bool(bool),
+    #[allow(dead_code)] // Never constructed upstream either.
     U32(u32),
     U64(u64),
     DiFlags(MetadataDIFlags),
@@ -974,15 +979,14 @@ pub(crate) struct MetadataFormatterFormatDataNodeValueData {
 }
 
 /// The `node: anytype` argument of `Metadata.Formatter.fmt`: one variant per
-/// type upstream accepts (`Metadata`, `Metadata.Optional`, `?Metadata`,
-/// `Metadata.String(.Optional)`, `bool`, integers, `DIFlags`, `DISPFlags`,
-/// enum tags and byte slices as raw text, and `null`).
+/// type upstream passes (`Metadata`, `Metadata.Optional`,
+/// `Metadata.String.Optional`, `bool`, integers, `DIFlags`, `DISPFlags`, enum
+/// tags and byte slices as raw text, and `null`). `fmt` also accepts
+/// `?Metadata` and `Metadata.String`, which no caller passes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MetadataFormatterFmtNode<'a> {
     Metadata(Metadata),
     MetadataOptional(MetadataOptional),
-    OptionalMetadata(Option<Metadata>),
-    String(MetadataString),
     StringOptional(MetadataStringOptional),
     Bool(bool),
     Int(u64),
@@ -1213,11 +1217,6 @@ impl MetadataFormatter {
                 Some(some) => metadata_node(some),
                 None => Node::None,
             },
-            FmtNode::OptionalMetadata(node) => match node {
-                Some(some) => metadata_node(some),
-                None => Node::None,
-            },
-            FmtNode::String(some) => Node::String(some),
             FmtNode::StringOptional(node) => match node.unwrap() {
                 Some(some) => Node::String(some),
                 None => Node::None,
@@ -1344,6 +1343,7 @@ pub(crate) struct MetadataExtraDataTrail {
 
 impl MetadataExtraDataTrail {
     // zig: Builder.zig:13355 nextMut
+    #[allow(dead_code)] // Unused upstream as well; ported like every other fn.
     pub fn next_mut<'a>(&mut self, len: u32, builder: &'a mut Builder) -> &'a mut [u32] {
         let mut trail = ExtraDataTrail { index: self.index };
         let items = trail.next_mut(len, &mut builder.metadata_extra);
@@ -1429,16 +1429,15 @@ impl Builder {
         self.metadata_string_indices.reserve(1);
         self.metadata_string_map.ensure_unused_capacity(1);
 
-        let indices = &self.metadata_string_indices;
-        let string_bytes = &self.metadata_string_bytes;
-        let gop = self.metadata_string_map.get_or_put_assume_capacity_adapted(
-            crate::intern::hash_of(bytes),
-            |rhs_index| {
-                let start = indices[rhs_index] as usize;
-                let end = indices[rhs_index + 1] as usize;
-                bytes == &string_bytes[start..end]
-            },
-        );
+        let adapter = MetadataStringAdapter {
+            metadata_string_indices: &self.metadata_string_indices,
+            metadata_string_bytes: &self.metadata_string_bytes,
+        };
+        let gop = self
+            .metadata_string_map
+            .get_or_put_assume_capacity_adapted(adapter.hash(bytes), |rhs_index| {
+                adapter.eql(bytes, rhs_index)
+            });
         if !gop.found_existing {
             self.metadata_string_bytes.extend_from_slice(bytes);
             self.metadata_string_indices
@@ -1483,18 +1482,17 @@ impl Builder {
     // zig: Builder.zig:13456 trailingMetadataStringAssumeCapacity
     pub fn trailing_metadata_string_assume_capacity(&mut self) -> MetadataString {
         let start = *self.metadata_string_indices.last().unwrap() as usize;
-        let indices = &self.metadata_string_indices;
-        let string_bytes = &self.metadata_string_bytes;
-        let bytes: &[u8] = &string_bytes[start..];
+        let adapter = MetadataStringAdapter {
+            metadata_string_indices: &self.metadata_string_indices,
+            metadata_string_bytes: &self.metadata_string_bytes,
+        };
+        let bytes: &[u8] = &self.metadata_string_bytes[start..];
         assert!(!bytes.is_empty());
-        let gop = self.metadata_string_map.get_or_put_assume_capacity_adapted(
-            crate::intern::hash_of(bytes),
-            |rhs_index| {
-                let rhs_start = indices[rhs_index] as usize;
-                let rhs_end = indices[rhs_index + 1] as usize;
-                bytes == &string_bytes[rhs_start..rhs_end]
-            },
-        );
+        let gop = self
+            .metadata_string_map
+            .get_or_put_assume_capacity_adapted(adapter.hash(bytes), |rhs_index| {
+                adapter.eql(bytes, rhs_index)
+            });
         if gop.found_existing {
             self.metadata_string_bytes.truncate(start);
         } else {
@@ -3042,7 +3040,7 @@ mod tests {
         Builder::init(Options {
             strip,
             name: b"probe",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 
