@@ -1,0 +1,395 @@
+== layouts x86_64-linux-gnu
+layout label ty=10 sized=false bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout half ty=1 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout bfloat ty=2 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout float ty=3 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout double ty=4 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout fp128 ty=5 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout x86_fp80 ty=6 sized=true bits=fixed:80 store=fixed:10 alloc=fixed:16 abi=16 pref=16
+layout ppc_fp128 ty=7 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout x86_amx ty=8 sized=true bits=fixed:8192 store=fixed:1024 alloc=fixed:1024 abi=64 pref=64
+layout i1 ty=13 sized=true bits=fixed:1 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i8 ty=14 sized=true bits=fixed:8 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i16 ty=15 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout i29 ty=16 sized=true bits=fixed:29 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout i32 ty=17 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout i64 ty=18 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout i80 ty=19 sized=true bits=fixed:80 store=fixed:10 alloc=fixed:16 abi=16 pref=16
+layout i128 ty=20 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout ptr ty=21 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout ptr4 ty=22 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout unsized-or-simple ty=0 sized=false
+layout unsized-or-simple ty=9 sized=true
+layout unsized-or-simple ty=11 sized=false
+layout unsized-or-simple ty=12 sized=false
+layout i7 ty=23 sized=true bits=fixed:7 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i33 ty=24 sized=true bits=fixed:33 store=fixed:5 alloc=fixed:8 abi=8 pref=8
+layout i256 ty=25 sized=true bits=fixed:256 store=fixed:32 alloc=fixed:32 abi=16 pref=16
+layout i1000 ty=26 sized=true bits=fixed:1000 store=fixed:125 alloc=fixed:128 abi=16 pref=16
+layout ptr3 ty=27 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout ptr7 ty=28 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout ptr270 ty=29 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout v4i32 ty=30 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout v3f32 ty=31 sized=true bits=fixed:96 store=fixed:12 alloc=fixed:16 abi=16 pref=16
+layout v3i8 ty=32 sized=true bits=fixed:24 store=fixed:3 alloc=fixed:4 abi=4 pref=4
+layout v5i64 ty=33 sized=true bits=fixed:320 store=fixed:40 alloc=fixed:64 abi=64 pref=64
+layout v2ptr ty=34 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout nxv4i32 ty=35 sized=true bits=scalable:128 store=scalable:16 alloc=scalable:16 abi=16 pref=16
+layout a3i80 ty=36 sized=true bits=fixed:384 store=fixed:48 alloc=fixed:48 abi=16 pref=16
+layout a0i32 ty=37 sized=true bits=fixed:0 store=fixed:0 alloc=fixed:0 abi=4 pref=4
+layout a10v3f32 ty=38 sized=true bits=fixed:1280 store=fixed:160 alloc=fixed:160 abi=16 pref=16
+layout abig ty=39 sized=true bits=fixed:34359738368 store=fixed:4294967296 alloc=fixed:4294967296 abi=1 pref=1
+layout s_i8_i32_i80 ty=40 sized=true bits=fixed:256 store=fixed:32 alloc=fixed:32 abi=16 pref=16
+layout p_i8_i32_i80 ty=41 sized=true bits=fixed:168 store=fixed:21 alloc=fixed:21 abi=1 pref=8
+layout s_empty ty=42 sized=true bits=fixed:0 store=fixed:0 alloc=fixed:0 abi=1 pref=8
+layout s_f64_i8 ty=43 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=8 pref=8
+layout s_nested ty=45 sized=true bits=fixed:512 store=fixed:64 alloc=fixed:64 abi=16 pref=16
+layout s_scalable ty=46 sized=false
+layout fn ty=47 sized=false
+layout opaque ty=48 sized=false
+layout named ty=48 sized=true bits=fixed:256 store=fixed:32 alloc=fixed:32 abi=16 pref=16
+layout rec ty=49 sized=false
+layout vrec ty=51 sized=false
+scalarBits half 16
+scalarBits bfloat 16
+scalarBits float 32
+scalarBits double 64
+scalarBits fp128 128
+scalarBits x86_fp80 80
+scalarBits ppc_fp128 128
+scalarBits x86_mmx 64
+scalarBits i1 1
+scalarBits i29 29
+scalarBits i128 128
+scalarBits ptr 64
+scalarBits ptr4 64
+scalarBits i7 7
+scalarBits ptr3 64
+scalarBits ptr7 64
+scalarBits v4i32 32
+scalarBits v2ptr4 64
+== layouts x86-linux-gnu
+layout label ty=10 sized=false bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout half ty=1 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout bfloat ty=2 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout float ty=3 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout double ty=4 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=4 pref=8
+layout fp128 ty=5 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout x86_fp80 ty=6 sized=true bits=fixed:80 store=fixed:10 alloc=fixed:12 abi=4 pref=4
+layout ppc_fp128 ty=7 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout x86_amx ty=8 sized=true bits=fixed:8192 store=fixed:1024 alloc=fixed:1024 abi=64 pref=64
+layout i1 ty=13 sized=true bits=fixed:1 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i8 ty=14 sized=true bits=fixed:8 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i16 ty=15 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout i29 ty=16 sized=true bits=fixed:29 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout i32 ty=17 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout i64 ty=18 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=4 pref=8
+layout i80 ty=19 sized=true bits=fixed:80 store=fixed:10 alloc=fixed:16 abi=16 pref=16
+layout i128 ty=20 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout ptr ty=21 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout ptr4 ty=22 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout unsized-or-simple ty=0 sized=false
+layout unsized-or-simple ty=9 sized=true
+layout unsized-or-simple ty=11 sized=false
+layout unsized-or-simple ty=12 sized=false
+layout i7 ty=23 sized=true bits=fixed:7 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i33 ty=24 sized=true bits=fixed:33 store=fixed:5 alloc=fixed:8 abi=4 pref=8
+layout i256 ty=25 sized=true bits=fixed:256 store=fixed:32 alloc=fixed:32 abi=16 pref=16
+layout i1000 ty=26 sized=true bits=fixed:1000 store=fixed:125 alloc=fixed:128 abi=16 pref=16
+layout ptr3 ty=27 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout ptr7 ty=28 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout ptr270 ty=29 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout v4i32 ty=30 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout v3f32 ty=31 sized=true bits=fixed:96 store=fixed:12 alloc=fixed:16 abi=16 pref=16
+layout v3i8 ty=32 sized=true bits=fixed:24 store=fixed:3 alloc=fixed:4 abi=4 pref=4
+layout v5i64 ty=33 sized=true bits=fixed:320 store=fixed:40 alloc=fixed:64 abi=64 pref=64
+layout v2ptr ty=34 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout nxv4i32 ty=35 sized=true bits=scalable:128 store=scalable:16 alloc=scalable:16 abi=16 pref=16
+layout a3i80 ty=36 sized=true bits=fixed:384 store=fixed:48 alloc=fixed:48 abi=16 pref=16
+layout a0i32 ty=37 sized=true bits=fixed:0 store=fixed:0 alloc=fixed:0 abi=4 pref=4
+layout a10v3f32 ty=38 sized=true bits=fixed:1280 store=fixed:160 alloc=fixed:160 abi=16 pref=16
+layout abig ty=39 sized=true bits=fixed:34359738368 store=fixed:4294967296 alloc=fixed:4294967296 abi=1 pref=1
+layout s_i8_i32_i80 ty=40 sized=true bits=fixed:256 store=fixed:32 alloc=fixed:32 abi=16 pref=16
+layout p_i8_i32_i80 ty=41 sized=true bits=fixed:168 store=fixed:21 alloc=fixed:21 abi=1 pref=8
+layout s_empty ty=42 sized=true bits=fixed:0 store=fixed:0 alloc=fixed:0 abi=1 pref=8
+layout s_f64_i8 ty=43 sized=true bits=fixed:96 store=fixed:12 alloc=fixed:12 abi=4 pref=8
+layout s_nested ty=45 sized=true bits=fixed:512 store=fixed:64 alloc=fixed:64 abi=16 pref=16
+layout s_scalable ty=46 sized=false
+layout fn ty=47 sized=false
+layout opaque ty=48 sized=false
+layout named ty=48 sized=true bits=fixed:256 store=fixed:32 alloc=fixed:32 abi=16 pref=16
+layout rec ty=49 sized=false
+layout vrec ty=51 sized=false
+scalarBits half 16
+scalarBits bfloat 16
+scalarBits float 32
+scalarBits double 64
+scalarBits fp128 128
+scalarBits x86_fp80 80
+scalarBits ppc_fp128 128
+scalarBits x86_mmx 64
+scalarBits i1 1
+scalarBits i29 29
+scalarBits i128 128
+scalarBits ptr 32
+scalarBits ptr4 32
+scalarBits i7 7
+scalarBits ptr3 32
+scalarBits ptr7 32
+scalarBits v4i32 32
+scalarBits v2ptr4 32
+== layouts amdgcn-amdhsa-none
+layout label ty=10 sized=false bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout half ty=1 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout bfloat ty=2 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout float ty=3 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout double ty=4 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout fp128 ty=5 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout x86_fp80 ty=6 sized=true bits=fixed:80 store=fixed:10 alloc=fixed:16 abi=16 pref=16
+layout ppc_fp128 ty=7 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout x86_amx ty=8 sized=true bits=fixed:8192 store=fixed:1024 alloc=fixed:1024 abi=64 pref=64
+layout i1 ty=13 sized=true bits=fixed:1 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i8 ty=14 sized=true bits=fixed:8 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i16 ty=15 sized=true bits=fixed:16 store=fixed:2 alloc=fixed:2 abi=2 pref=2
+layout i29 ty=16 sized=true bits=fixed:29 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout i32 ty=17 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout i64 ty=18 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout i80 ty=19 sized=true bits=fixed:80 store=fixed:10 alloc=fixed:16 abi=8 pref=8
+layout i128 ty=20 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=8 pref=8
+layout ptr ty=21 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout ptr4 ty=22 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout unsized-or-simple ty=0 sized=false
+layout unsized-or-simple ty=9 sized=true
+layout unsized-or-simple ty=11 sized=false
+layout unsized-or-simple ty=12 sized=false
+layout i7 ty=23 sized=true bits=fixed:7 store=fixed:1 alloc=fixed:1 abi=1 pref=1
+layout i33 ty=24 sized=true bits=fixed:33 store=fixed:5 alloc=fixed:8 abi=8 pref=8
+layout i256 ty=25 sized=true bits=fixed:256 store=fixed:32 alloc=fixed:32 abi=8 pref=8
+layout i1000 ty=26 sized=true bits=fixed:1000 store=fixed:125 alloc=fixed:128 abi=8 pref=8
+layout ptr3 ty=27 sized=true bits=fixed:32 store=fixed:4 alloc=fixed:4 abi=4 pref=4
+layout ptr7 ty=28 sized=true bits=fixed:160 store=fixed:20 alloc=fixed:32 abi=32 pref=32
+layout ptr270 ty=29 sized=true bits=fixed:64 store=fixed:8 alloc=fixed:8 abi=8 pref=8
+layout v4i32 ty=30 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout v3f32 ty=31 sized=true bits=fixed:96 store=fixed:12 alloc=fixed:16 abi=16 pref=16
+layout v3i8 ty=32 sized=true bits=fixed:24 store=fixed:3 alloc=fixed:4 abi=4 pref=4
+layout v5i64 ty=33 sized=true bits=fixed:320 store=fixed:40 alloc=fixed:64 abi=64 pref=64
+layout v2ptr ty=34 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=16 pref=16
+layout nxv4i32 ty=35 sized=true bits=scalable:128 store=scalable:16 alloc=scalable:16 abi=16 pref=16
+layout a3i80 ty=36 sized=true bits=fixed:384 store=fixed:48 alloc=fixed:48 abi=8 pref=8
+layout a0i32 ty=37 sized=true bits=fixed:0 store=fixed:0 alloc=fixed:0 abi=4 pref=4
+layout a10v3f32 ty=38 sized=true bits=fixed:1280 store=fixed:160 alloc=fixed:160 abi=16 pref=16
+layout abig ty=39 sized=true bits=fixed:34359738368 store=fixed:4294967296 alloc=fixed:4294967296 abi=1 pref=1
+layout s_i8_i32_i80 ty=40 sized=true bits=fixed:192 store=fixed:24 alloc=fixed:24 abi=8 pref=8
+layout p_i8_i32_i80 ty=41 sized=true bits=fixed:168 store=fixed:21 alloc=fixed:21 abi=1 pref=8
+layout s_empty ty=42 sized=true bits=fixed:0 store=fixed:0 alloc=fixed:0 abi=1 pref=8
+layout s_f64_i8 ty=43 sized=true bits=fixed:128 store=fixed:16 alloc=fixed:16 abi=8 pref=8
+layout s_nested ty=45 sized=true bits=fixed:320 store=fixed:40 alloc=fixed:40 abi=8 pref=8
+layout s_scalable ty=46 sized=false
+layout fn ty=47 sized=false
+layout opaque ty=48 sized=false
+layout named ty=48 sized=true bits=fixed:192 store=fixed:24 alloc=fixed:24 abi=8 pref=8
+layout rec ty=49 sized=false
+layout vrec ty=51 sized=false
+scalarBits half 16
+scalarBits bfloat 16
+scalarBits float 32
+scalarBits double 64
+scalarBits fp128 128
+scalarBits x86_fp80 80
+scalarBits ppc_fp128 128
+scalarBits x86_mmx 64
+scalarBits i1 1
+scalarBits i29 29
+scalarBits i128 128
+scalarBits ptr 64
+scalarBits ptr4 64
+scalarBits i7 7
+scalarBits ptr3 32
+scalarBits ptr7 160
+scalarBits v4i32 32
+scalarBits v2ptr4 64
+== fpConst
+fp half0 c=5 tag=half data=0
+fp half1 c=6 tag=half data=32768
+fp half2 c=7 tag=half data=15360
+fp half3 c=8 tag=half data=11878
+fp half4 c=9 tag=half data=31743
+fp half5 c=9 tag=half data=31743
+fp half6 c=10 tag=half data=31744
+fp half7 c=10 tag=half data=31744
+fp half8 c=11 tag=half data=64512
+fp half9 c=12 tag=half data=1024
+fp half10 c=13 tag=half data=1007
+fp half11 c=14 tag=half data=1
+fp half12 c=5 tag=half data=0
+fp half13 c=14 tag=half data=1
+fp half14 c=15 tag=half data=2
+fp half15 c=16 tag=half data=26624
+fp half16 c=17 tag=half data=26626
+fp half17 c=5 tag=half data=0
+fp half18 c=18 tag=half data=13653
+fp half19 c=19 tag=half data=49736
+fp half20 c=12 tag=half data=1024
+fp bfloat0 c=20 tag=bfloat data=0
+fp bfloat1 c=21 tag=bfloat data=1065353216
+fp bfloat2 c=22 tag=bfloat data=3223322624
+fp bfloat3 c=23 tag=bfloat data=1056964608
+fp bfloat4 c=24 tag=bfloat data=2139029504
+fp float0 c=25 tag=float data=0
+fp double0 c=26 tag=double data=0 0x0 0x0
+fp fp128_0 c=27 tag=fp128 data=2 0x0 0x0 0x0 0x0
+fp fp80_0 c=28 tag=x86_fp80 data=6 0x0 0x0 0x0
+fp ppc0 c=29 tag=ppc_fp128 data=9 0x0 0x0 0x0 0x80000000
+fp float1 c=30 tag=float data=2147483648
+fp double1 c=31 tag=double data=13 0x0 0x80000000
+fp fp128_1 c=32 tag=fp128 data=15 0x0 0x0 0x0 0x80000000
+fp fp80_1 c=33 tag=x86_fp80 data=19 0x0 0x0 0x8000
+fp ppc1 c=34 tag=ppc_fp128 data=22 0x0 0x80000000 0x0 0x80000000
+fp float2 c=35 tag=float data=1065353216
+fp double2 c=36 tag=double data=26 0x0 0x3ff00000
+fp fp128_2 c=37 tag=fp128 data=28 0x0 0x0 0x0 0x3fff0000
+fp fp80_2 c=38 tag=x86_fp80 data=32 0x0 0x80000000 0x3fff
+fp ppc2 c=39 tag=ppc_fp128 data=35 0x0 0x3ff00000 0x0 0x80000000
+fp float3 c=40 tag=float data=3223322624
+fp double3 c=41 tag=double data=39 0x0 0xc0040000
+fp fp128_3 c=42 tag=fp128 data=41 0x0 0x0 0x0 0xc0004000
+fp fp80_3 c=43 tag=x86_fp80 data=45 0x0 0xa0000000 0xc000
+fp ppc3 c=44 tag=ppc_fp128 data=48 0x0 0xc0040000 0x0 0x80000000
+fp float4 c=45 tag=float data=1036831949
+fp double4 c=46 tag=double data=52 0x9999999a 0x3fb99999
+fp fp128_4 c=47 tag=fp128 data=54 0x0 0xa0000000 0x99999999 0x3ffb9999
+fp fp80_4 c=48 tag=x86_fp80 data=58 0xccccd000 0xcccccccc 0x3ffb
+fp ppc4 c=49 tag=ppc_fp128 data=61 0x9999999a 0x3fb99999 0x0 0x80000000
+fp float5 c=25 tag=float data=0
+fp double5 c=50 tag=double data=65 0x1 0x0
+fp fp128_5 c=51 tag=fp128 data=67 0x0 0x0 0x0 0x3bcd0000
+fp fp80_5 c=52 tag=x86_fp80 data=71 0x0 0x80000000 0x3bcd
+fp ppc5 c=53 tag=ppc_fp128 data=74 0x1 0x0 0x0 0x80000000
+fp float6 c=25 tag=float data=0
+fp double6 c=54 tag=double data=78 0xffffffff 0xfffff
+fp fp128_6 c=55 tag=fp128 data=80 0x0 0xe0000000 0xffffffff 0x3c00ffff
+fp fp80_6 c=56 tag=x86_fp80 data=84 0xfffff000 0xffffffff 0x3c00
+fp ppc6 c=57 tag=ppc_fp128 data=87 0xffffffff 0xfffff 0x0 0x80000000
+fp float7 c=58 tag=float data=2139095040
+fp double7 c=59 tag=double data=91 0xffffffff 0x7fefffff
+fp fp128_7 c=60 tag=fp128 data=93 0x0 0xf0000000 0xffffffff 0x43feffff
+fp fp80_7 c=61 tag=x86_fp80 data=97 0xfffff800 0xffffffff 0x43fe
+fp ppc7 c=62 tag=ppc_fp128 data=100 0xffffffff 0x7fefffff 0x0 0x80000000
+fp float8 c=25 tag=float data=0
+fp double8 c=63 tag=double data=104 0x0 0x1234
+fp fp128_8 c=64 tag=fp128 data=106 0x0 0x0 0x0 0x3bf92340
+fp fp80_8 c=65 tag=x86_fp80 data=110 0x0 0x91a00000 0x3bf9
+fp ppc8 c=66 tag=ppc_fp128 data=113 0x0 0x1234 0x0 0x80000000
+fp zero-again 26
+fp constants 67
+== globals
+var0 global=0 name="foo" addr_space=0 preemption=dso_preemptable
+var1 global=1 name="foo.2" addr_space=0 preemption=dso_preemptable
+var2 global=2 name="foo.3" addr_space=0 preemption=dso_preemptable
+var3 global=3 name="foo.2.2" addr_space=0 preemption=dso_preemptable
+var4 global=4 name=anon0 addr_space=0 preemption=dso_preemptable
+var5 global=5 name=anon1 addr_space=5 preemption=dso_preemptable
+fn0 index=0 global=6 name="f"
+fn1 index=1 global=7 name="f.2"
+global 8 name="internal" preemption=implicit_dso_local visibility=default
+global 9 name="hidden" preemption=implicit_dso_local visibility=hidden
+global 10 name="weak" preemption=dso_local visibility=default
+types 25 next_unnamed_global=2
+type ptr5 23
+v5 const type 23
+toNewFunction index=2 functions=3 kind=function fn.global=4
+after replace v1 name=2147483646 unwrap=0
+var6 global=11 name="foo.4"
+var7 global=12 name=anon2
+globals 13
+== opaque
+opaque0 ty=23 id="t"
+opaque1 ty=24 id="t.2"
+opaque2 ty=25 id=anon0
+opaque3 ty=26 id=anon1
+opaque4 ty=27 id="t.2.2"
+opaque5 ty=28 id="t.3"
+opaque6 ty=29 id="u"
+types 30 next_unnamed_type=2
+== constants
+const struct c=9 tag=structure type=23 zero=false base=4294967295
+const struct-again c=9 tag=structure type=23 zero=false base=4294967295
+const struct-zero c=10 tag=zeroinitializer type=23 zero=true base=4294967295
+const packed c=11 tag=packed_structure type=24 zero=false base=4294967295
+const named c=12 tag=structure type=25 zero=false base=4294967295
+const named-zero c=13 tag=zeroinitializer type=25 zero=true base=4294967295
+const array c=14 tag=array type=26 zero=false base=4294967295
+const array-again c=14 tag=array type=26 zero=false base=4294967295
+const array-zero c=15 tag=zeroinitializer type=26 zero=true base=4294967295
+const vector c=16 tag=vector type=27 zero=false base=4294967295
+const vector-again c=16 tag=vector type=27 zero=false base=4294967295
+const vector-splat c=17 tag=splat type=27 zero=false base=4294967295
+const vector-zero c=18 tag=zeroinitializer type=27 zero=true base=4294967295
+const splat c=17 tag=splat type=27 zero=false base=4294967295
+const splat-scalar c=8 tag=positive_integer type=17 zero=false base=4294967295
+const splat-zero c=18 tag=zeroinitializer type=27 zero=true base=4294967295
+const splat-negzero c=20 tag=splat type=28 zero=false base=4294967295
+const vector-mixedzero c=22 tag=vector type=28 zero=false base=4294967295
+const zero-half c=23 tag=half type=1 zero=true base=4294967295
+const zero-bfloat c=24 tag=bfloat type=2 zero=true base=4294967295
+const zero-float c=25 tag=float type=3 zero=true base=4294967295
+const zero-double c=21 tag=double type=4 zero=true base=4294967295
+const zero-fp128 c=26 tag=fp128 type=5 zero=true base=4294967295
+const zero-x86_fp80 c=27 tag=x86_fp80 type=6 zero=true base=4294967295
+const zero-ppc_fp128 c=28 tag=ppc_fp128 type=7 zero=true base=4294967295
+const zero-token c=4 tag=none type=11 zero=false base=4294967295
+const zero-i1 c=0 tag=positive_integer type=13 zero=true base=4294967295
+const zero-i32 c=2 tag=positive_integer type=17 zero=true base=4294967295
+const zero-i64 c=29 tag=positive_integer type=18 zero=true base=4294967295
+const zero-ptr c=30 tag=null type=21 zero=true base=4294967295
+const zero-ptr4 c=31 tag=null type=22 zero=true base=4294967295
+const zero-vector c=18 tag=zeroinitializer type=27 zero=true base=4294967295
+const zero-array c=15 tag=zeroinitializer type=26 zero=true base=4294967295
+const zero-struct c=10 tag=zeroinitializer type=23 zero=true base=4294967295
+const zero-named c=13 tag=zeroinitializer type=25 zero=true base=4294967295
+const zero-vector-again c=18 tag=zeroinitializer type=27 zero=true base=4294967295
+const string c=32 tag=string type=29 zero=false base=4294967295
+const string-zero c=33 tag=zeroinitializer type=29 zero=true base=4294967295
+const undef c=34 tag=undef type=17 zero=false base=4294967295
+const poison c=35 tag=poison type=27 zero=false base=4294967295
+const global c=536870912 global type=21 zero=false base=0
+const global4 c=536870913 global type=22 zero=false base=1
+const gep c=38 tag=getelementptr type=21 zero=false base=0
+const gep-again c=38 tag=getelementptr type=21 zero=false base=0
+const gep-inbounds c=39 tag=getelementptr inbounds type=21 zero=false base=4294967295
+const gep-inrange c=40 tag=getelementptr type=21 zero=false base=0
+const gep-inrange-again c=40 tag=getelementptr type=21 zero=false base=0
+const gep-two c=41 tag=getelementptr inbounds type=21 zero=false base=4294967295
+const gep-as4 c=42 tag=getelementptr type=22 zero=false base=1
+types-before-vgep 31
+const gep-vidx c=44 tag=getelementptr type=31 zero=false base=0
+types-after-vgep 32
+const gep-svidx c=46 tag=getelementptr type=33 zero=false base=1
+types-after-svgep 34
+const vbase c=47 tag=splat type=31 zero=false base=4294967295
+const gep-vbase c=48 tag=getelementptr type=31 zero=false base=4294967295
+const gep-vbase-vidx c=49 tag=getelementptr type=31 zero=false base=4294967295
+const gep-noidx c=50 tag=getelementptr type=21 zero=false base=0
+const ptrtoint c=51 tag=ptrtoint type=18 zero=false base=0
+const trunc c=52 tag=trunc type=17 zero=false base=4294967295
+const inttoptr c=53 tag=inttoptr type=21 zero=false base=4294967295
+const addrspacecast c=54 tag=addrspacecast type=22 zero=false base=4294967295
+const conv-same c=37 tag=positive_integer type=18 zero=false base=4294967295
+const vtrunc c=55 tag=trunc type=34 zero=false base=4294967295
+const bitcast c=56 tag=bitcast type=21 zero=false base=0
+const add c=57 tag=add type=18 zero=false base=0
+const add-both c=59 tag=add type=18 zero=false base=4294967295
+const add-rhs c=60 tag=add type=18 zero=false base=0
+const sub c=61 tag=sub type=18 zero=false base=0
+const sub-rhs c=62 tag=sub type=18 zero=false base=4294967295
+const xor c=63 tag=xor type=18 zero=false base=4294967295
+const alias c=536870914 global type=21 zero=false base=0
+const function c=536870915 global type=36 zero=false base=3
+const dso_local_equivalent c=64 tag=dso_local_equivalent type=36 zero=false base=4294967295
+const no_cfi c=65 tag=no_cfi type=36 zero=false base=4294967295
+const blockaddress c=66 tag=blockaddress type=36 zero=false base=4294967295
+const asm c=67 tag=asm type=21 zero=false base=4294967295
+const i64-zero c=29 tag=positive_integer type=18 zero=true base=4294967295
+const i64-neg c=68 tag=negative_integer type=18 zero=false base=4294967295
+const null c=30 tag=null type=21 zero=true base=4294967295
+constants 69 types 37

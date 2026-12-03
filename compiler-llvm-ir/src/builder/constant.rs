@@ -348,16 +348,215 @@ impl Constant {
         Value(Value::FIRST_CONSTANT + self.0)
     }
 
+    // zig: Builder.zig:8671 typeOf
     pub fn type_of(self, builder: &mut Builder) -> Type {
-        todo!("port: Builder.zig:8671 typeOf")
+        match self.unwrap() {
+            ConstantUnwrapResult::Constant(constant) => {
+                let item = builder.constant_items[constant as usize];
+                match item.tag {
+                    ConstantTag::PositiveInteger | ConstantTag::NegativeInteger => {
+                        ConstantInteger::from_bits(builder.constant_limbs[item.data as usize]).type_
+                    }
+                    ConstantTag::Half => Type::HALF,
+                    ConstantTag::Bfloat => Type::BFLOAT,
+                    ConstantTag::Float => Type::FLOAT,
+                    ConstantTag::Double => Type::DOUBLE,
+                    ConstantTag::Fp128 => Type::FP128,
+                    ConstantTag::X86Fp80 => Type::X86_FP80,
+                    ConstantTag::PpcFp128 => Type::PPC_FP128,
+                    ConstantTag::Null
+                    | ConstantTag::None
+                    | ConstantTag::Zeroinitializer
+                    | ConstantTag::Undef
+                    | ConstantTag::Poison => Type(item.data),
+                    ConstantTag::Structure
+                    | ConstantTag::PackedStructure
+                    | ConstantTag::Array
+                    | ConstantTag::Vector => {
+                        builder
+                            .constant_extra_data::<ConstantAggregate>(item.data)
+                            .type_
+                    }
+                    ConstantTag::Splat => {
+                        builder
+                            .constant_extra_data::<ConstantSplat>(item.data)
+                            .type_
+                    }
+                    ConstantTag::String => {
+                        let len = String(item.data).slice(builder).unwrap().len() as u64;
+                        builder.array_type_assume_capacity(len, Type::I8)
+                    }
+                    ConstantTag::Blockaddress => {
+                        let addr_space = builder
+                            .constant_extra_data::<ConstantBlockAddress>(item.data)
+                            .function
+                            .ptr_const(builder)
+                            .global
+                            .ptr_const(builder)
+                            .addr_space;
+                        builder.ptr_type_assume_capacity(addr_space)
+                    }
+                    ConstantTag::DsoLocalEquivalent | ConstantTag::NoCfi => {
+                        let addr_space = FunctionIndex(item.data)
+                            .ptr_const(builder)
+                            .global
+                            .ptr_const(builder)
+                            .addr_space;
+                        builder.ptr_type_assume_capacity(addr_space)
+                    }
+                    ConstantTag::Trunc
+                    | ConstantTag::Ptrtoint
+                    | ConstantTag::Inttoptr
+                    | ConstantTag::Bitcast
+                    | ConstantTag::Addrspacecast => {
+                        builder.constant_extra_data::<ConstantCast>(item.data).type_
+                    }
+                    ConstantTag::Getelementptr | ConstantTag::GetelementptrInbounds => {
+                        let mut extra =
+                            builder.constant_extra_data_trail::<ConstantGetElementPtr>(item.data);
+                        let indices: Vec<Constant> = extra
+                            .trail
+                            .next(extra.data.info.indices_len as u32, builder);
+                        let base_ty = extra.data.base.type_of(builder);
+                        if !base_ty.is_vector(builder) {
+                            for index in indices {
+                                let index_ty = index.type_of(builder);
+                                if !index_ty.is_vector(builder) {
+                                    continue;
+                                }
+                                return index_ty.change_scalar_assume_capacity(base_ty, builder);
+                            }
+                        }
+                        base_ty
+                    }
+                    ConstantTag::Add
+                    | ConstantTag::AddNsw
+                    | ConstantTag::AddNuw
+                    | ConstantTag::Sub
+                    | ConstantTag::SubNsw
+                    | ConstantTag::SubNuw
+                    | ConstantTag::Shl
+                    | ConstantTag::Xor => builder
+                        .constant_extra_data::<ConstantBinary>(item.data)
+                        .lhs
+                        .type_of(builder),
+                    ConstantTag::Asm
+                    | ConstantTag::AsmSideeffect
+                    | ConstantTag::AsmAlignstack
+                    | ConstantTag::AsmSideeffectAlignstack
+                    | ConstantTag::AsmInteldialect
+                    | ConstantTag::AsmSideeffectInteldialect
+                    | ConstantTag::AsmAlignstackInteldialect
+                    | ConstantTag::AsmSideeffectAlignstackInteldialect
+                    | ConstantTag::AsmUnwind
+                    | ConstantTag::AsmSideeffectUnwind
+                    | ConstantTag::AsmAlignstackUnwind
+                    | ConstantTag::AsmSideeffectAlignstackUnwind
+                    | ConstantTag::AsmInteldialectUnwind
+                    | ConstantTag::AsmSideeffectInteldialectUnwind
+                    | ConstantTag::AsmAlignstackInteldialectUnwind
+                    | ConstantTag::AsmSideeffectAlignstackInteldialectUnwind => Type::PTR,
+                }
+            }
+            ConstantUnwrapResult::Global(global) => {
+                let addr_space = global.ptr_const(builder).addr_space;
+                builder.ptr_type_assume_capacity(addr_space)
+            }
+        }
     }
 
+    // zig: Builder.zig:8767 isZeroInit
     pub fn is_zero_init(self, builder: &Builder) -> bool {
-        todo!("port: Builder.zig:8767 isZeroInit")
+        match self.unwrap() {
+            ConstantUnwrapResult::Constant(constant) => {
+                let item = builder.constant_items[constant as usize];
+                match item.tag {
+                    ConstantTag::PositiveInteger => {
+                        let extra =
+                            ConstantInteger::from_bits(builder.constant_limbs[item.data as usize]);
+                        let start = item.data as usize + ConstantInteger::LIMBS;
+                        let limbs = &builder.constant_limbs[start..][..extra.limbs_len as usize];
+                        limbs == [0]
+                    }
+                    ConstantTag::Half | ConstantTag::Bfloat | ConstantTag::Float => item.data == 0,
+                    ConstantTag::Double => {
+                        let extra = builder.constant_extra_data::<ConstantDouble>(item.data);
+                        extra.lo == 0 && extra.hi == 0
+                    }
+                    ConstantTag::Fp128 | ConstantTag::PpcFp128 => {
+                        let extra = builder.constant_extra_data::<ConstantFp128>(item.data);
+                        extra.lo_lo == 0 && extra.lo_hi == 0 && extra.hi_lo == 0 && extra.hi_hi == 0
+                    }
+                    ConstantTag::X86Fp80 => {
+                        let extra = builder.constant_extra_data::<ConstantFp80>(item.data);
+                        extra.lo_lo == 0 && extra.lo_hi == 0 && extra.hi == 0
+                    }
+                    ConstantTag::Vector => {
+                        let mut extra =
+                            builder.constant_extra_data_trail::<ConstantAggregate>(item.data);
+                        let len = u32::try_from(extra.data.type_.aggregate_len(builder)).unwrap();
+                        let vals: Vec<Constant> = extra.trail.next(len, builder);
+                        for val in vals {
+                            if !val.is_zero_init(builder) {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                    ConstantTag::Null | ConstantTag::Zeroinitializer => true,
+                    _ => false,
+                }
+            }
+            ConstantUnwrapResult::Global(_) => false,
+        }
     }
 
+    // zig: Builder.zig:8808 getBase
     pub fn get_base(self, builder: &Builder) -> GlobalIndex {
-        todo!("port: Builder.zig:8808 getBase")
+        let mut cur = self;
+        loop {
+            match cur.unwrap() {
+                ConstantUnwrapResult::Constant(constant) => {
+                    let item = builder.constant_items[constant as usize];
+                    match item.tag {
+                        ConstantTag::Ptrtoint | ConstantTag::Inttoptr | ConstantTag::Bitcast => {
+                            cur = builder.constant_extra_data::<ConstantCast>(item.data).val;
+                        }
+                        ConstantTag::Getelementptr => {
+                            cur = builder
+                                .constant_extra_data::<ConstantGetElementPtr>(item.data)
+                                .base;
+                        }
+                        ConstantTag::Add => {
+                            let extra = builder.constant_extra_data::<ConstantBinary>(item.data);
+                            let lhs_base = extra.lhs.get_base(builder);
+                            let rhs_base = extra.rhs.get_base(builder);
+                            return if lhs_base != GlobalIndex::NONE && rhs_base != GlobalIndex::NONE
+                            {
+                                GlobalIndex::NONE
+                            } else if lhs_base != GlobalIndex::NONE {
+                                lhs_base
+                            } else {
+                                rhs_base
+                            };
+                        }
+                        ConstantTag::Sub => {
+                            let extra = builder.constant_extra_data::<ConstantBinary>(item.data);
+                            if extra.rhs.get_base(builder) != GlobalIndex::NONE {
+                                return GlobalIndex::NONE;
+                            }
+                            cur = extra.lhs;
+                        }
+                        _ => return GlobalIndex::NONE,
+                    }
+                }
+                ConstantUnwrapResult::Global(global) => match global.ptr_const(builder).kind {
+                    GlobalKind::Alias(alias) => cur = alias.ptr_const(builder).aliasee,
+                    GlobalKind::Variable(_) | GlobalKind::Function(_) => return global,
+                    GlobalKind::Replaced(_) => unreachable!(),
+                },
+            }
+        }
     }
 
     pub(crate) fn format(data: &ConstantFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
@@ -572,6 +771,123 @@ fn constant_canonical_big_int(value: &BigInt, bits: u32) -> BigInt {
     canonical_value
 }
 
+/// The local `VectorInfo` struct of `gepConstAssumeCapacity`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct GepConstVectorInfo {
+    kind: TypeVectorKind,
+    len: u32,
+}
+
+impl GepConstVectorInfo {
+    /// `VectorInfo.init`.
+    fn init(vector_ty: Type, builder: &Builder) -> GepConstVectorInfo {
+        GepConstVectorInfo {
+            kind: vector_ty.vector_kind(builder),
+            len: vector_ty.vector_len(builder),
+        }
+    }
+}
+
+/// The sign, biased exponent and fraction fields of an `f64`.
+fn constant_f64_fields(val: f64) -> (u64, u32, u64) {
+    let bits = val.to_bits();
+    (
+        bits >> 63,
+        ((bits >> 52) & 0x7ff) as u32,
+        bits & ((1 << 52) - 1),
+    )
+}
+
+/// `@as(f16, val)` for an `f64` value, as IEEE binary16 bits: rounds to
+/// nearest, ties to even. NaNs keep their top payload bits and are quieted.
+fn constant_f64_to_f16_bits(val: f64) -> u16 {
+    let (sign, exp, frac) = constant_f64_fields(val);
+    let sign = (sign as u16) << 15;
+    if exp == 0x7ff {
+        return if frac == 0 {
+            sign | 0x7c00
+        } else {
+            sign | 0x7e00 | (frac >> 42) as u16
+        };
+    }
+    if exp == 0 && frac == 0 {
+        return sign;
+    }
+    // `val` is `m * 2^e`.
+    let (m, e) = if exp == 0 {
+        (frac, -1074)
+    } else {
+        (frac | 1 << 52, exp as i32 - 1075)
+    };
+    let m_bits = 64 - m.leading_zeros() as i32;
+    // binary16 keeps 11 significant bits, the lowest of which is at least 2^-24.
+    let mut q_exp = (e + m_bits - 11).max(-24);
+    let shift = q_exp - e;
+    let mut q = if shift <= 0 {
+        m << -shift
+    } else if shift >= 64 {
+        0
+    } else {
+        let q = m >> shift;
+        let rem = m & ((1 << shift) - 1);
+        let half = 1u64 << (shift - 1);
+        if rem > half || (rem == half && q & 1 == 1) {
+            q + 1
+        } else {
+            q
+        }
+    };
+    if q >= 1 << 11 {
+        q >>= 1;
+        q_exp += 1;
+    }
+    if q < 1 << 10 {
+        // Subnormal (`q_exp` is -24).
+        return sign | q as u16;
+    }
+    let biased = q_exp + 25;
+    if biased >= 0x1f {
+        return sign | 0x7c00;
+    }
+    sign | (biased as u16) << 10 | (q as u16 & 0x3ff)
+}
+
+/// `@as(f128, val)` for an `f64` value (exact), as IEEE binary128 bits.
+fn constant_f64_to_f128_bits(val: f64) -> u128 {
+    let (sign, exp, frac) = constant_f64_fields(val);
+    let sign = (sign as u128) << 127;
+    let frac = frac as u128;
+    match exp {
+        0x7ff => sign | 0x7fff << 112 | frac << 60,
+        0 if frac == 0 => sign,
+        0 => {
+            // Subnormal `f64`: `frac * 2^-1074`, normal in binary128.
+            let p = 127 - frac.leading_zeros();
+            let biased = (p + 16383 - 1074) as u128;
+            sign | biased << 112 | ((frac << (112 - p)) & ((1 << 112) - 1))
+        }
+        _ => sign | ((exp + 16383 - 1023) as u128) << 112 | frac << 60,
+    }
+}
+
+/// `@as(f80, val)` for an `f64` value (exact), as x87 extended-precision bits
+/// (with the explicit integer bit).
+fn constant_f64_to_f80_bits(val: f64) -> u128 {
+    let (sign, exp, frac) = constant_f64_fields(val);
+    let sign = (sign as u128) << 79;
+    match exp {
+        0x7ff => sign | 0x7fff << 64 | 1 << 63 | (frac as u128) << 11,
+        0 if frac == 0 => sign,
+        0 => {
+            // Subnormal `f64`: `frac * 2^-1074`, normal in x87 format.
+            let p = 63 - frac.leading_zeros();
+            let biased = (p + 16383 - 1074) as u128;
+            sign | biased << 64 | (frac << (63 - p)) as u128
+        }
+        _ => sign | ((exp + 16383 - 1023) as u128) << 64 | 1 << 63 | (frac as u128) << 11,
+    }
+}
+
 impl Builder {
     // zig: Builder.zig:10560 intConst
     pub fn int_const(&mut self, ty: Type, value: impl Into<BigInt>) -> Constant {
@@ -599,9 +915,21 @@ impl Builder {
         self.big_int_const(ty, value).to_value()
     }
 
-    /// `comptime val: comptime_float` is modelled as `f64`.
+    /// `comptime val: comptime_float` is modelled as `f64`. Zig coerces it to
+    /// each float type; the port rounds to `f16`/`f32` to nearest-even (as the
+    /// coercion does) and widens exactly to `f80`/`f128`.
+    // zig: Builder.zig:10591 fpConst
     pub fn fp_const(&mut self, ty: Type, val: f64) -> Constant {
-        todo!("port: Builder.zig:10591 fpConst")
+        match ty {
+            Type::HALF => self.half_const(constant_f64_to_f16_bits(val)),
+            Type::BFLOAT => self.bfloat_const(val as f32),
+            Type::FLOAT => self.float_const(val as f32),
+            Type::DOUBLE => self.double_const(val),
+            Type::FP128 => self.fp128_const(constant_f64_to_f128_bits(val)),
+            Type::X86_FP80 => self.x86_fp80_const(constant_f64_to_f80_bits(val)),
+            Type::PPC_FP128 => self.ppc_fp128_const([val, -0.0]),
+            _ => unreachable!(),
+        }
     }
 
     // zig: Builder.zig:10604 fpValue
@@ -1193,12 +1521,68 @@ impl Builder {
         result.constant
     }
 
+    // zig: Builder.zig:12644 structConstAssumeCapacity
     pub(crate) fn struct_const_assume_capacity(&mut self, ty: Type, vals: &[Constant]) -> Constant {
-        todo!("port: Builder.zig:12644 structConstAssumeCapacity")
+        let type_item = self.type_items[ty.0 as usize];
+        let mut extra = self.type_extra_data_trail::<TypeStructure>(match type_item.tag {
+            TypeTag::Structure | TypeTag::PackedStructure => type_item.data,
+            TypeTag::NamedStructure => {
+                let body_ty = self
+                    .type_extra_data::<TypeNamedStructure>(type_item.data)
+                    .body;
+                let body_item = self.type_items[body_ty.0 as usize];
+                match body_item.tag {
+                    TypeTag::Structure | TypeTag::PackedStructure => body_item.data,
+                    _ => unreachable!(),
+                }
+            }
+            _ => unreachable!(),
+        });
+        let fields: Vec<Type> = extra.trail.next(extra.data.fields_len, self);
+        assert!(fields.len() == vals.len());
+        for (&field, &val) in fields.iter().zip(vals) {
+            assert!(field == val.type_of(self));
+        }
+
+        if vals.iter().all(|val| val.is_zero_init(self)) {
+            return self.zero_init_const_assume_capacity(ty);
+        }
+
+        let tag = match ty.unnamed_tag(self) {
+            TypeTag::Structure => ConstantTag::Structure,
+            TypeTag::PackedStructure => ConstantTag::PackedStructure,
+            _ => unreachable!(),
+        };
+        let result = self.get_or_put_constant_aggregate_assume_capacity(tag, ty, vals);
+        result.constant
     }
 
+    // zig: Builder.zig:12674 arrayConstAssumeCapacity
     pub(crate) fn array_const_assume_capacity(&mut self, ty: Type, vals: &[Constant]) -> Constant {
-        todo!("port: Builder.zig:12674 arrayConstAssumeCapacity")
+        let type_item = self.type_items[ty.0 as usize];
+        let (type_extra_len, type_extra_child) = match type_item.tag {
+            TypeTag::SmallArray => {
+                let extra = self.type_extra_data::<TypeVector>(type_item.data);
+                (extra.length() as u64, extra.child)
+            }
+            TypeTag::Array => {
+                let extra = self.type_extra_data::<TypeArray>(type_item.data);
+                (extra.length(), extra.child)
+            }
+            _ => unreachable!(),
+        };
+        assert!(type_extra_len == vals.len() as u64);
+        for &val in vals {
+            assert!(type_extra_child == val.type_of(self));
+        }
+
+        if vals.iter().all(|val| val.is_zero_init(self)) {
+            return self.zero_init_const_assume_capacity(ty);
+        }
+
+        let result =
+            self.get_or_put_constant_aggregate_assume_capacity(ConstantTag::Array, ty, vals);
+        result.constant
     }
 
     // zig: Builder.zig:12698 stringConstAssumeCapacity
@@ -1217,16 +1601,97 @@ impl Builder {
         result.constant
     }
 
+    // zig: Builder.zig:12708 vectorConstAssumeCapacity
     pub(crate) fn vector_const_assume_capacity(&mut self, ty: Type, vals: &[Constant]) -> Constant {
-        todo!("port: Builder.zig:12708 vectorConstAssumeCapacity")
+        assert!(ty.is_vector(self));
+        assert!(ty.vector_len(self) as usize == vals.len());
+        for &val in vals {
+            assert!(ty.child_type(self) == val.type_of(self));
+        }
+
+        if vals[1..].iter().all(|&val| vals[0] == val) {
+            return self.splat_const_assume_capacity(ty, vals[0]);
+        }
+        if vals.iter().all(|val| val.is_zero_init(self)) {
+            return self.zero_init_const_assume_capacity(ty);
+        }
+
+        let result =
+            self.get_or_put_constant_aggregate_assume_capacity(ConstantTag::Vector, ty, vals);
+        result.constant
     }
 
+    // zig: Builder.zig:12724 splatConstAssumeCapacity
     pub(crate) fn splat_const_assume_capacity(&mut self, ty: Type, val: Constant) -> Constant {
-        todo!("port: Builder.zig:12724 splatConstAssumeCapacity")
+        assert!(ty.scalar_type(self) == val.type_of(self));
+
+        if !ty.is_vector(self) {
+            return val;
+        }
+        if val.is_zero_init(self) {
+            return self.zero_init_const_assume_capacity(ty);
+        }
+
+        let data = ConstantSplat {
+            type_: ty,
+            value: val,
+        };
+        let constant_items = &self.constant_items;
+        let constant_extra = &self.constant_extra;
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(ConstantTag::Splat, data)),
+            |rhs_index| {
+                if constant_items[rhs_index].tag != ConstantTag::Splat {
+                    return false;
+                }
+                let rhs_data = constant_items[rhs_index].data;
+                let rhs_extra = extra_data_trail::<ConstantSplat>(constant_extra, rhs_data).data;
+                data == rhs_extra
+            },
+        );
+        if !gop.found_existing {
+            let extra = self.add_constant_extra_assume_capacity(data);
+            self.constant_items.push(ConstantItem {
+                tag: ConstantTag::Splat,
+                data: extra,
+            });
+        }
+        Constant(u32::try_from(gop.index).unwrap())
     }
 
+    // zig: Builder.zig:12758 zeroInitConstAssumeCapacity
     pub(crate) fn zero_init_const_assume_capacity(&mut self, ty: Type) -> Constant {
-        todo!("port: Builder.zig:12758 zeroInitConstAssumeCapacity")
+        match ty {
+            Type::HALF => return self.half_const_assume_capacity(0),
+            Type::BFLOAT => return self.bfloat_const_assume_capacity(0.0),
+            Type::FLOAT => return self.float_const_assume_capacity(0.0),
+            Type::DOUBLE => return self.double_const_assume_capacity(0.0),
+            Type::FP128 => return self.fp128_const_assume_capacity(0),
+            Type::X86_FP80 => return self.x86_fp80_const_assume_capacity(0),
+            Type::PPC_FP128 => return self.ppc_fp128_const_assume_capacity([0.0, 0.0]),
+            Type::TOKEN => return Constant::NONE,
+            Type::I1 => return Constant::FALSE,
+            _ => match self.type_items[ty.0 as usize].tag {
+                TypeTag::Simple | TypeTag::Function | TypeTag::VarargFunction => unreachable!(),
+                TypeTag::Integer => {
+                    return self.big_int_const_assume_capacity(ty, &BigInt::from(0u8));
+                }
+                TypeTag::Pointer => return self.null_const_assume_capacity(ty),
+                TypeTag::Target
+                | TypeTag::Vector
+                | TypeTag::ScalableVector
+                | TypeTag::SmallArray
+                | TypeTag::Array
+                | TypeTag::Structure
+                | TypeTag::PackedStructure
+                | TypeTag::NamedStructure => {}
+            },
+        }
+        let result = self.get_or_put_constant_no_extra_assume_capacity(ConstantItem {
+            tag: ConstantTag::Zeroinitializer,
+            data: ty.0,
+        });
+        result.constant
     }
 
     // zig: Builder.zig:12798 undefConstAssumeCapacity
@@ -1315,6 +1780,7 @@ impl Builder {
         result.constant
     }
 
+    // zig: Builder.zig:12875 convTag
     pub(crate) fn conv_tag(
         &mut self,
         val_signedness: ConstantCastSignedness,
@@ -1322,11 +1788,77 @@ impl Builder {
         ty_signedness: ConstantCastSignedness,
         ty: Type,
     ) -> FunctionInstructionTag {
-        todo!("port: Builder.zig:12875 convTag")
+        use std::cmp::Ordering;
+        assert!(val_ty != ty);
+        match val_ty.scalar_tag(self) {
+            TypeTag::Simple => match ty.scalar_tag(self) {
+                TypeTag::Simple => match val_ty.scalar_bits(self).cmp(&ty.scalar_bits(self)) {
+                    Ordering::Less => FunctionInstructionTag::Fpext,
+                    Ordering::Equal => unreachable!(),
+                    Ordering::Greater => FunctionInstructionTag::Fptrunc,
+                },
+                TypeTag::Integer => match ty_signedness {
+                    ConstantCastSignedness::Unsigned => FunctionInstructionTag::Fptoui,
+                    ConstantCastSignedness::Signed => FunctionInstructionTag::Fptosi,
+                    ConstantCastSignedness::Unneeded => unreachable!(),
+                },
+                _ => unreachable!(),
+            },
+            TypeTag::Integer => match ty.scalar_tag(self) {
+                TypeTag::Simple => match val_signedness {
+                    ConstantCastSignedness::Unsigned => FunctionInstructionTag::Uitofp,
+                    ConstantCastSignedness::Signed => FunctionInstructionTag::Sitofp,
+                    ConstantCastSignedness::Unneeded => unreachable!(),
+                },
+                TypeTag::Integer => match val_ty.scalar_bits(self).cmp(&ty.scalar_bits(self)) {
+                    Ordering::Less => match val_signedness {
+                        ConstantCastSignedness::Unsigned => FunctionInstructionTag::Zext,
+                        ConstantCastSignedness::Signed => FunctionInstructionTag::Sext,
+                        ConstantCastSignedness::Unneeded => unreachable!(),
+                    },
+                    Ordering::Equal => unreachable!(),
+                    Ordering::Greater => match ty_signedness {
+                        ConstantCastSignedness::Unsigned => FunctionInstructionTag::TruncNuw,
+                        ConstantCastSignedness::Signed => match val_signedness {
+                            ConstantCastSignedness::Unsigned => FunctionInstructionTag::TruncNuwNsw,
+                            ConstantCastSignedness::Signed | ConstantCastSignedness::Unneeded => {
+                                FunctionInstructionTag::TruncNsw
+                            }
+                        },
+                        ConstantCastSignedness::Unneeded => FunctionInstructionTag::Trunc,
+                    },
+                },
+                TypeTag::Pointer => FunctionInstructionTag::Inttoptr,
+                _ => unreachable!(),
+            },
+            TypeTag::Pointer => match ty.scalar_tag(self) {
+                TypeTag::Integer => FunctionInstructionTag::Ptrtoint,
+                TypeTag::Pointer => FunctionInstructionTag::Addrspacecast,
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
     }
 
+    // zig: Builder.zig:12931 convConstTag
     pub(crate) fn conv_const_tag(&mut self, val_ty: Type, ty: Type) -> ConstantTag {
-        todo!("port: Builder.zig:12931 convConstTag")
+        assert!(val_ty != ty);
+        match val_ty.scalar_tag(self) {
+            TypeTag::Integer => match ty.scalar_tag(self) {
+                TypeTag::Integer => match val_ty.scalar_bits(self).cmp(&ty.scalar_bits(self)) {
+                    std::cmp::Ordering::Greater => ConstantTag::Trunc,
+                    _ => unreachable!(),
+                },
+                TypeTag::Pointer => ConstantTag::Inttoptr,
+                _ => unreachable!(),
+            },
+            TypeTag::Pointer => match ty.scalar_tag(self) {
+                TypeTag::Integer => ConstantTag::Ptrtoint,
+                TypeTag::Pointer => ConstantTag::Addrspacecast,
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
     }
 
     // zig: Builder.zig:12955 convConstAssumeCapacity
@@ -1368,6 +1900,7 @@ impl Builder {
     }
 
     /// `comptime kind` is a runtime parameter.
+    // zig: Builder.zig:12995 gepConstAssumeCapacity
     pub(crate) fn gep_const_assume_capacity(
         &mut self,
         kind: ConstantGetElementPtrKind,
@@ -1376,7 +1909,74 @@ impl Builder {
         inrange: Option<u16>,
         indices: &[Constant],
     ) -> Constant {
-        todo!("port: Builder.zig:12995 gepConstAssumeCapacity")
+        let tag = match kind {
+            ConstantGetElementPtrKind::Normal => ConstantTag::Getelementptr,
+            ConstantGetElementPtrKind::Inbounds => ConstantTag::GetelementptrInbounds,
+        };
+        let base_ty = base.type_of(self);
+        let base_is_vector = base_ty.is_vector(self);
+
+        let mut vector_info = if base_is_vector {
+            Some(GepConstVectorInfo::init(base_ty, self))
+        } else {
+            None
+        };
+        for &index in indices {
+            let index_ty = index.type_of(self);
+            match index_ty.tag(self) {
+                TypeTag::Integer => {}
+                TypeTag::Vector | TypeTag::ScalableVector => {
+                    let index_info = GepConstVectorInfo::init(index_ty, self);
+                    match vector_info {
+                        Some(info) => assert!(info == index_info),
+                        None => vector_info = Some(index_info),
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        if !base_is_vector && let Some(info) = vector_info {
+            let _ = self.vector_type_assume_capacity(info.kind, info.len, base_ty);
+        }
+
+        let data_inrange = match inrange {
+            Some(index) => ConstantGetElementPtrInRangeIndex(index),
+            None => ConstantGetElementPtrInRangeIndex::NONE,
+        };
+        let constant_items = &self.constant_items;
+        let constant_extra = &self.constant_extra;
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(tag, ty, base, data_inrange, indices)),
+            |rhs_index| {
+                if constant_items[rhs_index].tag != tag {
+                    return false;
+                }
+                let rhs_data = constant_items[rhs_index].data;
+                let mut rhs_extra =
+                    extra_data_trail::<ConstantGetElementPtr>(constant_extra, rhs_data);
+                let rhs_indices: Vec<Constant> = rhs_extra
+                    .trail
+                    .next(rhs_extra.data.info.indices_len as u32, constant_extra);
+                ty == rhs_extra.data.type_
+                    && base == rhs_extra.data.base
+                    && data_inrange == rhs_extra.data.info.inrange
+                    && indices == rhs_indices.as_slice()
+            },
+        );
+        if !gop.found_existing {
+            let data = self.add_constant_extra_assume_capacity(ConstantGetElementPtr {
+                type_: ty,
+                base,
+                info: ConstantGetElementPtrInfo {
+                    indices_len: u16::try_from(indices.len()).unwrap(),
+                    inrange: data_inrange,
+                },
+            });
+            self.constant_items.push(ConstantItem { tag, data });
+            self.constant_extra
+                .extend(indices.iter().map(|index| index.to_word()));
+        }
+        Constant(u32::try_from(gop.index).unwrap())
     }
 
     // zig: Builder.zig:13087 binConstAssumeCapacity
@@ -1715,5 +2315,693 @@ mod tests {
         let value = Value(Value::FIRST_METADATA + metadata.to_bits());
         assert_eq!(value.unwrap(), ValueUnwrapResult::Metadata(metadata));
         assert_eq!(value.to_const(), None);
+    }
+
+    use std::fmt::Write as _;
+
+    /// Output of `scripts/zig-probes/types_constants_globals.zig`.
+    const PROBE: &str = include_str!("../../scripts/zig-probes/types_constants_globals.expected");
+
+    /// The lines of the probe output section headed `== name`.
+    fn probe_section(name: &str) -> &'static str {
+        let header = format!("== {name}\n");
+        let start = PROBE.find(&header).unwrap() + header.len();
+        let end = PROBE[start..]
+            .find("== ")
+            .map_or(PROBE.len(), |end| start + end);
+        &PROBE[start..end]
+    }
+
+    fn builder() -> Builder {
+        let target = Target::x86_64_linux_gnu();
+        Builder::init(Options {
+            strip: true,
+            name: b"",
+            target: &target,
+        })
+    }
+
+    /// The probe's `dumpConst` line.
+    fn dump_const(out: &mut std::string::String, b: &Builder, label: &str, c: Constant) {
+        let item = b.constant_items[c.0 as usize];
+        write!(
+            out,
+            "fp {label} c={} tag={} data={}",
+            c.0,
+            item.tag.name(),
+            item.data
+        )
+        .unwrap();
+        let words = match item.tag {
+            ConstantTag::Double => 2,
+            ConstantTag::X86Fp80 => 3,
+            ConstantTag::Fp128 | ConstantTag::PpcFp128 => 4,
+            _ => 0,
+        };
+        if words > 0 {
+            for word in &b.constant_extra[item.data as usize..][..words] {
+                write!(out, " 0x{word:x}").unwrap();
+            }
+        }
+        out.push('\n');
+    }
+
+    /// The probe's `fpConst` section: every float kind, rounding to `half`
+    /// (ties, overflow, subnormals) and exact widening to `fp128`/`x86_fp80`.
+    #[test]
+    fn fp_const_every_float_kind() {
+        let mut b = builder();
+        let b = &mut b;
+        let mut out = std::string::String::new();
+        let p = |exp: i32| 2f64.powi(exp);
+        let half_vals = [
+            0.0,
+            -0.0,
+            1.0,
+            0.1,
+            65504.0,
+            65519.0,
+            65520.0,
+            1e10,
+            -1e10,
+            p(-14),
+            6.0e-05,
+            p(-24),
+            p(-25),
+            3.0e-08,
+            1.5 * p(-24),
+            2049.0,
+            2051.0,
+            1e-30,
+            0.333333333,
+            -3.140625,
+            2047.0 * p(-25),
+        ];
+        for (i, v) in half_vals.into_iter().enumerate() {
+            let c = b.fp_const(Type::HALF, v);
+            dump_const(&mut out, b, &format!("half{i}"), c);
+        }
+        let bfloat_max = f32::from_bits(0x7f7f_0000) as f64;
+        for (i, v) in [0.0, 1.0, -2.5, 0.5, bfloat_max].into_iter().enumerate() {
+            let c = b.fp_const(Type::BFLOAT, v);
+            dump_const(&mut out, b, &format!("bfloat{i}"), c);
+        }
+        let f64_vals = [
+            0.0,
+            -0.0,
+            1.0,
+            -2.5,
+            0.1,
+            f64::from_bits(1),
+            f64::from_bits(0x000f_ffff_ffff_ffff),
+            f64::MAX,
+            f64::from_bits(0x1234_0000_0000),
+        ];
+        for (i, v) in f64_vals.into_iter().enumerate() {
+            for (label, ty) in [
+                ("float", Type::FLOAT),
+                ("double", Type::DOUBLE),
+                ("fp128_", Type::FP128),
+                ("fp80_", Type::X86_FP80),
+                ("ppc", Type::PPC_FP128),
+            ] {
+                let c = b.fp_const(ty, v);
+                assert_eq!(c.type_of(b), ty);
+                dump_const(&mut out, b, &format!("{label}{i}"), c);
+            }
+        }
+        writeln!(out, "fp zero-again {}", b.fp_const(Type::DOUBLE, 0.0).0).unwrap();
+        writeln!(out, "fp constants {}", b.constant_items.len()).unwrap();
+        assert_eq!(out, probe_section("fpConst"));
+    }
+
+    #[test]
+    fn fp_conversions_of_special_values() {
+        assert_eq!(constant_f64_to_f16_bits(f64::INFINITY), 0x7c00);
+        assert_eq!(constant_f64_to_f16_bits(f64::NEG_INFINITY), 0xfc00);
+        assert_eq!(constant_f64_to_f16_bits(f64::NAN), 0x7e00);
+        assert_eq!(constant_f64_to_f16_bits(f64::MAX), 0x7c00);
+        assert_eq!(constant_f64_to_f16_bits(f64::from_bits(1)), 0);
+        assert_eq!(constant_f64_to_f16_bits(-f64::from_bits(1)), 0x8000);
+        assert_eq!(constant_f64_to_f16_bits(65504.0), 0x7bff);
+        assert_eq!(
+            constant_f64_to_f128_bits(f64::INFINITY),
+            0x7fff_0000_0000_0000_0000_0000_0000_0000
+        );
+        assert_eq!(
+            constant_f64_to_f128_bits(f64::NAN),
+            0x7fff_8000_0000_0000_0000_0000_0000_0000
+        );
+        assert_eq!(
+            constant_f64_to_f80_bits(f64::NEG_INFINITY),
+            0xffff_8000_0000_0000_0000
+        );
+        assert_eq!(
+            constant_f64_to_f80_bits(f64::NAN),
+            0x7fff_c000_0000_0000_0000
+        );
+        // `fp_const` agrees with `nan_const`'s canonical NaN patterns.
+        let mut b = builder();
+        for ty in [
+            Type::HALF,
+            Type::FLOAT,
+            Type::DOUBLE,
+            Type::FP128,
+            Type::X86_FP80,
+        ] {
+            assert_eq!(b.fp_const(ty, f64::NAN), b.nan_const(ty));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn fp_const_rejects_non_float_types() {
+        let mut b = builder();
+        let _ = b.fp_const(Type::I32, 1.0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn fp_const_bfloat_requires_bfloat_precision() {
+        let mut b = builder();
+        let _ = b.fp_const(Type::BFLOAT, 0.1);
+    }
+
+    /// The probe's `showConst` line.
+    fn show_const(out: &mut std::string::String, b: &mut Builder, label: &str, c: Constant) {
+        let ty = c.type_of(b).0;
+        let zero = c.is_zero_init(b);
+        let base = c.get_base(b).0;
+        match c.unwrap() {
+            ConstantUnwrapResult::Constant(i) => writeln!(
+                out,
+                "const {label} c={} tag={} type={ty} zero={zero} base={base}",
+                c.0,
+                b.constant_items[i as usize].tag.name(),
+            ),
+            ConstantUnwrapResult::Global(_) => writeln!(
+                out,
+                "const {label} c={} global type={ty} zero={zero} base={base}",
+                c.0
+            ),
+        }
+        .unwrap();
+    }
+
+    /// The probe's `constants` section: aggregate, splat and zero-init
+    /// interning (dedup returns the same index), GEPs with vectors and
+    /// inbounds/inrange, conversions, `typeOf`, `isZeroInit` and `getBase`.
+    #[test]
+    fn constant_interning_type_of_zero_init_and_base() {
+        let mut b = builder();
+        let b = &mut b;
+        let mut out = std::string::String::new();
+        let o = &mut out;
+        let s_ty = b.struct_type(TypeStructureKind::Normal, &[Type::I8, Type::I32]);
+        let p_ty = b.struct_type(TypeStructureKind::Packed, &[Type::I8, Type::I32]);
+        let name = b.string(b"n");
+        let named = b.opaque_type(name);
+        b.named_type_set_body(named, s_ty);
+        let a_ty = b.array_type(2, Type::I32);
+        let v_ty = b.vector_type(TypeVectorKind::Normal, 4, Type::I32);
+        let i8_1 = b.int_const(Type::I8, 1);
+        let i8_0 = b.int_const(Type::I8, 0);
+        let i32_2 = b.int_const(Type::I32, 2);
+        let i32_3 = b.int_const(Type::I32, 3);
+        let i32_0 = Constant::ZERO;
+        let i32_1 = Constant::ONE;
+
+        let c = b.struct_const(s_ty, &[i8_1, i32_2]);
+        show_const(o, b, "struct", c);
+        let c = b.struct_const(s_ty, &[i8_1, i32_2]);
+        show_const(o, b, "struct-again", c);
+        let c = b.struct_const(s_ty, &[i8_0, i32_0]);
+        show_const(o, b, "struct-zero", c);
+        let c = b.struct_const(p_ty, &[i8_1, i32_2]);
+        show_const(o, b, "packed", c);
+        let c = b.struct_const(named, &[i8_1, i32_2]);
+        show_const(o, b, "named", c);
+        let c = b.struct_const(named, &[i8_0, i32_0]);
+        show_const(o, b, "named-zero", c);
+        let c = b.array_const(a_ty, &[i32_2, i32_3]);
+        show_const(o, b, "array", c);
+        let c = b.array_const(a_ty, &[i32_2, i32_3]);
+        show_const(o, b, "array-again", c);
+        let c = b.array_const(a_ty, &[i32_0, i32_0]);
+        show_const(o, b, "array-zero", c);
+        let c = b.vector_const(v_ty, &[i32_0, i32_1, i32_2, i32_3]);
+        show_const(o, b, "vector", c);
+        let c = b.vector_const(v_ty, &[i32_0, i32_1, i32_2, i32_3]);
+        show_const(o, b, "vector-again", c);
+        let c = b.vector_const(v_ty, &[i32_2, i32_2, i32_2, i32_2]);
+        show_const(o, b, "vector-splat", c);
+        let c = b.vector_const(v_ty, &[i32_0, i32_0, i32_0, i32_0]);
+        show_const(o, b, "vector-zero", c);
+        let c = b.splat_const(v_ty, i32_2);
+        show_const(o, b, "splat", c);
+        let c = b.splat_const(Type::I32, i32_3);
+        show_const(o, b, "splat-scalar", c);
+        let c = b.splat_const(v_ty, i32_0);
+        show_const(o, b, "splat-zero", c);
+        let vf_ty = b.vector_type(TypeVectorKind::Normal, 2, Type::DOUBLE);
+        let neg_zero = b.fp_const(Type::DOUBLE, -0.0);
+        let c = b.splat_const(vf_ty, neg_zero);
+        show_const(o, b, "splat-negzero", c);
+        let pos_zero = b.fp_const(Type::DOUBLE, 0.0);
+        let c = b.vector_const(vf_ty, &[neg_zero, pos_zero]);
+        show_const(o, b, "vector-mixedzero", c);
+        for (label, ty) in [
+            ("half", Type::HALF),
+            ("bfloat", Type::BFLOAT),
+            ("float", Type::FLOAT),
+            ("double", Type::DOUBLE),
+            ("fp128", Type::FP128),
+            ("x86_fp80", Type::X86_FP80),
+            ("ppc_fp128", Type::PPC_FP128),
+            ("token", Type::TOKEN),
+            ("i1", Type::I1),
+            ("i32", Type::I32),
+            ("i64", Type::I64),
+            ("ptr", Type::PTR),
+            ("ptr4", Type::PTR_ADDRSPACE_4),
+        ] {
+            let c = b.zero_init_const(ty);
+            show_const(o, b, &format!("zero-{label}"), c);
+        }
+        let c = b.zero_init_const(v_ty);
+        show_const(o, b, "zero-vector", c);
+        let c = b.zero_init_const(a_ty);
+        show_const(o, b, "zero-array", c);
+        let c = b.zero_init_const(s_ty);
+        show_const(o, b, "zero-struct", c);
+        let c = b.zero_init_const(named);
+        show_const(o, b, "zero-named", c);
+        let c = b.zero_init_const(v_ty);
+        show_const(o, b, "zero-vector-again", c);
+        let s = b.string(b"hi");
+        let c = b.string_const(s);
+        show_const(o, b, "string", c);
+        let s = b.string(b"\x00\x00");
+        let c = b.string_const(s);
+        show_const(o, b, "string-zero", c);
+        let c = b.undef_const(Type::I32);
+        show_const(o, b, "undef", c);
+        let c = b.poison_const(v_ty);
+        show_const(o, b, "poison", c);
+
+        let name = b.strtab_string(b"g");
+        let g = b.add_variable(name, Type::I32, AddrSpace::DEFAULT);
+        let name = b.strtab_string(b"g4");
+        let g4 = b.add_variable(name, Type::I32, AddrSpace(4));
+        let gc = g.to_const(b);
+        let g4c = g4.to_const(b);
+        show_const(o, b, "global", gc);
+        show_const(o, b, "global4", g4c);
+        let i64_1 = b.int_const(Type::I64, 1);
+        let i64_2 = b.int_const(Type::I64, 2);
+        use ConstantGetElementPtrKind::{Inbounds, Normal};
+        let gep = b.gep_const(Normal, Type::I8, gc, None, &[i64_1]);
+        show_const(o, b, "gep", gep);
+        let c = b.gep_const(Normal, Type::I8, gc, None, &[i64_1]);
+        show_const(o, b, "gep-again", c);
+        let c = b.gep_const(Inbounds, Type::I8, gc, None, &[i64_1]);
+        show_const(o, b, "gep-inbounds", c);
+        let c = b.gep_const(Normal, Type::I8, gc, Some(1), &[i64_1]);
+        show_const(o, b, "gep-inrange", c);
+        let c = b.gep_const(Normal, Type::I8, gc, Some(1), &[i64_1]);
+        show_const(o, b, "gep-inrange-again", c);
+        let c = b.gep_const(Inbounds, s_ty, gc, Some(0), &[i64_1, i32_1]);
+        show_const(o, b, "gep-two", c);
+        let c = b.gep_const(Normal, Type::I8, g4c, None, &[i64_1]);
+        show_const(o, b, "gep-as4", c);
+        let v2i64_ty = b.vector_type(TypeVectorKind::Normal, 2, Type::I64);
+        let v2i64 = b.vector_const(v2i64_ty, &[i64_1, i64_2]);
+        writeln!(o, "types-before-vgep {}", b.type_items.len()).unwrap();
+        let c = b.gep_const(Normal, Type::I32, gc, None, &[v2i64]);
+        show_const(o, b, "gep-vidx", c);
+        writeln!(o, "types-after-vgep {}", b.type_items.len()).unwrap();
+        let sv_ty = b.vector_type(TypeVectorKind::Scalable, 2, Type::I64);
+        let sv_idx = b.splat_const(sv_ty, i64_1);
+        let c = b.gep_const(Normal, Type::I32, g4c, None, &[i64_2, sv_idx]);
+        show_const(o, b, "gep-svidx", c);
+        writeln!(o, "types-after-svgep {}", b.type_items.len()).unwrap();
+        let v2ptr = b.vector_type(TypeVectorKind::Normal, 2, Type::PTR);
+        let vbase = b.splat_const(v2ptr, gc);
+        show_const(o, b, "vbase", vbase);
+        let c = b.gep_const(Normal, Type::I32, vbase, None, &[i64_1]);
+        show_const(o, b, "gep-vbase", c);
+        let c = b.gep_const(Normal, Type::I32, vbase, None, &[v2i64]);
+        show_const(o, b, "gep-vbase-vidx", c);
+        let c = b.gep_const(Normal, Type::I32, gc, None, &[]);
+        show_const(o, b, "gep-noidx", c);
+
+        let p2i = b.conv_const(gc, Type::I64);
+        show_const(o, b, "ptrtoint", p2i);
+        let c = b.conv_const(p2i, Type::I32);
+        show_const(o, b, "trunc", c);
+        let c = b.conv_const(i64_2, Type::PTR);
+        show_const(o, b, "inttoptr", c);
+        let c = b.conv_const(gc, Type::PTR_ADDRSPACE_4);
+        show_const(o, b, "addrspacecast", c);
+        let c = b.conv_const(i64_2, Type::I64);
+        show_const(o, b, "conv-same", c);
+        let v2i32_ty = b.vector_type(TypeVectorKind::Normal, 2, Type::I32);
+        let c = b.conv_const(v2i64, v2i32_ty);
+        show_const(o, b, "vtrunc", c);
+        let c = b.cast_const(ConstantTag::Bitcast, gc, Type::PTR);
+        show_const(o, b, "bitcast", c);
+        let add = b.bin_const(ConstantTag::Add, p2i, i64_2);
+        show_const(o, b, "add", add);
+        let g4i = b.conv_const(g4c, Type::I64);
+        let c = b.bin_const(ConstantTag::Add, p2i, g4i);
+        show_const(o, b, "add-both", c);
+        let c = b.bin_const(ConstantTag::Add, i64_2, p2i);
+        show_const(o, b, "add-rhs", c);
+        let c = b.bin_const(ConstantTag::Sub, p2i, i64_2);
+        show_const(o, b, "sub", c);
+        let c = b.bin_const(ConstantTag::Sub, i64_2, p2i);
+        show_const(o, b, "sub-rhs", c);
+        let c = b.bin_const(ConstantTag::Xor, p2i, i64_2);
+        show_const(o, b, "xor", c);
+        let name = b.strtab_string(b"a");
+        let alias = b.add_alias(name, Type::PTR, AddrSpace::DEFAULT, gep);
+        let c = alias.to_const(b);
+        show_const(o, b, "alias", c);
+        let fty = b.fn_type(Type::VOID, &[], TypeFunctionKind::Normal);
+        let name = b.strtab_string(b"f");
+        let f = b.add_function(fty, name, AddrSpace(3));
+        let c = f.to_const(b);
+        show_const(o, b, "function", c);
+        let c = b.dso_local_equivalent_const(f);
+        show_const(o, b, "dso_local_equivalent", c);
+        let c = b.no_cfi_const(f);
+        show_const(o, b, "no_cfi", c);
+        let c = b.block_addr_const(f, WipFunctionBlockIndex::ENTRY);
+        show_const(o, b, "blockaddress", c);
+        let assembly = b.string(b"nop");
+        let constraints = b.string(b"");
+        let info = ConstantAssemblyInfo {
+            sideeffect: false,
+            alignstack: false,
+            inteldialect: false,
+            unwind: false,
+        };
+        let c = b.asm_const(fty, info, assembly, constraints);
+        show_const(o, b, "asm", c);
+        let c = b.int_const(Type::I64, 0);
+        show_const(o, b, "i64-zero", c);
+        let c = b.int_const(Type::I64, -1);
+        show_const(o, b, "i64-neg", c);
+        let c = b.null_const(Type::PTR);
+        show_const(o, b, "null", c);
+        writeln!(
+            o,
+            "constants {} types {}",
+            b.constant_items.len(),
+            b.type_items.len()
+        )
+        .unwrap();
+        assert_eq!(out, probe_section("constants"));
+    }
+
+    #[test]
+    fn gep_const_stores_info_and_indices() {
+        let mut b = builder();
+        let name = b.strtab_string(b"g");
+        let g = b
+            .add_variable(name, Type::I32, AddrSpace::DEFAULT)
+            .to_const(&b);
+        let i64_1 = b.int_const(Type::I64, 1);
+        let c = b.gep_const(
+            ConstantGetElementPtrKind::Inbounds,
+            Type::I8,
+            g,
+            Some(7),
+            &[i64_1, Constant::ONE],
+        );
+        let item = b.constant_items[c.0 as usize];
+        assert_eq!(item.tag, ConstantTag::GetelementptrInbounds);
+        let mut extra = b.constant_extra_data_trail::<ConstantGetElementPtr>(item.data);
+        assert_eq!(extra.data.type_, Type::I8);
+        assert_eq!(extra.data.base, g);
+        assert_eq!(
+            extra.data.info,
+            ConstantGetElementPtrInfo {
+                indices_len: 2,
+                inrange: ConstantGetElementPtrInRangeIndex(7),
+            }
+        );
+        let indices: Vec<Constant> = extra.trail.next(2, &b);
+        assert_eq!(indices, [i64_1, Constant::ONE]);
+        // `inrange` of `maxInt(u16)` is the same key as no inrange.
+        let none = b.gep_const(ConstantGetElementPtrKind::Normal, Type::I8, g, None, &[]);
+        let max = b.gep_const(
+            ConstantGetElementPtrKind::Normal,
+            Type::I8,
+            g,
+            Some(u16::MAX),
+            &[],
+        );
+        assert_eq!(none, max);
+    }
+
+    #[test]
+    #[should_panic]
+    fn gep_const_rejects_mismatched_vector_indices() {
+        let mut b = builder();
+        let i64_1 = b.int_const(Type::I64, 1);
+        let v2 = b.vector_type(TypeVectorKind::Normal, 2, Type::I64);
+        let v4 = b.vector_type(TypeVectorKind::Normal, 4, Type::I64);
+        let a = b.splat_const(v2, i64_1);
+        let c = b.splat_const(v4, i64_1);
+        let base = b.null_const(Type::PTR);
+        let _ = b.gep_const(
+            ConstantGetElementPtrKind::Normal,
+            Type::I8,
+            base,
+            None,
+            &[a, c],
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn gep_const_rejects_scalable_and_fixed_vector_indices() {
+        let mut b = builder();
+        let i64_1 = b.int_const(Type::I64, 1);
+        let v2 = b.vector_type(TypeVectorKind::Normal, 2, Type::I64);
+        let nxv2 = b.vector_type(TypeVectorKind::Scalable, 2, Type::I64);
+        let a = b.splat_const(v2, i64_1);
+        let c = b.splat_const(nxv2, i64_1);
+        let base = b.null_const(Type::PTR);
+        let _ = b.gep_const(
+            ConstantGetElementPtrKind::Normal,
+            Type::I8,
+            base,
+            None,
+            &[a, c],
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn gep_const_rejects_non_integer_indices() {
+        let mut b = builder();
+        let base = b.null_const(Type::PTR);
+        let _ = b.gep_const(
+            ConstantGetElementPtrKind::Normal,
+            Type::I8,
+            base,
+            None,
+            &[base],
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn struct_const_rejects_field_count_mismatch() {
+        let mut b = builder();
+        let s = b.struct_type(TypeStructureKind::Normal, &[Type::I32, Type::I32]);
+        let _ = b.struct_const(s, &[Constant::ONE]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn struct_const_rejects_field_type_mismatch() {
+        let mut b = builder();
+        let s = b.struct_type(TypeStructureKind::Normal, &[Type::I32]);
+        let _ = b.struct_const(s, &[Constant::TRUE]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn array_const_rejects_length_mismatch() {
+        let mut b = builder();
+        let a = b.array_type(3, Type::I32);
+        let _ = b.array_const(a, &[Constant::ONE]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn vector_const_rejects_non_vector_types() {
+        let mut b = builder();
+        let a = b.array_type(1, Type::I32);
+        let _ = b.vector_const(a, &[Constant::ONE]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn splat_const_rejects_scalar_type_mismatch() {
+        let mut b = builder();
+        let v = b.vector_type(TypeVectorKind::Normal, 2, Type::I64);
+        let _ = b.splat_const(v, Constant::ONE);
+    }
+
+    #[test]
+    #[should_panic]
+    fn zero_init_const_rejects_void() {
+        let mut b = builder();
+        let _ = b.zero_init_const(Type::VOID);
+    }
+
+    #[test]
+    #[should_panic]
+    fn zero_init_const_rejects_function_types() {
+        let mut b = builder();
+        let f = b.fn_type(Type::VOID, &[], TypeFunctionKind::Normal);
+        let _ = b.zero_init_const(f);
+    }
+
+    #[test]
+    fn zero_init_const_of_wide_vectors_and_arrays_is_one_item() {
+        let mut b = builder();
+        let a = b.array_type(1 << 40, Type::I8);
+        let c = b.zero_init_const(a);
+        assert_eq!(
+            b.constant_items[c.0 as usize],
+            ConstantItem {
+                tag: ConstantTag::Zeroinitializer,
+                data: a.0,
+            }
+        );
+        assert!(c.is_zero_init(&b));
+        assert_eq!(c.type_of(&mut b), a);
+        let nxv = b.vector_type(TypeVectorKind::Scalable, 4, Type::I32);
+        let c = b.zero_init_const(nxv);
+        assert_eq!(
+            b.constant_items[c.0 as usize].tag,
+            ConstantTag::Zeroinitializer
+        );
+        assert_eq!(b.splat_const(nxv, Constant::ZERO), c);
+    }
+
+    /// Every pair class of `convTag`.
+    #[test]
+    fn conv_tag_table() {
+        use ConstantCastSignedness::{Signed as S, Unneeded as N, Unsigned as U};
+        use FunctionInstructionTag as T;
+        let mut b = builder();
+        let v4f32 = b.vector_type(TypeVectorKind::Normal, 4, Type::FLOAT);
+        let v4f64 = b.vector_type(TypeVectorKind::Normal, 4, Type::DOUBLE);
+        let v4i32 = b.vector_type(TypeVectorKind::Normal, 4, Type::I32);
+        let v4i64 = b.vector_type(TypeVectorKind::Normal, 4, Type::I64);
+        let v4ptr = b.vector_type(TypeVectorKind::Normal, 4, Type::PTR);
+        let cases = [
+            (N, Type::FLOAT, N, Type::DOUBLE, T::Fpext),
+            (N, Type::HALF, N, Type::X86_FP80, T::Fpext),
+            (N, Type::FP128, N, Type::DOUBLE, T::Fptrunc),
+            (N, v4f64, N, v4f32, T::Fptrunc),
+            (N, Type::DOUBLE, U, Type::I32, T::Fptoui),
+            (N, Type::DOUBLE, S, Type::I32, T::Fptosi),
+            (N, v4f32, S, v4i32, T::Fptosi),
+            (U, Type::I32, N, Type::FLOAT, T::Uitofp),
+            (S, Type::I32, N, Type::FLOAT, T::Sitofp),
+            (S, v4i64, N, v4f64, T::Sitofp),
+            (U, Type::I8, N, Type::I32, T::Zext),
+            (S, Type::I8, N, Type::I32, T::Sext),
+            (S, v4i32, U, v4i64, T::Sext),
+            (U, Type::I64, U, Type::I32, T::TruncNuw),
+            (S, Type::I64, U, Type::I32, T::TruncNuw),
+            (U, Type::I64, S, Type::I32, T::TruncNuwNsw),
+            (S, Type::I64, S, Type::I32, T::TruncNsw),
+            (N, Type::I64, S, Type::I32, T::TruncNsw),
+            (U, Type::I64, N, Type::I32, T::Trunc),
+            (N, v4i64, N, v4i32, T::Trunc),
+            (N, Type::I64, N, Type::PTR, T::Inttoptr),
+            (N, v4i64, N, v4ptr, T::Inttoptr),
+            (N, Type::PTR, N, Type::I64, T::Ptrtoint),
+            (N, Type::PTR, N, Type::PTR_ADDRSPACE_4, T::Addrspacecast),
+        ];
+        for (val_signedness, val_ty, ty_signedness, ty, expected) in cases {
+            assert_eq!(
+                b.conv_tag(val_signedness, val_ty, ty_signedness, ty),
+                expected,
+                "{val_ty:?} -> {ty:?}"
+            );
+        }
+    }
+
+    fn conv_tag_panics(
+        val_signedness: ConstantCastSignedness,
+        val_ty: Type,
+        ty_signedness: ConstantCastSignedness,
+        ty: Type,
+    ) -> bool {
+        std::panic::catch_unwind(move || {
+            let mut b = builder();
+            let _ = b.conv_tag(val_signedness, val_ty, ty_signedness, ty);
+        })
+        .is_err()
+    }
+
+    #[test]
+    fn conv_tag_unreachable_pairs() {
+        use ConstantCastSignedness::{Signed as S, Unneeded as N, Unsigned as U};
+        // Same type, equal widths, unneeded signedness where one is required,
+        // and pairs with no conversion.
+        assert!(conv_tag_panics(N, Type::I32, N, Type::I32));
+        assert!(conv_tag_panics(N, Type::FP128, N, Type::PPC_FP128));
+        assert!(conv_tag_panics(N, Type::FLOAT, N, Type::I32));
+        assert!(conv_tag_panics(N, Type::I32, N, Type::FLOAT));
+        assert!(conv_tag_panics(N, Type::I8, N, Type::I32));
+        assert!(conv_tag_panics(S, Type::FLOAT, S, Type::PTR));
+        assert!(conv_tag_panics(S, Type::PTR, S, Type::FLOAT));
+    }
+
+    /// Every pair class of `convConstTag`.
+    #[test]
+    fn conv_const_tag_table() {
+        let mut b = builder();
+        let v2i64 = b.vector_type(TypeVectorKind::Normal, 2, Type::I64);
+        let v2i8 = b.vector_type(TypeVectorKind::Normal, 2, Type::I8);
+        let v2ptr = b.vector_type(TypeVectorKind::Normal, 2, Type::PTR);
+        let v2ptr4 = b.vector_type(TypeVectorKind::Normal, 2, Type::PTR_ADDRSPACE_4);
+        let cases = [
+            (Type::I64, Type::I32, ConstantTag::Trunc),
+            (v2i64, v2i8, ConstantTag::Trunc),
+            (Type::I64, Type::PTR, ConstantTag::Inttoptr),
+            (v2i64, v2ptr, ConstantTag::Inttoptr),
+            (Type::PTR, Type::I64, ConstantTag::Ptrtoint),
+            (v2ptr, v2i64, ConstantTag::Ptrtoint),
+            (Type::PTR, Type::PTR_ADDRSPACE_4, ConstantTag::Addrspacecast),
+            (v2ptr, v2ptr4, ConstantTag::Addrspacecast),
+        ];
+        for (val_ty, ty, expected) in cases {
+            assert_eq!(b.conv_const_tag(val_ty, ty), expected);
+        }
+        for (val_ty, ty) in [
+            (Type::I8, Type::I32),
+            (Type::I32, Type::I32),
+            (Type::FLOAT, Type::DOUBLE),
+            (Type::I32, Type::FLOAT),
+            (Type::PTR, Type::FLOAT),
+        ] {
+            let panicked = std::panic::catch_unwind(move || {
+                let mut b = builder();
+                let _ = b.conv_const_tag(val_ty, ty);
+            })
+            .is_err();
+            assert!(panicked, "{val_ty:?} -> {ty:?}");
+        }
     }
 }

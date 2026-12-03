@@ -959,8 +959,17 @@ impl GlobalIndex {
 
     /// Replaces whatever this `Global` currently contains with a new `Function`. Similar to
     /// `Builder.addFunction`, but the same `Global` is reused.
+    ///
+    /// Upstream leaves `strip` `undefined`; it is only read once
+    /// `WipFunction.finish` has set it. The port passes `true`.
+    // zig: Builder.zig:3517 toNewFunction
     pub fn to_new_function(self, builder: &mut Builder) -> FunctionIndex {
-        todo!("port: Builder.zig:3517 toNewFunction")
+        let global = self;
+        builder.functions.reserve(1);
+        let function = FunctionIndex(u32::try_from(builder.functions.len()).unwrap());
+        builder.functions.push(Function::new(global, true));
+        global.ptr(builder).kind = GlobalKind::Function(function);
+        function
     }
 
     /// Replaces whatever this `Global` currently contains with a new `Variable`. Similar to
@@ -1253,12 +1262,38 @@ impl Builder {
         self.add_global_assume_capacity(name, global)
     }
 
+    /// The `strtabStringFmtAssumeCapacity("{s}.{d}", ...)` call appends the
+    /// name's raw bytes, so non-UTF-8 names stay byte-exact.
+    // zig: Builder.zig:10347 addGlobalAssumeCapacity
     pub fn add_global_assume_capacity(
         &mut self,
         name: StrtabString,
         global: Global,
     ) -> GlobalIndex {
-        todo!("port: Builder.zig:10347 addGlobalAssumeCapacity")
+        let _ = self.ptr_type_assume_capacity(global.addr_space);
+        let mut id = name;
+        if name == StrtabString::EMPTY {
+            id = self.next_unnamed_global;
+            assert!(id != self.next_replaced_global);
+            self.next_unnamed_global = StrtabString(id.0 + 1);
+        }
+        loop {
+            if let indexmap::map::Entry::Vacant(global_gop) = self.globals.entry(id) {
+                let global_index = GlobalIndex(u32::try_from(global_gop.index()).unwrap());
+                global_gop.insert(global);
+                global_index.update_dso_local(self);
+                return global_index;
+            }
+
+            let unique_gop = self.next_unique_global_id.entry(name).or_insert(2);
+            let unique_id = *unique_gop;
+            *unique_gop += 1;
+            let name_bytes = name.slice(self).unwrap().to_vec();
+            self.strtab_string_bytes.extend_from_slice(&name_bytes);
+            self.strtab_string_bytes
+                .extend_from_slice(format!(".{unique_id}").as_bytes());
+            id = self.trailing_strtab_string_assume_capacity();
+        }
     }
 
     // zig: Builder.zig:10371 getGlobal
@@ -1379,13 +1414,34 @@ impl Builder {
         self.add_function_assume_capacity(ty, name, addr_space)
     }
 
+    // zig: Builder.zig:10446 addFunctionAssumeCapacity
     pub fn add_function_assume_capacity(
         &mut self,
         ty: Type,
         name: StrtabString,
         addr_space: AddrSpace,
     ) -> FunctionIndex {
-        todo!("port: Builder.zig:10446 addFunctionAssumeCapacity")
+        assert!(ty.is_function(self));
+        let function_index = FunctionIndex(u32::try_from(self.functions.len()).unwrap());
+        let global = self.add_global_assume_capacity(
+            name,
+            Global {
+                linkage: Linkage::External,
+                preemption: Preemption::DsoPreemptable,
+                visibility: Visibility::Default,
+                dll_storage_class: DllStorageClass::Default,
+                unnamed_addr: UnnamedAddr::Default,
+                addr_space,
+                externally_initialized: ExternallyInitialized::Default,
+                type_: ty,
+                partition: String::NONE,
+                dbg: MetadataOptional::NONE,
+                kind: GlobalKind::Function(function_index),
+            },
+        );
+        // Upstream leaves `strip` `undefined`; see `GlobalIndex::to_new_function`.
+        self.functions.push(Function::new(global, true));
+        function_index
     }
 
     // zig: Builder.zig:12025 ensureUnusedGlobalCapacity
@@ -1519,5 +1575,231 @@ mod tests {
             Visibility::from_symbol_visibility(SymbolVisibility::Protected),
             Visibility::Protected
         );
+    }
+
+    use std::fmt::Write as _;
+
+    /// Output of `scripts/zig-probes/types_constants_globals.zig`.
+    const PROBE: &str = include_str!("../../scripts/zig-probes/types_constants_globals.expected");
+
+    /// The lines of the probe output section headed `== name`.
+    fn probe_section(name: &str) -> &'static str {
+        let header = format!("== {name}\n");
+        let start = PROBE.find(&header).unwrap() + header.len();
+        let end = PROBE[start..]
+            .find("== ")
+            .map_or(PROBE.len(), |end| start + end);
+        &PROBE[start..end]
+    }
+
+    fn builder() -> Builder {
+        let target = Target::x86_64_linux_gnu();
+        Builder::init(Options {
+            strip: true,
+            name: b"",
+            target: &target,
+        })
+    }
+
+    fn global(linkage: Linkage, preemption: Preemption, visibility: Visibility) -> Global {
+        Global {
+            linkage,
+            preemption,
+            visibility,
+            dll_storage_class: DllStorageClass::Default,
+            unnamed_addr: UnnamedAddr::Default,
+            addr_space: AddrSpace::DEFAULT,
+            externally_initialized: ExternallyInitialized::Default,
+            type_: Type::I32,
+            partition: String::NONE,
+            dbg: MetadataOptional::NONE,
+            kind: GlobalKind::Variable(VariableIndex(0)),
+        }
+    }
+
+    fn global_name(out: &mut std::string::String, b: &Builder, g: GlobalIndex) {
+        let name = g.name(b);
+        match name.slice(b) {
+            Some(s) => write!(out, "\"{}\"", std::str::from_utf8(s).unwrap()).unwrap(),
+            None => write!(out, "anon{}", name.0).unwrap(),
+        }
+    }
+
+    /// The probe's `globals` section: name uniquification, anonymous names,
+    /// `updateDsoLocal` on insertion, `toNewFunction` and replacement.
+    #[test]
+    fn add_global_names_and_replacement() {
+        let mut b = builder();
+        let b = &mut b;
+        let mut out = std::string::String::new();
+        let foo = b.strtab_string(b"foo");
+        let v0 = b.add_variable(foo, Type::I32, AddrSpace::DEFAULT);
+        let v1 = b.add_variable(foo, Type::I32, AddrSpace::DEFAULT);
+        let v2 = b.add_variable(foo, Type::I32, AddrSpace::DEFAULT);
+        let foo_2 = b.strtab_string(b"foo.2");
+        let v3 = b.add_variable(foo_2, Type::I32, AddrSpace::DEFAULT);
+        let v4 = b.add_variable(StrtabString::EMPTY, Type::I8, AddrSpace::DEFAULT);
+        let v5 = b.add_variable(StrtabString::EMPTY, Type::I8, AddrSpace(5));
+        let fty = b.fn_type(Type::VOID, &[], TypeFunctionKind::Normal);
+        let f = b.strtab_string(b"f");
+        let f0 = b.add_function(fty, f, AddrSpace::DEFAULT);
+        let f1 = b.add_function(fty, f, AddrSpace::DEFAULT);
+        let name = b.strtab_string(b"internal");
+        let g_internal = b.add_global(
+            name,
+            global(
+                Linkage::Internal,
+                Preemption::DsoPreemptable,
+                Visibility::Hidden,
+            ),
+        );
+        let name = b.strtab_string(b"hidden");
+        let g_hidden = b.add_global(
+            name,
+            global(
+                Linkage::External,
+                Preemption::DsoPreemptable,
+                Visibility::Hidden,
+            ),
+        );
+        let name = b.strtab_string(b"weak");
+        let g_weak = b.add_global(
+            name,
+            global(
+                Linkage::ExternWeak,
+                Preemption::ImplicitDsoLocal,
+                Visibility::Default,
+            ),
+        );
+        for (i, v) in [v0, v1, v2, v3, v4, v5].into_iter().enumerate() {
+            let g = v.ptr_const(b).global;
+            write!(out, "var{i} global={} name=", g.0).unwrap();
+            global_name(&mut out, b, g);
+            let p = g.ptr_const(b);
+            writeln!(
+                out,
+                " addr_space={} preemption={}",
+                p.addr_space.0,
+                p.preemption.name()
+            )
+            .unwrap();
+        }
+        for (i, f) in [f0, f1].into_iter().enumerate() {
+            let g = f.ptr_const(b).global;
+            write!(out, "fn{i} index={} global={} name=", f.0, g.0).unwrap();
+            global_name(&mut out, b, g);
+            out.push('\n');
+        }
+        for g in [g_internal, g_hidden, g_weak] {
+            write!(out, "global {} name=", g.0).unwrap();
+            global_name(&mut out, b, g);
+            let p = g.ptr_const(b);
+            writeln!(
+                out,
+                " preemption={} visibility={}",
+                p.preemption.name(),
+                p.visibility.name()
+            )
+            .unwrap();
+        }
+        writeln!(
+            out,
+            "types {} next_unnamed_global={}",
+            b.type_items.len(),
+            b.next_unnamed_global.0
+        )
+        .unwrap();
+        let v5_global = v5.ptr_const(b).global;
+        let ptr5 = b.ptr_type(AddrSpace(5));
+        writeln!(out, "type ptr5 {}", ptr5.0).unwrap();
+        let v5_type = v5_global.to_const().type_of(b);
+        writeln!(out, "v5 const type {}", v5_type.0).unwrap();
+        let v4_global = v4.ptr_const(b).global;
+        let nf = v4_global.to_new_function(b);
+        let kind = match v4_global.ptr_const(b).kind {
+            GlobalKind::Alias(_) => "alias",
+            GlobalKind::Variable(_) => "variable",
+            GlobalKind::Function(_) => "function",
+            GlobalKind::Replaced(_) => "replaced",
+        };
+        writeln!(
+            out,
+            "toNewFunction index={} functions={} kind={kind} fn.global={}",
+            nf.0,
+            b.functions.len(),
+            nf.ptr_const(b).global.0
+        )
+        .unwrap();
+        let v1_global = v1.ptr_const(b).global;
+        let v0_global = v0.ptr_const(b).global;
+        v1_global.replace(v0_global, b);
+        writeln!(
+            out,
+            "after replace v1 name={} unwrap={}",
+            b.globals.get_index(v1_global.0 as usize).unwrap().0.0,
+            v1_global.unwrap(b).0
+        )
+        .unwrap();
+        let v6 = b.add_variable(foo, Type::I32, AddrSpace::DEFAULT);
+        write!(out, "var6 global={} name=", v6.ptr_const(b).global.0).unwrap();
+        global_name(&mut out, b, v6.ptr_const(b).global);
+        out.push('\n');
+        let v7 = b.add_variable(StrtabString::EMPTY, Type::I8, AddrSpace::DEFAULT);
+        write!(out, "var7 global={} name=", v7.ptr_const(b).global.0).unwrap();
+        global_name(&mut out, b, v7.ptr_const(b).global);
+        out.push('\n');
+        writeln!(out, "globals {}", b.globals.len()).unwrap();
+        assert_eq!(out, probe_section("globals"));
+
+        assert_eq!(b.next_unique_global_id.get(&foo), Some(&5));
+        assert_eq!(b.next_unique_global_id.get(&foo_2), Some(&3));
+        assert_eq!(b.next_unique_global_id.get(&f), Some(&3));
+    }
+
+    #[test]
+    fn to_new_function_replaces_the_global_kind() {
+        let mut b = builder();
+        let name = b.strtab_string(b"a");
+        let alias = b.add_alias(name, Type::PTR, AddrSpace::DEFAULT, Constant::NO_INIT);
+        let g = alias.ptr_const(&b).global;
+        let function = g.to_new_function(&mut b);
+        assert_eq!(function, FunctionIndex(0));
+        assert_eq!(b.functions.len(), 1);
+        assert_eq!(g.ptr_const(&b).kind, GlobalKind::Function(function));
+        let new_function = &b.functions[0];
+        assert_eq!(new_function.global, g);
+        assert_eq!(new_function.call_conv, CallConv::DEFAULT);
+        assert_eq!(new_function.attributes, FunctionAttributes::NONE);
+        assert!(new_function.blocks.is_empty());
+        // The alias entry stays behind, still pointing at the global.
+        assert_eq!(b.aliases.len(), 1);
+        assert_eq!(g.name(&b), name);
+    }
+
+    #[test]
+    fn add_global_keeps_non_utf8_names_exact() {
+        let mut b = builder();
+        let name = b.strtab_string(b"\xff");
+        let first = b.add_variable(name, Type::I8, AddrSpace::DEFAULT);
+        let second = b.add_variable(name, Type::I8, AddrSpace::DEFAULT);
+        let second_name = second.ptr_const(&b).global.name(&b);
+        assert_eq!(second_name.slice(&b), Some(&b"\xff.2"[..]));
+        assert_ne!(first.ptr_const(&b).global, second.ptr_const(&b).global);
+    }
+
+    #[test]
+    #[should_panic]
+    fn add_function_requires_a_function_type() {
+        let mut b = builder();
+        let name = b.strtab_string(b"f");
+        let _ = b.add_function(Type::I32, name, AddrSpace::DEFAULT);
+    }
+
+    #[test]
+    #[should_panic]
+    fn add_global_asserts_the_unnamed_id_is_not_a_replaced_name() {
+        let mut b = builder();
+        b.next_replaced_global = b.next_unnamed_global;
+        let _ = b.add_variable(StrtabString::EMPTY, Type::I8, AddrSpace::DEFAULT);
     }
 }
