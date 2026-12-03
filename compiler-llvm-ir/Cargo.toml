@@ -15,6 +15,18 @@ indexmap = "2"
 hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
 # Arbitrary-precision integer constants (std.math.big.int)
 num-bigint = "0.4"
+# Error types of the compile step (`compile::driver`, `compile::llvm`)
+thiserror.workspace = true
+
+[build-dependencies]
+# Compiles the vendored `llvm-shim/zig_llvm.cpp` (only with `llvm-compile`)
+cc = { version = "1.2.16", optional = true }
+
+[features]
+# In-process compile step through the LLVM C API and the vendored C++ shim
+# (`compile::llvm`). Needs LLVM 22 at build time: `llvm-config` on PATH, or its
+# path in `LLVM_CONFIG`. Off by default, so the crate has no C/C++ dependency.
+llvm-compile = ["dep:cc"]
 
 [dev-dependencies]
 pretty_assertions.workspace = true

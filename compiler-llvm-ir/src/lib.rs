@@ -11,6 +11,7 @@
 
 pub mod bitcode_writer;
 pub mod builder;
+pub mod compile;
 pub mod intern;
 pub mod ir;
 pub mod packed;

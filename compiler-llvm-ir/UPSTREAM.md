@@ -275,3 +275,20 @@ When a new Zig release (or a new Roc commit) changes the builder:
    numbers; update its table), then the Roc hunks. Transcribe any new oracle
    cases. `cargo test -p compiler-llvm-ir` must reproduce every golden byte for
    byte.
+
+## Compile step (`src/compile/`, `llvm-shim/`)
+
+The opt-in in-process compile step (feature `llvm-compile`) is ported from
+Roc at the same commit (`4962c6b3f15027bb55c52c438d46b2333b9cbcea`). Roc's
+files are adapted from the Zig compiler (MIT).
+
+| Roc source | Port |
+|---|---|
+| `vendor/llvm_compile_bindings.zig` | `src/compile/llvm/bindings.rs`: `extern "C"` declarations written by hand against the LLVM 22 C API, plus safe RAII types |
+| `src/llvm_compile/compile.zig` | `src/compile/llvm/mod.rs`: the generic pipeline, without Roc's builtin merging or its in-process loader specifics |
+| `src/build/zig_llvm.cpp`, `zig_llvm.h` | `llvm-shim/`: only the functions the bindings call; the `.cpp` header lists every change |
+| `build.zig` (`zigLlvmLibrary`, `exe_cflags`) | `build.rs` |
+
+The module docs of `bindings.rs` and `llvm/mod.rs` list how the port differs
+from Roc's code. To pull in a newer Roc or Zig version, diff those source files
+between the two commits and port each hunk.
