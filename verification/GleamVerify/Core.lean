@@ -6,4 +6,7 @@ import GleamVerify.Core.Exhaustive
 import GleamVerify.Core.Typing
 import GleamVerify.Core.Eval
 import GleamVerify.Core.TypingSubst
+import GleamVerify.Core.ValueLemmas
+import GleamVerify.Core.Soundness
 import GleamVerify.Core.Examples
+import GleamVerify.Core.Axioms

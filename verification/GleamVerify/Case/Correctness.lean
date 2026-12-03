@@ -79,38 +79,39 @@ of branches that means the same as the input and stays well-typed. -/
 theorem switchOn_spec {E : Env} {g : Guards} {s : List Value} (rec : List Branch → Decision)
     {v : Var} {val : Value} {bs : List Branch} (hwt : ∀ b ∈ bs, BranchWT E s b)
     (hv : v.get s = some val) (hty : HasType E val v.ty) :
-    switchOn E rec v bs = .fail ∨
       ∃ L, (∀ b ∈ L, BranchWT E s b) ∧ Sim s bs L ∧
         (switchOn E rec v bs).eval g s = (rec L).eval g s ∧
-        ((switchOn E rec v bs).noFail = true → (rec L).noFail = true) := by
+        ((switchOn E rec v bs).noFail = true → (rec L).noFail = true) ∧
+        (L = selectFallback E v bs ∨ ∃ k, L = selectK E v k bs) := by
   have choice_case : ∀ st : Splitter, ∀ init, SplitInv E v init bs st →
       ∀ ch ∈ st.choices, ch.check.test val = true →
-        (∀ b ∈ ch.branches, BranchWT E s b) ∧ Sim s bs ch.branches := by
+        (∀ b ∈ ch.branches, BranchWT E s b) ∧ Sim s bs ch.branches ∧
+          (ch.branches = selectFallback E v bs ∨ ∃ k, ch.branches = selectK E v k bs) := by
     intro st init hinv ch hch ht
     rw [hinv.branches ch hch]
     obtain ⟨h₁, h₂⟩ := sim_selectK hv hty ht hwt
-    exact ⟨h₂, h₁⟩
+    exact ⟨h₂, h₁, .inr ⟨_, rfl⟩⟩
   have fallback_case : ∀ st : Splitter, ∀ init, SplitInv E v init bs st →
       (∀ ch ∈ st.choices, ch.check.test val = false) →
-        (∀ b ∈ st.fallback, BranchWT E s b) ∧ Sim s bs st.fallback := by
+        (∀ b ∈ st.fallback, BranchWT E s b) ∧ Sim s bs st.fallback ∧
+          (st.fallback = selectFallback E v bs ∨ ∃ k, st.fallback = selectK E v k bs) := by
     intro st init hinv hnone
     rw [hinv.fallback]
-    refine ⟨selectFallback_wt hwt, sim_selectFallback hv ?_⟩
+    refine ⟨selectFallback_wt hwt, sim_selectFallback hv ?_, .inl rfl⟩
     intro b hb k b' hc
     obtain ⟨ch, hch, rfl⟩ := hinv.covered b hb k b' hc
     exact hnone ch hch
   unfold switchOn
   cases hi : initialChoices E v.ty with
   | none =>
-      right
       have hinv := split_inv E v [] (by simp) bs
       simp only
       rw [eval_switch g s v _ _ val hv, noFail_switch]
       rcases evalChoices_map g s val rec (split E v [] bs).choices with ⟨he, hnone⟩ | ⟨ch, hch, ht, he⟩
-      · obtain ⟨hw, hs⟩ := fallback_case _ _ hinv hnone
-        exact ⟨_, hw, hs, by rw [he], fun h => by simp at h; exact h.2⟩
-      · obtain ⟨hw, hs⟩ := choice_case _ _ hinv ch hch ht
-        refine ⟨_, hw, hs, by rw [he], fun h => ?_⟩
+      · obtain ⟨hw, hs, hsh⟩ := fallback_case _ _ hinv hnone
+        exact ⟨_, hw, hs, by rw [he], fun h => by simp at h; exact h.2, hsh⟩
+      · obtain ⟨hw, hs, hsh⟩ := choice_case _ _ hinv ch hch ht
+        refine ⟨_, hw, hs, by rw [he], fun h => ?_, hsh⟩
         simp only [Bool.and_eq_true] at h
         exact noFailChoices_map rec _ h.1 ch hch
   | some init =>
@@ -126,7 +127,6 @@ theorem switchOn_spec {E : Env} {g : Guards} {s : List Value} (rec : List Branch
       simp only
       split
       · rename_i hig
-        right
         rw [eval_switch g s v _ _ val hv, noFail_switch]
         rcases evalChoices_map g s val rec ((split E v init bs).choices.filter (!·.ignored)) with
           ⟨he, hnone⟩ | ⟨ch, hch, ht, he⟩
@@ -141,26 +141,28 @@ theorem switchOn_spec {E : Env} {g : Guards} {s : List Value} (rec : List Branch
             have hfb : ch.branches = (split E v init bs).fallback := by
               rw [hinv.branches ch hch, hinv.fallback]
               exact selectK_eq_fallback (hinv.ignored ch hch hignored)
-            obtain ⟨hw, hs⟩ := choice_case _ _ hinv ch hch ht
-            rw [hfb] at hw hs
-            exact ⟨_, hw, hs, rfl, fun h => by simp at h; exact h.2⟩
+            obtain ⟨hw, hs, hsh⟩ := choice_case _ _ hinv ch hch ht
+            rw [hfb] at hw hs hsh
+            exact ⟨_, hw, hs, rfl, fun h => by simp at h; exact h.2, hsh⟩
           · have hnone' : ∀ ch ∈ (split E v init bs).choices, ch.check.test val = false := by
               intro ch hch
               cases ht : ch.check.test val
               · rfl
               · exact absurd ⟨ch, hch, ht⟩ hpass
-            obtain ⟨hw, hs⟩ := fallback_case _ _ hinv hnone'
-            exact ⟨_, hw, hs, rfl, fun h => by simp at h; exact h.2⟩
+            obtain ⟨hw, hs, hsh⟩ := fallback_case _ _ hinv hnone'
+            exact ⟨_, hw, hs, rfl, fun h => by simp at h; exact h.2, hsh⟩
         · obtain ⟨hch, -⟩ := List.mem_filter.mp hch
-          obtain ⟨hw, hs⟩ := choice_case _ _ hinv ch hch ht
-          refine ⟨_, hw, hs, by rw [he], fun h => ?_⟩
+          obtain ⟨hw, hs, hsh⟩ := choice_case _ _ hinv ch hch ht
+          refine ⟨_, hw, hs, by rw [he], fun h => ?_, hsh⟩
           simp only [Bool.and_eq_true] at h
           exact noFailChoices_map rec _ h.1 ch (List.mem_filter.mpr ⟨hch, by
             have := (List.mem_filter.mp ‹ch ∈ List.filter _ _›).2; exact this⟩)
       · split
-        · left; rfl
+        · rename_i hnil
+          have hmem := hchc
+          rw [List.getLast?_eq_none_iff.mp hnil] at hmem
+          cases hmem
         · rename_i last hlast
-          right
           have hsplit : (split E v init bs).choices = (split E v init bs).choices.dropLast ++ [last] := by
             obtain ⟨ys, hys⟩ := List.getLast?_eq_some_iff.mp hlast
             rw [hys, List.dropLast_concat]
@@ -176,12 +178,12 @@ theorem switchOn_spec {E : Env} {g : Guards} {s : List Value} (rec : List Branch
               · rw [List.mem_singleton] at hmem; subst hmem; exact hcov
             have hlastmem : last ∈ (split E v init bs).choices := by
               rw [hsplit]; simp
-            obtain ⟨hw, hs⟩ := choice_case _ _ hinv last hlastmem hlastpass
-            exact ⟨_, hw, hs, rfl, fun h => by simp at h; exact h.2⟩
+            obtain ⟨hw, hs, hsh⟩ := choice_case _ _ hinv last hlastmem hlastpass
+            exact ⟨_, hw, hs, rfl, fun h => by simp at h; exact h.2, hsh⟩
           · have hmem : ch ∈ (split E v init bs).choices := by
               rw [hsplit]; exact List.mem_append_left _ hch
-            obtain ⟨hw, hs⟩ := choice_case _ _ hinv ch hmem ht
-            refine ⟨_, hw, hs, by rw [he], fun h => ?_⟩
+            obtain ⟨hw, hs, hsh⟩ := choice_case _ _ hinv ch hmem ht
+            refine ⟨_, hw, hs, by rw [he], fun h => ?_, hsh⟩
             simp only [Bool.and_eq_true] at h
             exact noFailChoices_map rec _ h.1 ch hch
 
@@ -262,10 +264,9 @@ theorem compile_sound (E : Env) (pick : Pick) {g : Guards} (hg : g.PermInvariant
                     (fun b hb => hwt' b (List.mem_cons_of_mem _ hb))
         · rename_i c hp
           obtain ⟨val, hv, hty, -⟩ := (hwt' first (by simp)).checks c (pivot_mem hp)
-          rcases switchOn_spec (g := g) (compile E pick fuel) hwt' hv hty with hf | ⟨L, hw, hs, he, -⟩
-          · rw [hf]; simp [Decision.eval, Approx]
-          · rw [he]
-            exact Approx.trans (compile_sound E pick hg fuel L hw) (Sim.sem hg hs).symm
+          obtain ⟨L, hw, hs, he, -, -⟩ := switchOn_spec (g := g) (compile E pick fuel) hwt' hv hty
+          rw [he]
+          exact Approx.trans (compile_sound E pick hg fuel L hw) (Sim.sem hg hs).symm
 
 /-- Exhaustiveness: when the tree has no `Fail` node, it picks a clause for
 every well-typed input. -/
@@ -297,10 +298,9 @@ theorem compile_exhaustive (E : Env) (pick : Pick) (g : Guards) {s : List Value}
                 (fun b hb => hwt' b (List.mem_cons_of_mem _ hb)) hnf
         · rename_i c hp
           obtain ⟨val, hv, hty, -⟩ := (hwt' first (by simp)).checks c (pivot_mem hp)
-          rcases switchOn_spec (g := g) (compile E pick fuel) hwt' hv hty with hf | ⟨L, hw, -, he, hn⟩
-          · rw [hf] at hnf; simp [Decision.noFail] at hnf
-          · rw [he]
-            exact compile_exhaustive E pick g fuel L hw (hn hnf)
+          obtain ⟨L, hw, -, he, hn, -⟩ := switchOn_spec (g := g) (compile E pick fuel) hwt' hv hty
+          rw [he]
+          exact compile_exhaustive E pick g fuel L hw (hn hnf)
 
 /-! ## A whole `case` expression -/
 
