@@ -156,8 +156,21 @@ pub fn tuple(elements: Vec<Arc<Type>>) -> Arc<Type> {
     Arc::new(Type::Tuple { elements })
 }
 
+/// A total function type: one that performs no effects.
 pub fn fn_(arguments: Vec<Arc<Type>>, return_: Arc<Type>) -> Arc<Type> {
-    Arc::new(Type::Fn { return_, arguments })
+    fn_with_effects(arguments, return_, super::effects::total())
+}
+
+pub fn fn_with_effects(
+    arguments: Vec<Arc<Type>>,
+    return_: Arc<Type>,
+    effects: Arc<Type>,
+) -> Arc<Type> {
+    Arc::new(Type::Fn {
+        return_,
+        arguments,
+        effects,
+    })
 }
 
 pub fn named(

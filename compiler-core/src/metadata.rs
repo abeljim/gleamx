@@ -630,12 +630,31 @@ impl RemapIds {
                     .collect(),
                 inferred_variant,
             },
-            Type::Fn { arguments, return_ } => Type::Fn {
+            Type::Fn {
+                arguments,
+                return_,
+                effects,
+            } => Type::Fn {
                 arguments: arguments
                     .into_iter()
                     .map(|argument| self.type_(argument))
                     .collect(),
                 return_: self.type_(return_),
+                effects: self.type_(effects),
+            },
+            Type::EffectRow { labels, tail } => Type::EffectRow {
+                labels: labels
+                    .into_iter()
+                    .map(|label| type_::EffectLabel {
+                        arguments: label
+                            .arguments
+                            .into_iter()
+                            .map(|argument| self.type_(argument))
+                            .collect(),
+                        ..label
+                    })
+                    .collect(),
+                tail: tail.map(|tail| self.type_(tail)),
             },
             Type::Var { type_ } => return self.type_var(&type_.borrow()),
 

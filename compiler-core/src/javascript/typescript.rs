@@ -109,12 +109,15 @@ fn generic_ids(type_: &Type, ids: &mut HashMap<u64, u64>) {
                 generic_ids(argument, ids);
             }
         }
-        Type::Fn { arguments, return_ } => {
+        Type::Fn {
+            arguments, return_, ..
+        } => {
             for argument in arguments {
                 generic_ids(argument, ids);
             }
             generic_ids(return_, ids);
         }
+        Type::EffectRow { .. } => {}
         Type::Tuple { elements } => {
             for element in elements {
                 generic_ids(element, ids);
@@ -300,12 +303,15 @@ impl<'a, 'doc> TypeScriptGenerator<'a> {
                     self.collect_imports_for_type(argument, imports);
                 }
             }
-            Type::Fn { arguments, return_ } => {
+            Type::Fn {
+                arguments, return_, ..
+            } => {
                 for argument in arguments {
                     self.collect_imports_for_type(argument, imports);
                 }
                 self.collect_imports_for_type(return_, imports);
             }
+            Type::EffectRow { .. } => {}
             Type::Tuple { elements } => {
                 for element in elements {
                     self.collect_imports_for_type(element, imports);
@@ -1045,9 +1051,11 @@ impl<'a, 'doc> TypeScriptGenerator<'a> {
                 ..
             } => self.print_type_app(arena, name, arguments, module, generic_printing),
 
-            Type::Fn { arguments, return_ } => {
-                self.print_fn(arena, arguments, return_, generic_printing)
-            }
+            Type::Fn {
+                arguments, return_, ..
+            } => self.print_fn(arena, arguments, return_, generic_printing),
+
+            Type::EffectRow { .. } => "any".to_doc(arena),
 
             Type::Tuple { elements } => tuple(
                 arena,
@@ -1090,9 +1098,11 @@ impl<'a, 'doc> TypeScriptGenerator<'a> {
                 GenericPrinting::AlwaysGeneric,
             ),
 
-            Type::Fn { arguments, return_ } => {
-                self.print_fn(arena, arguments, return_, GenericPrinting::AlwaysGeneric)
-            }
+            Type::Fn {
+                arguments, return_, ..
+            } => self.print_fn(arena, arguments, return_, GenericPrinting::AlwaysGeneric),
+
+            Type::EffectRow { .. } => "any".to_doc(arena),
 
             Type::Tuple { elements } => tuple(
                 arena,

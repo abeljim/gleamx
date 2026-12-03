@@ -172,8 +172,13 @@ impl<'expression_typer, 'env, 'module> ConstantTyper<'expression_typer, 'env, 'm
 
                 // Extract field types and return type from the instantiated constructor
                 let (field_types, expected_type) = match instantiated_constructor_type.as_ref() {
-                    Type::Fn { arguments, return_ } => (arguments.clone(), return_.clone()),
-                    Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+                    Type::Fn {
+                        arguments, return_, ..
+                    } => (arguments.clone(), return_.clone()),
+                    Type::Named { .. }
+                    | Type::Var { .. }
+                    | Type::Tuple { .. }
+                    | Type::EffectRow { .. } => {
                         self.typer
                             .problems
                             .error(Error::RecordUpdateInvalidConstructor {

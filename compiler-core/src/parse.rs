@@ -2300,6 +2300,7 @@ where
         }
 
         let return_annotation = self.parse_type_annotation(&Token::RArrow)?;
+        let effects_annotation = None;
 
         let (body_start, body, end, end_position) = match self.maybe_one(&Token::LeftBrace) {
             Some((left_brace_start, _)) => {
@@ -2340,6 +2341,8 @@ where
             body,
             return_type: (),
             return_annotation,
+            effects_annotation,
+            effects: (),
             deprecation: std::mem::take(&mut attributes.deprecated),
             external_erlang: attributes.external_erlang.take(),
             external_javascript: attributes.external_javascript.take(),

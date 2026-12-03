@@ -1803,7 +1803,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 self.new_unbound_var()
             }
 
-            Type::Named { .. } | Type::Fn { .. } | Type::Var { .. } => {
+            Type::Named { .. } | Type::Fn { .. } | Type::Var { .. } | Type::EffectRow { .. } => {
                 self.problems.error(Error::NotATuple {
                     location: tuple.location(),
                     given: tuple.type_(),
@@ -2846,7 +2846,9 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 }),
 
             // Non-named types do not have fields
-            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => None,
+            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
+                None
+            }
         }
     }
 
@@ -3203,7 +3205,10 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                                 ))
                             }),
 
-                        Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+                        Type::Fn { .. }
+                        | Type::Var { .. }
+                        | Type::Tuple { .. }
+                        | Type::EffectRow { .. } => {
                             panic!("Type has already checked to be valid")
                         }
                     }
@@ -3289,8 +3294,10 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         let record_type = record.type_();
         // The record constructor needs to be a function.
         let (arguments_types, return_type) = match constructor.type_().as_ref() {
-            Type::Fn { arguments, return_ } => (arguments.clone(), return_.clone()),
-            Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+            Type::Fn {
+                arguments, return_, ..
+            } => (arguments.clone(), return_.clone()),
+            Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
                 return Err(Error::RecordUpdateInvalidConstructor {
                     location: constructor.location(),
                 });
@@ -3328,7 +3335,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         // copy of the generic return type for our value constructor.
         let return_type_copy = match value_constructor.type_.as_ref() {
             Type::Fn { return_, .. } => self.instantiate(return_.clone(), &mut hashmap![]),
-            Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+            Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
                 return Err(Error::RecordUpdateInvalidConstructor {
                     location: constructor.location(),
                 });

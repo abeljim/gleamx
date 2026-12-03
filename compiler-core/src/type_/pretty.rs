@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2020 The Gleam contributors
 
-use super::{Type, TypeVar};
+use super::{Type, TypeVar, effects};
 use ecow::EcoString;
 use pretty_arena::*;
 use std::sync::Arc;
@@ -75,16 +75,35 @@ impl<'a, 'doc> Printer {
                 }
             }
 
-            Type::Fn { arguments, return_ } => FN_OPEN_PAREN_DOCUMENT
-                .append(arena, self.arguments_to_gleam_doc(arena, arguments))
-                .append(arena, CLOSE_PAREN_SLIM_ARROW_DOCUMENT)
-                .append(
-                    arena,
-                    BREAKABLE_SPACE_DOCUMENT
-                        .append(arena, self.print(arena, return_))
-                        .nest(arena, INDENT)
-                        .group(arena),
-                ),
+            Type::Fn {
+                arguments,
+                return_,
+                effects,
+            } => {
+                let row = effects::flatten(effects);
+                let arguments = self.arguments_to_gleam_doc(arena, arguments);
+                let return_ = self.print(arena, return_);
+                let return_ = if row.labels.is_empty() {
+                    return_
+                } else {
+                    docvec![arena, return_, " ! ", self.effect_row_doc(arena, &row)]
+                };
+                FN_OPEN_PAREN_DOCUMENT
+                    .append(arena, arguments)
+                    .append(arena, CLOSE_PAREN_SLIM_ARROW_DOCUMENT)
+                    .append(
+                        arena,
+                        BREAKABLE_SPACE_DOCUMENT
+                            .append(arena, return_)
+                            .nest(arena, INDENT)
+                            .group(arena),
+                    )
+            }
+
+            Type::EffectRow { .. } => {
+                let row = effects::flatten(&Arc::new(type_.clone()));
+                self.effect_row_doc(arena, &row)
+            }
 
             Type::Var { type_, .. } => self.type_var_doc(arena, &type_.borrow()),
 
@@ -94,6 +113,37 @@ impl<'a, 'doc> Printer {
                 CLOSE_PAREN_DOCUMENT,
             ),
         }
+    }
+
+    fn effect_row_doc(
+        &mut self,
+        arena: &'doc DocumentArena<'a, 'doc>,
+        row: &effects::FlatRow,
+    ) -> Document<'a, 'doc> {
+        let mut docs = Vec::with_capacity(row.labels.len() + 1);
+        for label in &row.labels {
+            let name = label.name.clone().to_doc(arena);
+            docs.push(if label.arguments.is_empty() {
+                name
+            } else {
+                docvec![
+                    arena,
+                    name,
+                    OPEN_PAREN_DOCUMENT,
+                    self.arguments_to_gleam_doc(arena, &label.arguments),
+                    CLOSE_PAREN_DOCUMENT
+                ]
+            });
+        }
+        let labels = arena.join(docs, ", ".to_doc(arena));
+        let row = match &row.tail {
+            Some(tail) if !row.labels.is_empty() => {
+                docvec![arena, labels, " | ", self.print(arena, tail)]
+            }
+            Some(tail) => self.print(arena, tail),
+            None => labels,
+        };
+        docvec![arena, "{", row, "}"]
     }
 
     fn name_clashes_if_unqualified(&mut self, type_: &EcoString, module: &str) -> bool {
@@ -328,6 +378,7 @@ fn pretty_print_test() {
     );
     assert_string!(
         Type::Fn {
+            effects: effects::total(),
             arguments: vec![
                 Arc::new(Type::Named {
                     arguments: vec![],

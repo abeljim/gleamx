@@ -946,6 +946,10 @@ pub struct Function<T, Expr> {
     pub deprecation: Deprecation,
     pub return_annotation: Option<TypeAst>,
     pub return_type: T,
+    /// The effects written after the return annotation: `-> Int ! {Raise}`.
+    pub effects_annotation: Option<TypeAst>,
+    /// The effect row of the function.
+    pub effects: T,
     pub documentation: Option<(u32, EcoString)>,
     pub external_erlang: Option<(EcoString, EcoString, SrcSpan)>,
     pub external_javascript: Option<(EcoString, EcoString, SrcSpan)>,

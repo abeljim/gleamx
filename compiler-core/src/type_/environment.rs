@@ -344,7 +344,9 @@ impl Environment<'_> {
                 TypeVar::Unbound { id } | TypeVar::Generic { id } => Some(*id),
                 TypeVar::Link { type_ } => Self::resolve_type_var_id(type_),
             },
-            Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. } => None,
+            Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
+                None
+            }
         }
     }
 
@@ -772,13 +774,16 @@ impl Environment<'_> {
             }
 
             Type::Fn {
-                arguments, return_, ..
-            } => fn_(
+                arguments,
+                return_,
+                effects,
+            } => fn_with_effects(
                 arguments
                     .iter()
                     .map(|type_| self.instantiate(type_.clone(), ids, hydrator))
                     .collect(),
                 self.instantiate(return_.clone(), ids, hydrator),
+                self.instantiate(effects.clone(), ids, hydrator),
             ),
 
             Type::Tuple { elements } => tuple(
@@ -787,6 +792,24 @@ impl Environment<'_> {
                     .map(|type_| self.instantiate(type_.clone(), ids, hydrator))
                     .collect(),
             ),
+
+            Type::EffectRow { labels, tail } => {
+                let labels = labels
+                    .iter()
+                    .map(|label| EffectLabel {
+                        arguments: label
+                            .arguments
+                            .iter()
+                            .map(|type_| self.instantiate(type_.clone(), ids, hydrator))
+                            .collect(),
+                        ..label.clone()
+                    })
+                    .collect();
+                let tail = tail
+                    .as_ref()
+                    .map(|tail| self.instantiate(tail.clone(), ids, hydrator));
+                effects::row(labels, tail)
+            }
         }
     }
 
@@ -1237,12 +1260,12 @@ pub fn unify(t1: Arc<Type>, t2: Arc<Type>) -> Result<(), UnifyError> {
             Type::Fn {
                 arguments: arguments1,
                 return_: return1,
-                ..
+                effects: effects1,
             },
             Type::Fn {
                 arguments: arguments2,
                 return_: return2,
-                ..
+                effects: effects2,
             },
         ) => {
             if arguments1.len() != arguments2.len() {
@@ -1260,7 +1283,17 @@ pub fn unify(t1: Arc<Type>, t2: Arc<Type>) -> Result<(), UnifyError> {
             }
 
             unify(return1.clone(), return2.clone())
-                .map_err(|_| unify_wrong_returns(&t1, return1, &t2, return2))
+                .map_err(|_| unify_wrong_returns(&t1, return1, &t2, return2))?;
+
+            unify(effects1.clone(), effects2.clone()).map_err(|_| UnifyError::CouldNotUnify {
+                expected: t1.clone(),
+                given: t2.clone(),
+                situation: None,
+            })
+        }
+
+        (Type::EffectRow { .. }, Type::EffectRow { .. }) => {
+            effects::unify_rows(t1.clone(), t2.clone())
         }
 
         _ => Err(UnifyError::CouldNotUnify {

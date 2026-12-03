@@ -77,7 +77,10 @@ impl<'expression_typer, 'env, 'module> GuardTyper<'expression_typer, 'env, 'modu
                         self.typer.new_unbound_var()
                     }
 
-                    Type::Named { .. } | Type::Fn { .. } | Type::Var { .. } => {
+                    Type::Named { .. }
+                    | Type::Fn { .. }
+                    | Type::Var { .. }
+                    | Type::EffectRow { .. } => {
                         self.typer.problems.error(Error::NotATuple {
                             location: tuple.location(),
                             given: tuple.type_(),

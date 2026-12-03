@@ -44,6 +44,8 @@ fn parse_and_order(
             deprecation: Deprecation::NotDeprecated,
             end_position: src.len() as u32,
             return_type: (),
+            effects_annotation: None,
+            effects: (),
             documentation: None,
             external_erlang: None,
             external_javascript: None,

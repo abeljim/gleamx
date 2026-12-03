@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2018 The Gleam contributors
 
 pub(crate) mod constant;
+pub mod effects;
 pub(crate) mod environment;
 pub mod error;
 pub(crate) mod expression;
@@ -17,7 +18,7 @@ pub mod printer;
 pub mod tests;
 
 use camino::Utf8PathBuf;
-use ecow::EcoString;
+use ecow::{EcoString, eco_format};
 pub use environment::*;
 pub use error::{Error, Problems, UnifyErrorSituation, Warning};
 pub(crate) use expression::ExprTyper;
@@ -104,6 +105,9 @@ pub enum Type {
     Fn {
         arguments: Vec<Arc<Type>>,
         return_: Arc<Type>,
+        /// The effects the function may perform when called. This is always an
+        /// `EffectRow`, or a type variable that is (or will be) bound to one.
+        effects: Arc<Type>,
     },
 
     /// A type variable. See the contained `TypeVar` enum for more information.
@@ -115,6 +119,44 @@ pub enum Type {
     /// contained types.
     ///
     Tuple { elements: Vec<Arc<Type>> },
+
+    /// A row of effects, as found in the `effects` field of a function type.
+    ///
+    /// Rows use scoped labels: the same effect may appear more than once and
+    /// the order of different effects does not matter. A row with no tail is
+    /// closed; a row whose tail is a type variable is open and may be extended
+    /// with more effects by unification.
+    ///
+    /// ```gleam
+    /// fn() -> Nil ! {}             // labels: [], tail: None
+    /// fn() -> Nil ! {Raise | e}    // labels: [Raise], tail: Some(e)
+    /// ```
+    ///
+    EffectRow {
+        labels: Vec<EffectLabel>,
+        tail: Option<Arc<Type>>,
+    },
+}
+
+/// A single effect within an effect row, such as `State(Int)`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EffectLabel {
+    pub package: EcoString,
+    pub module: EcoString,
+    pub name: EcoString,
+    pub arguments: Vec<Arc<Type>>,
+}
+
+impl EffectLabel {
+    /// Whether two labels refer to the same effect, ignoring type arguments.
+    pub fn same_effect(&self, other: &EffectLabel) -> bool {
+        self.module == other.module && self.name == other.name
+    }
+
+    /// The name used to identify the effect at runtime.
+    pub fn runtime_name(&self) -> EcoString {
+        eco_format!("{}.{}", self.module, self.name)
+    }
 }
 
 impl Type {
@@ -122,7 +164,7 @@ impl Type {
         match self {
             Type::Fn { return_, .. } => return_.is_result(),
             Type::Var { type_ } => type_.borrow().is_result_constructor(),
-            Type::Named { .. } | Type::Tuple { .. } => false,
+            Type::Named { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => false,
         }
     }
 
@@ -130,14 +172,16 @@ impl Type {
         match self {
             Self::Named { name, module, .. } => "Result" == name && is_prelude_module(module),
             Self::Var { type_ } => type_.borrow().is_result(),
-            Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => false,
         }
     }
 
     pub fn is_named(&self) -> bool {
         match self {
             Self::Named { .. } => true,
-            Self::Var { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Var { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -150,7 +194,9 @@ impl Type {
                 ..
             } if "Result" == name && is_prelude_module(module) => arguments.first().cloned(),
             Self::Var { type_ } => type_.borrow().result_ok_type(),
-            Self::Named { .. } | Self::Tuple { .. } | Type::Fn { .. } => None,
+            Self::Named { .. } | Self::Tuple { .. } | Type::Fn { .. } | Type::EffectRow { .. } => {
+                None
+            }
         }
     }
 
@@ -165,21 +211,27 @@ impl Type {
                 Some((arguments.first().cloned()?, arguments.get(1).cloned()?))
             }
             Self::Var { type_ } => type_.borrow().result_types(),
-            Self::Named { .. } | Self::Tuple { .. } | Type::Fn { .. } => None,
+            Self::Named { .. } | Self::Tuple { .. } | Type::Fn { .. } | Type::EffectRow { .. } => {
+                None
+            }
         }
     }
 
     pub fn is_unbound(&self) -> bool {
         match self {
             Self::Var { type_ } => type_.borrow().is_unbound(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
     pub fn is_variable(&self) -> bool {
         match self {
             Self::Var { type_ } => type_.borrow().is_variable(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -187,7 +239,7 @@ impl Type {
         match self {
             Self::Fn { return_, .. } => Some(return_.clone()),
             Self::Var { type_ } => type_.borrow().return_type(),
-            Self::Named { .. } | Self::Tuple { .. } => None,
+            Self::Named { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -197,7 +249,19 @@ impl Type {
                 arguments, return_, ..
             } => Some((arguments.clone(), return_.clone())),
             Self::Var { type_ } => type_.borrow().fn_types(),
-            Self::Named { .. } | Self::Tuple { .. } => None,
+            Self::Named { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
+        }
+    }
+
+    /// The effect row of a function type.
+    pub fn fn_effects(&self) -> Option<Arc<Self>> {
+        match self {
+            Self::Fn { effects, .. } => Some(effects.clone()),
+            Self::Var { type_ } => match type_.borrow().deref() {
+                TypeVar::Link { type_ } => type_.fn_effects(),
+                TypeVar::Unbound { .. } | TypeVar::Generic { .. } => None,
+            },
+            Self::Named { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -206,7 +270,7 @@ impl Type {
         match self {
             Self::Tuple { elements } => Some(elements.clone()),
             Self::Var { type_, .. } => type_.borrow().tuple_types(),
-            Self::Named { .. } | Self::Fn { .. } => None,
+            Self::Named { .. } | Self::Fn { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -216,7 +280,7 @@ impl Type {
         match self {
             Self::Named { arguments, .. } => Some(arguments.clone()),
             Self::Var { type_, .. } => type_.borrow().constructor_types(),
-            Self::Fn { .. } | Self::Tuple { .. } => None,
+            Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -240,7 +304,11 @@ impl Type {
                     [] | [_, _, ..] => None,
                 }
             }
-            Type::Named { .. } | Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => None,
+            Type::Named { .. }
+            | Type::Fn { .. }
+            | Type::Var { .. }
+            | Type::Tuple { .. }
+            | Type::EffectRow { .. } => None,
         }
     }
 
@@ -260,7 +328,7 @@ impl Type {
         match self {
             Self::Fn { .. } => true,
             Self::Var { type_ } => type_.borrow().is_fun(),
-            Self::Named { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => false,
         }
     }
 
@@ -268,7 +336,9 @@ impl Type {
         match self {
             Self::Named { module, name, .. } if "Nil" == name && is_prelude_module(module) => true,
             Self::Var { type_ } => type_.borrow().is_nil(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -278,7 +348,9 @@ impl Type {
                 true
             }
             Self::Var { type_ } => type_.borrow().is_bit_array(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -290,7 +362,9 @@ impl Type {
                 true
             }
             Self::Var { type_ } => type_.borrow().is_utf_codepoint(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -298,7 +372,9 @@ impl Type {
         match self {
             Self::Named { module, name, .. } if "Bool" == name && is_prelude_module(module) => true,
             Self::Var { type_ } => type_.borrow().is_bool(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -306,7 +382,9 @@ impl Type {
         match self {
             Self::Named { module, name, .. } if "Int" == name && is_prelude_module(module) => true,
             Self::Var { type_ } => type_.borrow().is_int(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -316,7 +394,9 @@ impl Type {
                 true
             }
             Self::Var { type_ } => type_.borrow().is_float(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -326,7 +406,9 @@ impl Type {
                 true
             }
             Self::Var { type_ } => type_.borrow().is_string(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -334,7 +416,9 @@ impl Type {
         match self {
             Self::Named { module, name, .. } if "List" == name && is_prelude_module(module) => true,
             Self::Var { type_ } => type_.borrow().is_list(),
-            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } => false,
+            Self::Named { .. } | Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                false
+            }
         }
     }
 
@@ -342,7 +426,7 @@ impl Type {
         match self {
             Self::Named { module, name, .. } => Some((module.clone(), name.clone())),
             Self::Var { type_ } => type_.borrow().named_type_name(),
-            Self::Fn { .. } | Self::Tuple { .. } => None,
+            Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -355,7 +439,7 @@ impl Type {
                 ..
             } => Some((module.clone(), name.clone(), arguments.clone())),
             Self::Var { type_ } => type_.borrow().named_type_information(),
-            Self::Fn { .. } | Self::Tuple { .. } => None,
+            Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -368,7 +452,7 @@ impl Type {
                 ..
             } => Some((package.clone(), module.clone(), name.clone())),
             Self::Var { type_ } => type_.borrow().named_type_name_and_package(),
-            Self::Fn { .. } | Self::Tuple { .. } => None,
+            Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -378,7 +462,7 @@ impl Type {
                 inferred_variant, ..
             } => *inferred_variant = Some(index),
             Type::Var { type_ } => type_.borrow_mut().set_custom_type_variant(index),
-            Type::Fn { .. } | Type::Tuple { .. } => {}
+            Type::Fn { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {}
         }
     }
 
@@ -393,12 +477,15 @@ impl Type {
                     Arc::make_mut(element).generalise_custom_type_variant();
                 }
             }
-            Type::Fn { arguments, return_ } => {
+            Type::Fn {
+                arguments, return_, ..
+            } => {
                 for argument in arguments {
                     Arc::make_mut(argument).generalise_custom_type_variant();
                 }
                 Arc::make_mut(return_).generalise_custom_type_variant();
             }
+            Type::EffectRow { .. } => (),
         }
     }
 
@@ -408,7 +495,7 @@ impl Type {
                 inferred_variant, ..
             } => *inferred_variant,
             Type::Var { type_ } => type_.borrow().custom_type_inferred_variant(),
-            Type::Fn { .. } | Type::Tuple { .. } => None,
+            Type::Fn { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => None,
         }
     }
 
@@ -476,7 +563,7 @@ impl Type {
                 Some(arguments)
             }
 
-            Self::Fn { .. } | Self::Tuple { .. } => None,
+            Self::Fn { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => None,
         }
     }
 
@@ -496,10 +583,19 @@ impl Type {
             }
 
             Self::Fn {
-                return_, arguments, ..
+                return_,
+                arguments,
+                effects,
             } => return_
                 .find_private_type()
-                .or_else(|| arguments.iter().find_map(|type_| type_.find_private_type())),
+                .or_else(|| arguments.iter().find_map(|type_| type_.find_private_type()))
+                .or_else(|| effects.find_private_type()),
+
+            Self::EffectRow { labels, tail } => labels
+                .iter()
+                .flat_map(|label| label.arguments.iter())
+                .find_map(|type_| type_.find_private_type())
+                .or_else(|| tail.as_ref().and_then(|tail| tail.find_private_type())),
 
             Self::Var { type_, .. } => match type_.borrow().deref() {
                 TypeVar::Unbound { .. } => None,
@@ -524,12 +620,23 @@ impl Type {
             }
 
             Self::Fn {
-                return_, arguments, ..
-            } => return_.find_internal_type().or_else(|| {
-                arguments
-                    .iter()
-                    .find_map(|type_| type_.find_internal_type())
-            }),
+                return_,
+                arguments,
+                effects,
+            } => return_
+                .find_internal_type()
+                .or_else(|| {
+                    arguments
+                        .iter()
+                        .find_map(|type_| type_.find_internal_type())
+                })
+                .or_else(|| effects.find_internal_type()),
+
+            Self::EffectRow { labels, tail } => labels
+                .iter()
+                .flat_map(|label| label.arguments.iter())
+                .find_map(|type_| type_.find_internal_type())
+                .or_else(|| tail.as_ref().and_then(|tail| tail.find_internal_type())),
 
             Self::Var { type_, .. } => match type_.borrow().deref() {
                 TypeVar::Unbound { .. } | TypeVar::Generic { .. } => None,
@@ -541,7 +648,9 @@ impl Type {
     pub fn fn_arity(&self) -> Option<usize> {
         match self {
             Self::Fn { arguments, .. } => Some(arguments.len()),
-            Self::Named { .. } | Self::Var { .. } | Self::Tuple { .. } => None,
+            Self::Named { .. } | Self::Var { .. } | Self::Tuple { .. } | Self::EffectRow { .. } => {
+                None
+            }
         }
     }
 
@@ -550,7 +659,9 @@ impl Type {
     pub fn named_type_publicity(&self) -> Option<Publicity> {
         match self {
             Type::Named { publicity, .. } => Some(*publicity),
-            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => None,
+            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
+                None
+            }
         }
     }
 
@@ -561,7 +672,9 @@ impl Type {
     ///
     pub fn same_as(&self, other: &Self) -> bool {
         match (self, other) {
-            (Type::Named { .. }, Type::Fn { .. } | Type::Tuple { .. }) => false,
+            (Type::Named { .. }, Type::Fn { .. } | Type::Tuple { .. } | Type::EffectRow { .. }) => {
+                false
+            }
             (one @ Type::Named { .. }, Type::Var { type_ }) => {
                 type_.as_ref().borrow().same_as_other_type(one)
             }
@@ -597,15 +710,22 @@ impl Type {
                         .all(|(one, other)| one.same_as(other))
             }
 
-            (Type::Fn { .. }, Type::Named { .. } | Type::Tuple { .. }) => false,
+            (Type::Fn { .. }, Type::Named { .. } | Type::Tuple { .. } | Type::EffectRow { .. }) => {
+                false
+            }
             (one @ Type::Fn { .. }, Type::Var { type_ }) => {
                 type_.as_ref().borrow().same_as_other_type(one)
             }
+            // Effects are deliberately ignored here: this is used to compare
+            // the shape of types, and effect rows are open-ended.
             (
-                Type::Fn { arguments, return_ },
+                Type::Fn {
+                    arguments, return_, ..
+                },
                 Type::Fn {
                     arguments: other_arguments,
                     return_: other_return,
+                    ..
                 },
             ) => {
                 arguments.len() == other_arguments.len()
@@ -618,7 +738,9 @@ impl Type {
 
             (Type::Var { type_ }, other) => type_.as_ref().borrow().same_as_other_type(other),
 
-            (Type::Tuple { .. }, Type::Fn { .. } | Type::Named { .. }) => false,
+            (Type::Tuple { .. }, Type::Fn { .. } | Type::Named { .. } | Type::EffectRow { .. }) => {
+                false
+            }
             (one @ Type::Tuple { .. }, Type::Var { type_ }) => {
                 type_.as_ref().borrow().same_as_other_type(one)
             }
@@ -634,6 +756,14 @@ impl Type {
                         .zip(other_elements)
                         .all(|(one, other)| one.same_as(other))
             }
+
+            (one @ Type::EffectRow { .. }, Type::Var { type_ }) => {
+                type_.as_ref().borrow().same_as_other_type(one)
+            }
+            (Type::EffectRow { .. }, Type::EffectRow { .. }) => true,
+            (Type::EffectRow { .. }, Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. }) => {
+                false
+            }
         }
     }
 }
@@ -647,7 +777,7 @@ impl TypeVar {
 
             (
                 TypeVar::Generic { .. },
-                Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. },
+                Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. } | Type::EffectRow { .. },
             ) => false,
 
             (one @ TypeVar::Generic { .. }, Type::Var { type_ }) => {
@@ -1120,7 +1250,10 @@ impl TypeVariantConstructors {
                         TypeVar::Generic { id } => *id,
                         TypeVar::Unbound { .. } | TypeVar::Link { .. } => panic!("{}", error),
                     },
-                    Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. } => {
+                    Type::Named { .. }
+                    | Type::Fn { .. }
+                    | Type::Tuple { .. }
+                    | Type::EffectRow { .. } => {
                         panic!("{}", error)
                     }
                 }
@@ -1688,11 +1821,16 @@ fn unify_unbound_type(type_: &Type, own_id: u64) -> Result<(), UnifyError> {
             Ok(())
         }
 
-        Type::Fn { arguments, return_ } => {
+        Type::Fn {
+            arguments,
+            return_,
+            effects,
+        } => {
             for argument in arguments {
                 unify_unbound_type(argument, own_id)?;
             }
-            unify_unbound_type(return_, own_id)
+            unify_unbound_type(return_, own_id)?;
+            unify_unbound_type(effects, own_id)
         }
 
         Type::Tuple { elements, .. } => {
@@ -1700,6 +1838,18 @@ fn unify_unbound_type(type_: &Type, own_id: u64) -> Result<(), UnifyError> {
                 unify_unbound_type(element, own_id)?;
             }
             Ok(())
+        }
+
+        Type::EffectRow { labels, tail } => {
+            for label in labels {
+                for argument in &label.arguments {
+                    unify_unbound_type(argument, own_id)?;
+                }
+            }
+            match tail {
+                Some(tail) => unify_unbound_type(tail, own_id),
+                None => Ok(()),
+            }
         }
 
         Type::Var { .. } => unreachable!(),
@@ -1720,21 +1870,25 @@ fn match_fun_type(
             TypeVar::Unbound { .. } => {
                 let arguments: Vec<_> = (0..arity).map(|_| environment.new_unbound_var()).collect();
                 let return_ = environment.new_unbound_var();
-                Some((arguments, return_))
+                let effects = environment.new_unbound_var();
+                Some((arguments, return_, effects))
             }
 
             TypeVar::Generic { .. } => None,
         };
 
-        if let Some((arguments, return_)) = new_value {
+        if let Some((arguments, return_, effects)) = new_value {
             *type_.borrow_mut() = TypeVar::Link {
-                type_: fn_(arguments.clone(), return_.clone()),
+                type_: fn_with_effects(arguments.clone(), return_.clone(), effects),
             };
             return Ok((arguments, return_));
         }
     }
 
-    if let Type::Fn { arguments, return_ } = type_.deref() {
+    if let Type::Fn {
+        arguments, return_, ..
+    } = type_.deref()
+    {
         return if arguments.len() != arity {
             Err(MatchFunTypeError::IncorrectArity {
                 expected: arguments.len(),
@@ -1782,12 +1936,17 @@ pub fn generalise(t: Arc<Type>) -> Arc<Type> {
             })
         }
 
-        Type::Fn { arguments, return_ } => fn_(
+        Type::Fn {
+            arguments,
+            return_,
+            effects,
+        } => fn_with_effects(
             arguments
                 .iter()
                 .map(|type_| generalise(type_.clone()))
                 .collect(),
             generalise(return_.clone()),
+            generalise(effects.clone()),
         ),
 
         Type::Tuple { elements } => tuple(
@@ -1796,6 +1955,21 @@ pub fn generalise(t: Arc<Type>) -> Arc<Type> {
                 .map(|type_| generalise(type_.clone()))
                 .collect(),
         ),
+
+        Type::EffectRow { labels, tail } => {
+            let labels = labels
+                .iter()
+                .map(|label| EffectLabel {
+                    arguments: label
+                        .arguments
+                        .iter()
+                        .map(|type_| generalise(type_.clone()))
+                        .collect(),
+                    ..label.clone()
+                })
+                .collect();
+            effects::row(labels, tail.as_ref().map(|tail| generalise(tail.clone())))
+        }
     }
 }
 

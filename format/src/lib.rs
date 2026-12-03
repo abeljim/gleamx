@@ -1051,6 +1051,8 @@ impl<'a, 'doc> Formatter<'a> {
             deprecation,
             return_annotation,
             return_type: _,
+            effects_annotation,
+            effects: _,
             documentation: _,
             external_erlang,
             external_javascript,

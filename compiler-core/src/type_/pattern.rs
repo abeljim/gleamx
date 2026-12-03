@@ -963,7 +963,7 @@ impl<'a, 'b> PatternTyper<'a, 'b> {
                     Pattern::Tuple { elements, location }
                 }
 
-                Type::Named { .. } | Type::Fn { .. } => {
+                Type::Named { .. } | Type::Fn { .. } | Type::EffectRow { .. } => {
                     let elements_types = (0..(elements.len()))
                         .map(|_| self.environment.new_unbound_var())
                         .collect();
@@ -1231,7 +1231,9 @@ impl<'a, 'b> PatternTyper<'a, 'b> {
                     self.environment
                         .instantiate(constructor_type, &mut hashmap![], self.hydrator);
                 match instantiated_constructor_type.deref() {
-                    Type::Fn { arguments, return_ } => {
+                    Type::Fn {
+                        arguments, return_, ..
+                    } => {
                         self.unify_types(type_, return_.clone(), location);
 
                         if let Some((variable_to_infer, inferred_variant)) =
@@ -1322,7 +1324,7 @@ impl<'a, 'b> PatternTyper<'a, 'b> {
                         }
                     }
 
-                    Type::Var { .. } | Type::Tuple { .. } => {
+                    Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
                         panic!("Unexpected constructor type for a constructor pattern.")
                     }
                 }

@@ -45,6 +45,8 @@ Parsed {
                         deprecation: NotDeprecated,
                         return_annotation: None,
                         return_type: (),
+                        effects_annotation: None,
+                        effects: (),
                         documentation: None,
                         external_erlang: None,
                         external_javascript: None,

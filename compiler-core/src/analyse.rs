@@ -537,11 +537,13 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             body,
             body_start,
             return_annotation,
+            effects_annotation,
             end_position: end_location,
             deprecation,
             external_erlang,
             external_javascript,
             return_type: (),
+            effects: (),
             implementations: _,
             purity: _,
         } = f;
@@ -558,6 +560,9 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         let preregistered_type = preregistered_fn.type_.clone();
         let (prereg_arguments_types, prereg_return_type) = preregistered_type
             .fn_types()
+            .expect("Preregistered type for fn was not a fn");
+        let prereg_effects = preregistered_type
+            .fn_effects()
             .expect("Preregistered type for fn was not a fn");
 
         // Ensure that folks are not writing inline JavaScript expressions as
@@ -819,6 +824,8 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             return_type: preregistered_type
                 .return_type()
                 .expect("Could not find return type for fn"),
+            effects_annotation,
+            effects: prereg_effects,
             body,
             external_erlang,
             external_javascript,
@@ -1595,6 +1602,8 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             body: _,
             body_start: _,
             return_type: _,
+            effects_annotation: _,
+            effects: _,
             implementations,
             purity,
         } = f;
@@ -1947,6 +1956,8 @@ fn generalise_function(
         end_position: end_location,
         body_start,
         return_type,
+        effects_annotation,
+        effects,
         external_erlang,
         external_javascript,
         implementations,
@@ -1962,6 +1973,9 @@ fn generalise_function(
     let field_map = function.field_map().cloned();
     let type_ = function.type_.clone();
 
+    // An effect variable that nothing else in the function's type mentions
+    // can only ever be the empty row, so we close it before generalising.
+    type_::effects::close_function_effects(&type_);
     let type_ = type_::generalise(type_);
 
     // Insert the function into the module's interface
@@ -2009,6 +2023,8 @@ fn generalise_function(
         body_start,
         return_annotation,
         return_type,
+        effects_annotation,
+        effects,
         body,
         external_erlang,
         external_javascript,

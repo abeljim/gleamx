@@ -1226,7 +1226,9 @@ impl<'a, IO> Completer<'a, IO> {
                 })
                 .map(|accessor| accessor.accessors_for_variant(*inferred_variant)),
 
-            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => None,
+            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
+                None
+            }
         }
     }
 

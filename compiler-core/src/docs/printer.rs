@@ -548,18 +548,36 @@ impl<'a, 'doc> Printer<'a> {
                     )
                 }
             }
-            Type::Fn { arguments, return_ } => docvec![
-                arena,
-                self.keyword(arena, FN_DOCUMENT),
-                Self::type_arguments(
+            Type::Fn {
+                arguments,
+                return_,
+                effects,
+            } => {
+                let function = docvec![
                     arena,
-                    arguments
-                        .iter()
-                        .map(|argument| self.type_(arena, argument, PrintMode::Normal))
-                ),
-                SPACE_RIGHT_ARROW_SPACE_DOCUMENT,
-                self.type_(arena, return_, PrintMode::Normal)
-            ],
+                    self.keyword(arena, FN_DOCUMENT),
+                    Self::type_arguments(
+                        arena,
+                        arguments.iter().map(|argument| self.type_(
+                            arena,
+                            argument,
+                            PrintMode::Normal
+                        ))
+                    ),
+                    SPACE_RIGHT_ARROW_SPACE_DOCUMENT,
+                    self.type_(arena, return_, PrintMode::Normal)
+                ];
+                let row = crate::type_::effects::flatten(effects);
+                if row.labels.is_empty() {
+                    function
+                } else {
+                    docvec![arena, function, " ! ", self.effect_row(arena, &row)]
+                }
+            }
+            Type::EffectRow { .. } => {
+                let row = crate::type_::effects::flatten(&std::sync::Arc::new(type_.clone()));
+                self.effect_row(arena, &row)
+            }
             Type::Tuple { elements } => docvec![
                 arena,
                 HASHTAG_DOCUMENT,
@@ -579,6 +597,45 @@ impl<'a, 'doc> Printer<'a> {
                 }
             },
         }
+    }
+
+    fn effect_row(
+        &mut self,
+        arena: &'doc DocumentArena<'a, 'doc>,
+        row: &crate::type_::effects::FlatRow,
+    ) -> Document<'a, 'doc> {
+        let mut labels = Vec::with_capacity(row.labels.len());
+        for label in &row.labels {
+            let name = label.name.clone().to_doc(arena);
+            labels.push(if label.arguments.is_empty() {
+                name
+            } else {
+                name.append(
+                    arena,
+                    Self::type_arguments(
+                        arena,
+                        label
+                            .arguments
+                            .iter()
+                            .map(|argument| self.type_(arena, argument, PrintMode::Normal)),
+                    ),
+                )
+            });
+        }
+        let labels = arena.join(labels, ", ".to_doc(arena));
+        let row = match &row.tail {
+            Some(tail) if !row.labels.is_empty() => {
+                docvec![
+                    arena,
+                    labels,
+                    " | ",
+                    self.type_(arena, tail, PrintMode::Normal)
+                ]
+            }
+            Some(tail) => self.type_(arena, tail, PrintMode::Normal),
+            None => labels,
+        };
+        docvec![arena, "{", row, "}"]
     }
 
     fn type_variable(&mut self, id: u64) -> EcoString {
@@ -756,11 +813,24 @@ impl<'a, 'doc> Printer<'a> {
                     self.register_local_type_variable_names(argument);
                 }
             }
-            Type::Fn { arguments, return_ } => {
+            Type::Fn {
+                arguments,
+                return_,
+                effects,
+            } => {
                 for argument in arguments {
                     self.register_local_type_variable_names(argument);
                 }
                 self.register_local_type_variable_names(return_);
+                self.register_local_type_variable_names(effects);
+            }
+            Type::EffectRow { labels, tail } => {
+                for argument in labels.iter().flat_map(|label| label.arguments.iter()) {
+                    self.register_local_type_variable_names(argument);
+                }
+                if let Some(tail) = tail {
+                    self.register_local_type_variable_names(tail);
+                }
             }
             Type::Var { type_ } => match type_.borrow().deref() {
                 TypeVar::Link { type_ } => self.register_local_type_variable_names(type_),

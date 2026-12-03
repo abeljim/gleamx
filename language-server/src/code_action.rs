@@ -6048,7 +6048,7 @@ impl<'a, IO> PatternMatchOnValue<'a, IO> {
         names: &mut NameGenerator,
     ) -> Option<Vec1<EcoString>> {
         match type_ {
-            Type::Fn { .. } => None,
+            Type::Fn { .. } | Type::EffectRow { .. } => None,
 
             // Pattern matchin on `Nil` is not all that useful.
             Type::Named { .. } if type_.is_nil() => None,

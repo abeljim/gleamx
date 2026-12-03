@@ -1086,7 +1086,10 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                     arguments.len(),
                 ),
 
-                Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+                Type::Named { .. }
+                | Type::Var { .. }
+                | Type::Tuple { .. }
+                | Type::EffectRow { .. } => {
                     let name = escape_erlang_existing_name(name);
                     let call =
                         builder.start_remote_call(*location, ErlangModuleName::new(module), name);
@@ -2102,7 +2105,10 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 // //^^^^^^ Referencing record constructor function
                 // }
                 // ```
-                Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+                Type::Named { .. }
+                | Type::Var { .. }
+                | Type::Tuple { .. }
+                | Type::EffectRow { .. } => {
                     builder.atom_expression(variable_location, &to_snake_case(record_name));
                 }
                 Type::Fn { arguments, .. } => {
@@ -2557,7 +2563,10 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                     // //        ^^^^^^ Referencing record constructor function
                     // ```
                     None => match type_::collapse_links(type_.clone()).deref() {
-                        Type::Named { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+                        Type::Named { .. }
+                        | Type::Var { .. }
+                        | Type::Tuple { .. }
+                        | Type::EffectRow { .. } => {
                             builder.atom_expression(*location, &to_snake_case(&tag));
                         }
                         Type::Fn { arguments, .. } => {
@@ -4189,12 +4198,16 @@ fn type_var_ids(type_: &Type, ids: &mut HashMap<u64, u64>) {
                 }
             }
         },
-        Type::Fn { arguments, return_ } => {
+        Type::Fn {
+            arguments, return_, ..
+        } => {
             for argument in arguments {
                 type_var_ids(argument, ids);
             }
             type_var_ids(return_, ids);
         }
+        // Effects are not part of Erlang type specifications.
+        Type::EffectRow { .. } => {}
         Type::Tuple { elements } => {
             for element in elements {
                 type_var_ids(element, ids);
@@ -4317,7 +4330,9 @@ impl<'a> TypeGenerator<'a> {
                 arguments,
                 ..
             } => self.named_type(builder, module.into(), name, arguments),
-            Type::Fn { arguments, return_ } => {
+            Type::Fn {
+                arguments, return_, ..
+            } => {
                 let function_type = builder.start_function_type();
                 for argument in arguments {
                     self.type_(builder, argument);
@@ -4325,6 +4340,10 @@ impl<'a> TypeGenerator<'a> {
                 let function_type = builder.end_function_type_arguments(function_type);
                 self.type_(builder, return_);
                 builder.end_function_type(function_type);
+            }
+            Type::EffectRow { .. } => {
+                let any = builder.start_built_in_named_type(ErlangBuiltInType::Any);
+                builder.end_named_type(any);
             }
             Type::Tuple { elements } => {
                 let tuple = builder.start_tuple_type();

@@ -1929,6 +1929,7 @@ fn get_function_type(fun: &TypedFunction) -> Type {
             .map(|argument| argument.type_.clone())
             .collect(),
         return_: fun.return_type.clone(),
+        effects: fun.effects.clone(),
     }
 }
 

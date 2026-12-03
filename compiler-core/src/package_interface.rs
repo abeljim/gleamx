@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2024 The Gleam contributors
 
-use std::{collections::HashMap, ops::Deref};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 use ecow::EcoString;
 use serde::Serialize;
@@ -13,7 +13,7 @@ use crate::{
     io::ordered_map,
     type_::{
         self, Deprecation, Opaque, Type, TypeConstructor, TypeVar, TypeVariantConstructors,
-        ValueConstructorVariant, expression::Implementations,
+        ValueConstructorVariant, effects, expression::Implementations,
     },
 };
 
@@ -312,6 +312,17 @@ pub enum TypeInterface {
         parameters: Vec<TypeInterface>,
         #[serde(rename = "return")]
         return_: Box<TypeInterface>,
+        /// The effects the function may perform. Omitted when the function
+        /// performs no effects of its own (it is total or only polymorphic in
+        /// its effects).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effects: Option<Box<TypeInterface>>,
+    },
+    /// A row of effects like `{Raise, State(Int) | e}`. Each effect is
+    /// represented as a named type.
+    EffectRow {
+        effects: Vec<TypeInterface>,
+        tail: Option<Box<TypeInterface>>,
     },
     /// A type variable.
     /// ```gleam
@@ -489,6 +500,7 @@ impl ModuleInterface {
                     Type::Fn {
                         arguments,
                         return_: return_type,
+                        ..
                     },
                     ValueConstructorVariant::ModuleFn {
                         documentation,
@@ -574,13 +586,45 @@ impl TypeInterface {
 /// have the same id will also have the same incremental number in the end).
 fn from_type_with_ids(type_: &Type, id_map: &mut IdMap) -> TypeInterface {
     match type_ {
-        Type::Fn { arguments, return_ } => TypeInterface::Fn {
+        Type::Fn {
+            arguments,
+            return_,
+            effects,
+        } => TypeInterface::Fn {
             parameters: arguments
                 .iter()
                 .map(|argument| from_type_with_ids(argument.as_ref(), id_map))
                 .collect(),
             return_: Box::new(from_type_with_ids(return_, id_map)),
+            effects: if effects::flatten(effects).labels.is_empty() {
+                None
+            } else {
+                Some(Box::new(from_type_with_ids(effects, id_map)))
+            },
         },
+
+        Type::EffectRow { .. } => {
+            let row = effects::flatten(&Arc::new(type_.clone()));
+            TypeInterface::EffectRow {
+                effects: row
+                    .labels
+                    .iter()
+                    .map(|label| TypeInterface::Named {
+                        name: label.name.clone(),
+                        package: label.package.clone(),
+                        module: label.module.clone(),
+                        parameters: label
+                            .arguments
+                            .iter()
+                            .map(|argument| from_type_with_ids(argument, id_map))
+                            .collect(),
+                    })
+                    .collect(),
+                tail: row
+                    .tail
+                    .map(|tail| Box::new(from_type_with_ids(&tail, id_map))),
+            }
+        }
 
         Type::Tuple { elements } => TypeInterface::Tuple {
             elements: elements
@@ -675,7 +719,9 @@ impl IdMap {
     fn add_type_variable_id(&mut self, type_: &Type) {
         match type_ {
             // These types have no id to add to the map.
-            Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. } => (),
+            Type::Named { .. } | Type::Fn { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {
+                ()
+            }
             // If the type is actually a type variable whose id needs to be mapped.
             Type::Var { type_ } => match type_
                 .as_ref()

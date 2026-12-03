@@ -918,7 +918,9 @@ fn type_to_definition_locations(
         // For fn types we just get the locations of their arguments and return
         // type.
         //
-        Type::Fn { arguments, return_ } => arguments
+        Type::Fn {
+            arguments, return_, ..
+        } => arguments
             .iter()
             .flat_map(|argument| type_to_definition_locations(argument.clone(), importable_modules))
             .chain(type_to_definition_locations(
@@ -943,6 +945,12 @@ fn type_to_definition_locations(
             .iter()
             .flat_map(|element| type_to_definition_locations(element.clone(), importable_modules))
             .collect_vec(),
+
+        Type::EffectRow { labels, .. } => labels
+            .iter()
+            .flat_map(|label| label.arguments.iter())
+            .flat_map(|argument| type_to_definition_locations(argument.clone(), importable_modules))
+            .collect_vec(),
     }
 }
 
@@ -956,7 +964,7 @@ pub fn type_constructor_from_modules(
         Type::Named { name, module, .. } => importable_modules
             .get(module)
             .and_then(|i| i.types.get(name)),
-        Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => None,
+        Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => None,
     }
 }
 

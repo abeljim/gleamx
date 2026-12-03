@@ -946,7 +946,7 @@ impl BranchMode {
 impl Variable {
     fn branch_mode(&self, env: &Environment<'_>) -> BranchMode {
         match collapse_links(self.type_.clone()).as_ref() {
-            Type::Fn { .. } | Type::Var { .. } => BranchMode::Infinite,
+            Type::Fn { .. } | Type::Var { .. } | Type::EffectRow { .. } => BranchMode::Infinite,
             Type::Named { module, name, .. }
                 if is_prelude_module(module)
                     && (name == "Int"
@@ -3567,13 +3567,20 @@ impl ConstructorSpecialiser {
                 inferred_variant: *inferred_variant,
             },
 
-            Type::Fn { arguments, return_ } => Type::Fn {
+            Type::Fn {
+                arguments,
+                return_,
+                effects,
+            } => Type::Fn {
                 arguments: arguments
                     .iter()
                     .map(|argument| self.specialise_type(argument))
                     .collect(),
                 return_: return_.clone(),
+                effects: effects.clone(),
             },
+
+            Type::EffectRow { .. } => type_.clone(),
 
             Type::Var { type_ } => Type::Var {
                 type_: Arc::new(RefCell::new(self.specialise_var(type_))),

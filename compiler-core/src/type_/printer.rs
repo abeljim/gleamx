@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2024 The Gleam contributors
 
-use crate::type_::{Type, TypeAliasConstructor, TypeVar};
+use crate::type_::{EffectLabel, Type, TypeAliasConstructor, TypeVar, effects};
 use bimap::{BiHashMap, BiMap};
 use ecow::{EcoString, eco_format};
 use imbl::HashMap;
@@ -197,7 +197,11 @@ impl Names {
             } if compare_arguments(arguments, parameters) => {
                 self.named_type_in_scope(module.clone(), name.clone(), local_alias);
             }
-            Type::Named { .. } | Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => {
+            Type::Named { .. }
+            | Type::Fn { .. }
+            | Type::Var { .. }
+            | Type::Tuple { .. }
+            | Type::EffectRow { .. } => {
                 _ = self.local_types.remove_by_right(&local_alias);
             }
         }
@@ -253,7 +257,7 @@ impl Names {
                     );
                 }
             }
-            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } => {}
+            Type::Fn { .. } | Type::Var { .. } | Type::Tuple { .. } | Type::EffectRow { .. } => {}
         }
     }
 
@@ -504,11 +508,27 @@ impl<'a> Printer<'a> {
                 }
             }
 
-            Type::Fn { arguments, return_ } => {
+            Type::Fn {
+                arguments,
+                return_,
+                effects,
+            } => {
                 buffer.push_str("fn(");
                 self.print_arguments(arguments, buffer, print_mode);
                 buffer.push_str(") -> ");
                 self.print(return_, buffer, print_mode);
+                // Total functions and functions that are merely polymorphic
+                // in their effects are printed as they would be in Gleam.
+                let row = effects::flatten(effects);
+                if !row.labels.is_empty() {
+                    buffer.push_str(" ! ");
+                    self.print_effect_row(&row, buffer, print_mode);
+                }
+            }
+
+            Type::EffectRow { .. } => {
+                let row = effects::flatten(&Arc::new(type_.clone()));
+                self.print_effect_row(&row, buffer, print_mode);
             }
 
             Type::Var { type_, .. } => match *type_.borrow() {
@@ -523,6 +543,56 @@ impl<'a> Printer<'a> {
                 self.print_arguments(elements, buffer, print_mode);
                 buffer.push(')');
             }
+        }
+    }
+
+    fn print_effect_row(
+        &mut self,
+        row: &effects::FlatRow,
+        buffer: &mut EcoString,
+        print_mode: PrintMode,
+    ) {
+        buffer.push('{');
+        for (i, label) in row.labels.iter().enumerate() {
+            if i > 0 {
+                buffer.push_str(", ");
+            }
+            self.print_effect_label(label, buffer, print_mode);
+        }
+        if let Some(tail) = &row.tail {
+            if !row.labels.is_empty() {
+                buffer.push_str(" | ");
+            }
+            self.print(tail, buffer, print_mode);
+        }
+        buffer.push('}');
+    }
+
+    fn print_effect_label(
+        &mut self,
+        label: &EffectLabel,
+        buffer: &mut EcoString,
+        print_mode: PrintMode,
+    ) {
+        let (module, name) = match self
+            .names
+            .named_type(&label.module, &label.name, print_mode)
+        {
+            NameContextInformation::Qualified(module, name) => (Some(module), name),
+            NameContextInformation::Unqualified(name) => (None, name),
+            NameContextInformation::Unimported(module, name) => {
+                (module.split('/').next_back(), name)
+            }
+        };
+        if let Some(module) = module {
+            buffer.push_str(module);
+            buffer.push('.');
+        }
+        buffer.push_str(name);
+        if !label.arguments.is_empty() {
+            buffer.push('(');
+            self.print_arguments(&label.arguments, buffer, print_mode);
+            buffer.push(')');
         }
     }
 
@@ -722,6 +792,7 @@ fn test_fn_type() {
     let mut printer = Printer::new(&names);
 
     let type_ = Type::Fn {
+        effects: effects::total(),
         arguments: vec![
             Arc::new(Type::Named {
                 name: "Int".into(),
