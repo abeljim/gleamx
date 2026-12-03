@@ -7,3 +7,7 @@ autoImplicit = false
 
 [[lean_lib]]
 name = "GleamVerify"
+
+[[lean_exe]]
+name = "validate"
+root = "Validate"

@@ -63,6 +63,7 @@
 //! generation.
 //!
 
+mod export;
 mod missing_patterns;
 pub mod printer;
 
@@ -3277,6 +3278,15 @@ impl CaseToCompile {
     }
 
     pub fn compile(self, env: &Environment<'_>) -> CompileCaseResult {
+        let exported = export::input(&self, env);
+        let result = self.compile_tree(env);
+        if let Some(exported) = exported {
+            export::write(exported, &result);
+        }
+        result
+    }
+
+    fn compile_tree(self, env: &Environment<'_>) -> CompileCaseResult {
         let mut compiler = Compiler::new(env, self.variable_id, self.patterns);
 
         let decision = if self.branches.is_empty() {

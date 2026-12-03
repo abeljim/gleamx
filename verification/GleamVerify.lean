@@ -7,3 +7,4 @@ import GleamVerify.Case.Split
 import GleamVerify.Case.Correctness
 import GleamVerify.Case.Termination
 import GleamVerify.Core
+import GleamVerify.Case.Validation
