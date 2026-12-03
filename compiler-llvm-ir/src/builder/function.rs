@@ -437,16 +437,485 @@ impl FunctionInstructionIndex {
         )
     }
 
-    pub fn has_result_wip(self, wip: &WipFunction<'_>) -> bool {
-        todo!("port: Builder.zig:5712 hasResultWip")
+    // zig: Builder.zig:5712 hasResultWip
+    pub fn has_result_wip(self, wip: &mut WipFunction<'_>) -> bool {
+        use FunctionInstructionTag as T;
+        match wip.instructions[self.0 as usize].tag {
+            T::Br
+            | T::BrCond
+            | T::Fence
+            | T::Indirectbr
+            | T::Ret
+            | T::RetVoid
+            | T::Store
+            | T::StoreAtomic
+            | T::Switch
+            | T::Unreachable
+            | T::Block => false,
+            T::Call
+            | T::CallFast
+            | T::MusttailCall
+            | T::MusttailCallFast
+            | T::NotailCall
+            | T::NotailCallFast
+            | T::TailCall
+            | T::TailCallFast => self.type_of_wip(wip) != Type::VOID,
+            _ => true,
+        }
     }
 
-    pub fn type_of_wip(self, wip: &WipFunction<'_>) -> Type {
-        todo!("port: Builder.zig:5739 typeOfWip")
+    /// Takes `&mut WipFunction` (upstream: `*const WipFunction`) because
+    /// computing some result types interns them in `wip.builder`.
+    // zig: Builder.zig:5739 typeOfWip
+    pub fn type_of_wip(self, wip: &mut WipFunction<'_>) -> Type {
+        use FunctionInstructionTag as T;
+        let instruction = wip.instructions[self.0 as usize];
+        match instruction.tag {
+            T::Add
+            | T::AddNsw
+            | T::AddNuw
+            | T::AddNuwNsw
+            | T::And
+            | T::Ashr
+            | T::AshrExact
+            | T::Fadd
+            | T::FaddFast
+            | T::Fdiv
+            | T::FdivFast
+            | T::Fmul
+            | T::FmulFast
+            | T::Frem
+            | T::FremFast
+            | T::Fsub
+            | T::FsubFast
+            | T::Lshr
+            | T::LshrExact
+            | T::Mul
+            | T::MulNsw
+            | T::MulNuw
+            | T::MulNuwNsw
+            | T::Or
+            | T::Sdiv
+            | T::SdivExact
+            | T::Shl
+            | T::ShlNsw
+            | T::ShlNuw
+            | T::ShlNuwNsw
+            | T::Srem
+            | T::Sub
+            | T::SubNsw
+            | T::SubNuw
+            | T::SubNuwNsw
+            | T::Udiv
+            | T::UdivExact
+            | T::Urem
+            | T::Xor => wip
+                .extra_data::<FunctionInstructionBinary>(instruction.data)
+                .lhs
+                .type_of_wip(wip),
+            T::Addrspacecast
+            | T::Bitcast
+            | T::Fpext
+            | T::Fptosi
+            | T::Fptoui
+            | T::Fptrunc
+            | T::Inttoptr
+            | T::Ptrtoint
+            | T::Sext
+            | T::Sitofp
+            | T::Trunc
+            | T::TruncNuw
+            | T::TruncNsw
+            | T::TruncNuwNsw
+            | T::Uitofp
+            | T::Zext => {
+                wip.extra_data::<FunctionInstructionCast>(instruction.data)
+                    .type_
+            }
+            T::Alloca | T::AllocaInalloca => {
+                let addr_space = wip
+                    .extra_data::<FunctionInstructionAlloca>(instruction.data)
+                    .info
+                    .addr_space;
+                wip.builder.ptr_type_assume_capacity(addr_space)
+            }
+            T::Arg => wip
+                .function
+                .type_of(wip.builder)
+                .function_parameters(wip.builder)[instruction.data as usize],
+            T::Atomicrmw => wip
+                .extra_data::<FunctionInstructionAtomicRmw>(instruction.data)
+                .val
+                .type_of_wip(wip),
+            T::Block => Type::LABEL,
+            T::Br
+            | T::BrCond
+            | T::Fence
+            | T::Indirectbr
+            | T::Ret
+            | T::RetVoid
+            | T::Store
+            | T::StoreAtomic
+            | T::Switch
+            | T::Unreachable => Type::NONE,
+            T::Call
+            | T::CallFast
+            | T::MusttailCall
+            | T::MusttailCallFast
+            | T::NotailCall
+            | T::NotailCallFast
+            | T::TailCall
+            | T::TailCallFast => wip
+                .extra_data::<FunctionInstructionCall>(instruction.data)
+                .ty
+                .function_return(wip.builder),
+            T::Cmpxchg | T::CmpxchgWeak => {
+                let cmp_ty = wip
+                    .extra_data::<FunctionInstructionCmpXchg>(instruction.data)
+                    .cmp
+                    .type_of_wip(wip);
+                wip.builder
+                    .struct_type_assume_capacity(TypeStructureKind::Normal, &[cmp_ty, Type::I1])
+            }
+            T::Extractelement => wip
+                .extra_data::<FunctionInstructionExtractElement>(instruction.data)
+                .val
+                .type_of_wip(wip)
+                .child_type(wip.builder),
+            T::Extractvalue => {
+                let mut extra =
+                    wip.extra_data_trail::<FunctionInstructionExtractValue>(instruction.data);
+                let indices: Vec<u32> = extra.trail.next(extra.data.indices_len, wip);
+                extra
+                    .data
+                    .val
+                    .type_of_wip(wip)
+                    .child_type_at(&indices, wip.builder)
+            }
+            T::FcmpFalse
+            | T::FcmpFastFalse
+            | T::FcmpFastOeq
+            | T::FcmpFastOge
+            | T::FcmpFastOgt
+            | T::FcmpFastOle
+            | T::FcmpFastOlt
+            | T::FcmpFastOne
+            | T::FcmpFastOrd
+            | T::FcmpFastTrue
+            | T::FcmpFastUeq
+            | T::FcmpFastUge
+            | T::FcmpFastUgt
+            | T::FcmpFastUle
+            | T::FcmpFastUlt
+            | T::FcmpFastUne
+            | T::FcmpFastUno
+            | T::FcmpOeq
+            | T::FcmpOge
+            | T::FcmpOgt
+            | T::FcmpOle
+            | T::FcmpOlt
+            | T::FcmpOne
+            | T::FcmpOrd
+            | T::FcmpTrue
+            | T::FcmpUeq
+            | T::FcmpUge
+            | T::FcmpUgt
+            | T::FcmpUle
+            | T::FcmpUlt
+            | T::FcmpUne
+            | T::FcmpUno
+            | T::IcmpEq
+            | T::IcmpNe
+            | T::IcmpSge
+            | T::IcmpSgt
+            | T::IcmpSle
+            | T::IcmpSlt
+            | T::IcmpUge
+            | T::IcmpUgt
+            | T::IcmpUle
+            | T::IcmpUlt => wip
+                .extra_data::<FunctionInstructionBinary>(instruction.data)
+                .lhs
+                .type_of_wip(wip)
+                .change_scalar_assume_capacity(Type::I1, wip.builder),
+            T::Fneg | T::FnegFast => Value(instruction.data).type_of_wip(wip),
+            T::Getelementptr | T::GetelementptrInbounds => {
+                let mut extra =
+                    wip.extra_data_trail::<FunctionInstructionGetElementPtr>(instruction.data);
+                let indices: Vec<Value> = extra.trail.next(extra.data.indices_len, wip);
+                let base_ty = extra.data.base.type_of_wip(wip);
+                if !base_ty.is_vector(wip.builder) {
+                    for index in indices {
+                        let index_ty = index.type_of_wip(wip);
+                        if !index_ty.is_vector(wip.builder) {
+                            continue;
+                        }
+                        return index_ty.change_scalar_assume_capacity(base_ty, wip.builder);
+                    }
+                }
+                base_ty
+            }
+            T::Insertelement => wip
+                .extra_data::<FunctionInstructionInsertElement>(instruction.data)
+                .val
+                .type_of_wip(wip),
+            T::Insertvalue => wip
+                .extra_data::<FunctionInstructionInsertValue>(instruction.data)
+                .val
+                .type_of_wip(wip),
+            T::Load | T::LoadAtomic => {
+                wip.extra_data::<FunctionInstructionLoad>(instruction.data)
+                    .type_
+            }
+            T::Phi | T::PhiFast => {
+                wip.extra_data::<FunctionInstructionPhi>(instruction.data)
+                    .type_
+            }
+            T::Select | T::SelectFast => wip
+                .extra_data::<FunctionInstructionSelect>(instruction.data)
+                .lhs
+                .type_of_wip(wip),
+            T::Shufflevector => {
+                let extra = wip.extra_data::<FunctionInstructionShuffleVector>(instruction.data);
+                let lhs_ty = extra.lhs.type_of_wip(wip);
+                let mask_len = extra.mask.type_of_wip(wip).vector_len(wip.builder);
+                lhs_ty.change_length_assume_capacity(mask_len, wip.builder)
+            }
+            T::VaArg => {
+                wip.extra_data::<FunctionInstructionVaArg>(instruction.data)
+                    .type_
+            }
+        }
     }
 
+    // zig: Builder.zig:5923 typeOf
     pub fn type_of(self, function_index: FunctionIndex, builder: &mut Builder) -> Type {
-        todo!("port: Builder.zig:5923 typeOf")
+        use FunctionInstructionTag as T;
+        let function = function_index.ptr_const(builder);
+        let instruction = function.instructions[self.0 as usize];
+        match instruction.tag {
+            T::Add
+            | T::AddNsw
+            | T::AddNuw
+            | T::AddNuwNsw
+            | T::And
+            | T::Ashr
+            | T::AshrExact
+            | T::Fadd
+            | T::FaddFast
+            | T::Fdiv
+            | T::FdivFast
+            | T::Fmul
+            | T::FmulFast
+            | T::Frem
+            | T::FremFast
+            | T::Fsub
+            | T::FsubFast
+            | T::Lshr
+            | T::LshrExact
+            | T::Mul
+            | T::MulNsw
+            | T::MulNuw
+            | T::MulNuwNsw
+            | T::Or
+            | T::Sdiv
+            | T::SdivExact
+            | T::Shl
+            | T::ShlNsw
+            | T::ShlNuw
+            | T::ShlNuwNsw
+            | T::Srem
+            | T::Sub
+            | T::SubNsw
+            | T::SubNuw
+            | T::SubNuwNsw
+            | T::Udiv
+            | T::UdivExact
+            | T::Urem
+            | T::Xor => function
+                .extra_data::<FunctionInstructionBinary>(instruction.data)
+                .lhs
+                .type_of(function_index, builder),
+            T::Addrspacecast
+            | T::Bitcast
+            | T::Fpext
+            | T::Fptosi
+            | T::Fptoui
+            | T::Fptrunc
+            | T::Inttoptr
+            | T::Ptrtoint
+            | T::Sext
+            | T::Sitofp
+            | T::Trunc
+            | T::TruncNuw
+            | T::TruncNsw
+            | T::TruncNuwNsw
+            | T::Uitofp
+            | T::Zext => {
+                function
+                    .extra_data::<FunctionInstructionCast>(instruction.data)
+                    .type_
+            }
+            T::Alloca | T::AllocaInalloca => {
+                let addr_space = function
+                    .extra_data::<FunctionInstructionAlloca>(instruction.data)
+                    .info
+                    .addr_space;
+                builder.ptr_type_assume_capacity(addr_space)
+            }
+            T::Arg => function
+                .global
+                .type_of(builder)
+                .function_parameters(builder)[instruction.data as usize],
+            T::Atomicrmw => function
+                .extra_data::<FunctionInstructionAtomicRmw>(instruction.data)
+                .val
+                .type_of(function_index, builder),
+            T::Block => Type::LABEL,
+            T::Br
+            | T::BrCond
+            | T::Fence
+            | T::Indirectbr
+            | T::Ret
+            | T::RetVoid
+            | T::Store
+            | T::StoreAtomic
+            | T::Switch
+            | T::Unreachable => Type::NONE,
+            T::Call
+            | T::CallFast
+            | T::MusttailCall
+            | T::MusttailCallFast
+            | T::NotailCall
+            | T::NotailCallFast
+            | T::TailCall
+            | T::TailCallFast => function
+                .extra_data::<FunctionInstructionCall>(instruction.data)
+                .ty
+                .function_return(builder),
+            T::Cmpxchg | T::CmpxchgWeak => {
+                let cmp_ty = function
+                    .extra_data::<FunctionInstructionCmpXchg>(instruction.data)
+                    .cmp
+                    .type_of(function_index, builder);
+                builder.struct_type_assume_capacity(TypeStructureKind::Normal, &[cmp_ty, Type::I1])
+            }
+            T::Extractelement => function
+                .extra_data::<FunctionInstructionExtractElement>(instruction.data)
+                .val
+                .type_of(function_index, builder)
+                .child_type(builder),
+            T::Extractvalue => {
+                let mut extra =
+                    function.extra_data_trail::<FunctionInstructionExtractValue>(instruction.data);
+                let indices: Vec<u32> = extra.trail.next(extra.data.indices_len, function);
+                extra
+                    .data
+                    .val
+                    .type_of(function_index, builder)
+                    .child_type_at(&indices, builder)
+            }
+            T::FcmpFalse
+            | T::FcmpFastFalse
+            | T::FcmpFastOeq
+            | T::FcmpFastOge
+            | T::FcmpFastOgt
+            | T::FcmpFastOle
+            | T::FcmpFastOlt
+            | T::FcmpFastOne
+            | T::FcmpFastOrd
+            | T::FcmpFastTrue
+            | T::FcmpFastUeq
+            | T::FcmpFastUge
+            | T::FcmpFastUgt
+            | T::FcmpFastUle
+            | T::FcmpFastUlt
+            | T::FcmpFastUne
+            | T::FcmpFastUno
+            | T::FcmpOeq
+            | T::FcmpOge
+            | T::FcmpOgt
+            | T::FcmpOle
+            | T::FcmpOlt
+            | T::FcmpOne
+            | T::FcmpOrd
+            | T::FcmpTrue
+            | T::FcmpUeq
+            | T::FcmpUge
+            | T::FcmpUgt
+            | T::FcmpUle
+            | T::FcmpUlt
+            | T::FcmpUne
+            | T::FcmpUno
+            | T::IcmpEq
+            | T::IcmpNe
+            | T::IcmpSge
+            | T::IcmpSgt
+            | T::IcmpSle
+            | T::IcmpSlt
+            | T::IcmpUge
+            | T::IcmpUgt
+            | T::IcmpUle
+            | T::IcmpUlt => function
+                .extra_data::<FunctionInstructionBinary>(instruction.data)
+                .lhs
+                .type_of(function_index, builder)
+                .change_scalar_assume_capacity(Type::I1, builder),
+            T::Fneg | T::FnegFast => Value(instruction.data).type_of(function_index, builder),
+            T::Getelementptr | T::GetelementptrInbounds => {
+                let mut extra =
+                    function.extra_data_trail::<FunctionInstructionGetElementPtr>(instruction.data);
+                let indices: Vec<Value> = extra.trail.next(extra.data.indices_len, function);
+                let base_ty = extra.data.base.type_of(function_index, builder);
+                if !base_ty.is_vector(builder) {
+                    for index in indices {
+                        let index_ty = index.type_of(function_index, builder);
+                        if !index_ty.is_vector(builder) {
+                            continue;
+                        }
+                        return index_ty.change_scalar_assume_capacity(base_ty, builder);
+                    }
+                }
+                base_ty
+            }
+            T::Insertelement => function
+                .extra_data::<FunctionInstructionInsertElement>(instruction.data)
+                .val
+                .type_of(function_index, builder),
+            T::Insertvalue => function
+                .extra_data::<FunctionInstructionInsertValue>(instruction.data)
+                .val
+                .type_of(function_index, builder),
+            T::Load | T::LoadAtomic => {
+                function
+                    .extra_data::<FunctionInstructionLoad>(instruction.data)
+                    .type_
+            }
+            T::Phi | T::PhiFast => {
+                function
+                    .extra_data::<FunctionInstructionPhi>(instruction.data)
+                    .type_
+            }
+            T::Select | T::SelectFast => function
+                .extra_data::<FunctionInstructionSelect>(instruction.data)
+                .lhs
+                .type_of(function_index, builder),
+            T::Shufflevector => {
+                let extra =
+                    function.extra_data::<FunctionInstructionShuffleVector>(instruction.data);
+                let lhs_ty = extra.lhs.type_of(function_index, builder);
+                let mask_len = extra
+                    .mask
+                    .type_of(function_index, builder)
+                    .vector_len(builder);
+                lhs_ty.change_length_assume_capacity(mask_len, builder)
+            }
+            T::VaArg => {
+                function
+                    .extra_data::<FunctionInstructionVaArg>(instruction.data)
+                    .type_
+            }
+        }
     }
 
     pub(crate) fn format(
@@ -876,8 +1345,19 @@ pub struct DebugLocationLocation {
 }
 
 impl DebugLocation {
+    // zig: Builder.zig:6439 toMetadata
     pub fn to_metadata(self, builder: &mut Builder) -> MetadataOptional {
-        todo!("port: Builder.zig:6439 toMetadata")
+        match self {
+            DebugLocation::NoLocation => MetadataOptional::NONE,
+            DebugLocation::Location(location) => builder
+                .debug_location(
+                    location.line,
+                    location.column,
+                    location.scope.unwrap().unwrap(),
+                    location.inlined_at.unwrap(),
+                )
+                .to_optional(),
+        }
     }
 }
 

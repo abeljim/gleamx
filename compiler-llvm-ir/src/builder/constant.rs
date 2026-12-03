@@ -410,10 +410,16 @@ impl Value {
         }
     }
 
-    /// Upstream reaches the builder through `wip.builder` (a mutable pointer
-    /// inside a const `WipFunction`); see the phase-2 note in `PORTING.md`.
-    pub fn type_of_wip(self, wip: &WipFunction<'_>) -> Type {
-        todo!("port: Builder.zig:9147 typeOfWip")
+    /// Takes `&mut WipFunction` (upstream: `*const WipFunction`, whose
+    /// `builder` field is a mutable pointer) because computing the type may
+    /// intern it in `wip.builder`.
+    // zig: Builder.zig:9147 typeOfWip
+    pub fn type_of_wip(self, wip: &mut WipFunction<'_>) -> Type {
+        match self.unwrap() {
+            ValueUnwrapResult::Instruction(instruction) => instruction.type_of_wip(wip),
+            ValueUnwrapResult::Constant(constant) => constant.type_of(wip.builder),
+            ValueUnwrapResult::Metadata(_) => Type::METADATA,
+        }
     }
 
     // zig: Builder.zig:9155 typeOf
