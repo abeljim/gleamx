@@ -63,6 +63,10 @@ expression: "\npub fn fold(list: List(a), from acc: b, with f: fn(a, b) -> b) ->
                 "return": {
                   "kind": "variable",
                   "id": 1
+                },
+                "effects": {
+                  "kind": "variable",
+                  "id": 2
                 }
               }
             }

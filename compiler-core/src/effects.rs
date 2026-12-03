@@ -176,10 +176,15 @@ pub fn lower_module(module: &mut TypedModule) {
 
         if local_copies.contains(&name) {
             let own_variable = effects::flatten(&function.effects).tail_id();
+            // The effectful copy is always compiled from the Gleam body, even
+            // when the function has an external implementation, which can't
+            // handle effects.
             let mut effectful = function.clone();
             if let Some((location, _)) = effectful.name {
                 effectful.name = Some((location, effectful_name(&name)));
             }
+            effectful.external_erlang = None;
+            effectful.external_javascript = None;
             let direct = lower_function(
                 function,
                 own_variable.into_iter().collect(),
@@ -318,6 +323,8 @@ impl References<'_> {
                     name: function_name,
                     module,
                     effectful_copy,
+                    external_erlang,
+                    external_javascript,
                     ..
                 } = &mut constructor.variant
                 {
@@ -336,6 +343,8 @@ impl References<'_> {
                         }
                         *function_name = effectful_name(function_name);
                         *name = effectful_name(name);
+                        *external_erlang = None;
+                        *external_javascript = None;
                     }
                 }
             }
@@ -346,6 +355,8 @@ impl References<'_> {
                     ModuleValueConstructor::Fn {
                         name,
                         effectful_copy: true,
+                        external_erlang,
+                        external_javascript,
                         ..
                     },
                 type_,
@@ -354,6 +365,8 @@ impl References<'_> {
                 if self.needs_effectful_copy(type_) {
                     *name = effectful_name(name);
                     *label = effectful_name(label);
+                    *external_erlang = None;
+                    *external_javascript = None;
                 }
             }
 

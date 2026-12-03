@@ -371,14 +371,13 @@ pub fn open_row(effects: Arc<Type>, fresh: impl FnOnce() -> Arc<Type>) -> Arc<Ty
 /// if the row's tail variable is not mentioned anywhere else in the type it
 /// can never be instantiated to anything observable, so it is bound to the
 /// empty row. `fn(Int) -> Int uses e` becomes `fn(Int) -> Int uses {}`.
-pub fn close_function_effects(type_: &Arc<Type>) {
+///
+/// Functions that call each other are typed together and share type
+/// variables, so `mentioned_in_group` holds the variables mentioned outside
+/// their own effect rows by the other functions in the group.
+pub fn close_function_effects(type_: &Arc<Type>, mentioned_in_group: &HashSet<u64>) {
     let resolved = super::collapse_links(type_.clone());
-    let Type::Fn {
-        arguments,
-        return_,
-        effects,
-    } = resolved.deref()
-    else {
+    let Type::Fn { effects, .. } = resolved.deref() else {
         return;
     };
     let row = flatten(effects);
@@ -389,17 +388,33 @@ pub fn close_function_effects(type_: &Arc<Type>) {
         return;
     };
 
-    let mut elsewhere = HashSet::new();
-    for argument in arguments {
-        collect_variable_ids(argument, &mut elsewhere);
-    }
-    collect_variable_ids(return_, &mut elsewhere);
-    for label in &row.labels {
-        for argument in &label.arguments {
-            collect_variable_ids(argument, &mut elsewhere);
-        }
-    }
-    if !elsewhere.contains(&tail_id) {
+    let elsewhere = variables_outside_effects(type_);
+    if !elsewhere.contains(&tail_id) && !mentioned_in_group.contains(&tail_id) {
         bind(tail, total());
     }
+}
+
+/// The variables a function type mentions other than as the tail of its own
+/// effect row.
+pub fn variables_outside_effects(type_: &Arc<Type>) -> HashSet<u64> {
+    let mut ids = HashSet::new();
+    let resolved = super::collapse_links(type_.clone());
+    let Type::Fn {
+        arguments,
+        return_,
+        effects,
+    } = resolved.deref()
+    else {
+        return ids;
+    };
+    for argument in arguments {
+        collect_variable_ids(argument, &mut ids);
+    }
+    collect_variable_ids(return_, &mut ids);
+    for label in &flatten(effects).labels {
+        for argument in &label.arguments {
+            collect_variable_ids(argument, &mut ids);
+        }
+    }
+    ids
 }

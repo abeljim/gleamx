@@ -313,8 +313,7 @@ pub enum TypeInterface {
         #[serde(rename = "return")]
         return_: Box<TypeInterface>,
         /// The effects the function may perform. Omitted when the function
-        /// performs no effects of its own (it is total or only polymorphic in
-        /// its effects).
+        /// is total.
         #[serde(skip_serializing_if = "Option::is_none")]
         effects: Option<Box<TypeInterface>>,
     },
@@ -596,7 +595,7 @@ fn from_type_with_ids(type_: &Type, id_map: &mut IdMap) -> TypeInterface {
                 .map(|argument| from_type_with_ids(argument.as_ref(), id_map))
                 .collect(),
             return_: Box::new(from_type_with_ids(return_, id_map)),
-            effects: if effects::flatten(effects).labels.is_empty() {
+            effects: if effects::is_total(effects) {
                 None
             } else {
                 Some(Box::new(from_type_with_ids(effects, id_map)))

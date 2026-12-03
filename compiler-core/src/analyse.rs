@@ -339,11 +339,20 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             for inferred_constant in working_constants.drain(..) {
                 typed_constants.push(generalise_module_constant(inferred_constant, &mut env));
             }
+            // Effect variables mentioned by any function in the group must
+            // stay open for all of them: see `close_function_effects`.
+            let mentioned_in_group: HashSet<u64> = working_functions
+                .iter()
+                .filter_map(|function| function.name.as_ref())
+                .filter_map(|(_, name)| env.get_variable(name))
+                .flat_map(|variable| type_::effects::variables_outside_effects(&variable.type_))
+                .collect();
             for inferred_function in working_functions.drain(..) {
                 typed_functions.push(generalise_function(
                     inferred_function,
                     &mut env,
                     &self.module_name,
+                    &mentioned_in_group,
                 ));
             }
         }
@@ -1932,7 +1941,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             external_javascript,
             deprecation,
             end_position: _,
-            body: _,
+            body,
             body_start: _,
             return_type: _,
             effects_annotation,
@@ -1988,9 +1997,14 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         // must be given in full, so we disallow holes in the annotations.
         let has_external = external_erlang.is_some() || external_javascript.is_some();
         hydrator.permit_holes(!has_external);
-        // External code can't perform or propagate effects, so an external
-        // function and any callback it takes are total unless annotated.
-        hydrator.infer_elided_effects(!has_external);
+        // External code can't perform or propagate effects, so a function
+        // implemented only externally, and any callback it takes, is total
+        // unless annotated. A function that also has a Gleam body has its
+        // effects inferred from the body: when called with effectful callbacks
+        // its effectful copy is compiled from that body instead of using the
+        // external. See "Externals" in `EFFECTS.md`.
+        let has_body = !body.is_empty();
+        hydrator.infer_elided_effects(has_body);
 
         let arguments_types = arguments
             .iter()
@@ -2029,7 +2043,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                     }
                 }
             }
-            None if has_external => type_::effects::total(),
+            None if !has_body => type_::effects::total(),
             None => environment.new_unbound_var(),
         };
 
@@ -2295,6 +2309,7 @@ fn generalise_function(
     function: TypedFunction,
     environment: &mut Environment<'_>,
     module_name: &EcoString,
+    mentioned_in_group: &HashSet<u64>,
 ) -> TypedFunction {
     let Function {
         documentation: doc,
@@ -2327,7 +2342,7 @@ fn generalise_function(
 
     // An effect variable that nothing else in the function's type mentions
     // can only ever be the empty row, so we close it before generalising.
-    type_::effects::close_function_effects(&type_);
+    type_::effects::close_function_effects(&type_, mentioned_in_group);
     let type_ = type_::generalise(type_);
     let effectful_copy = type_
         .fn_effects()

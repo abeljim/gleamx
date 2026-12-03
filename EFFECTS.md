@@ -76,8 +76,13 @@ So `list.map(xs, fn(x) { raise("no") })` typechecks without changing the
 standard library: `map` is inferred as
 `fn(List(a), fn(a) -> b uses e) -> List(b) uses e`.
 
-Externals are total, and callbacks passed to externals must be total, because
-Erlang/JavaScript code cannot propagate an effect.
+Erlang and JavaScript code can't propagate an effect, so a function that is
+only implemented externally is total, and so are the callbacks it takes. A
+function that has an external implementation *and* a Gleam body has its effects
+inferred from the body: callers whose callbacks are total use the external, and
+callers whose callbacks perform effects use the Gleam body (see "Two copies").
+This is how the standard library's `dict.fold` keeps using `maps:fold` while
+also accepting effectful callbacks.
 
 Rows use scoped labels (Leijen 2005): a row may contain the same effect twice,
 and a handler removes the innermost one.
@@ -230,6 +235,14 @@ imports of a function whose effectful copy is used also import that copy.
 Existing higher-order Gleam code therefore runs exactly as before; only code
 that actually passes effectful callbacks pays for effects.
 
+If the function has an external implementation, the direct copy is that
+external and the effectful copy is compiled from its Gleam body.
+
+Functions that call each other are typed together and share their type
+variables. An effect variable is closed at generalisation only if no function
+in the group mentions it outside its own effect row; otherwise a total helper
+in the group could make the whole group look total.
+
 ## Status
 
 Working on both targets (see `test/effects`, run with `test/effects/run.sh`):
@@ -246,9 +259,12 @@ ordinary higher-order Gleam functions.
   resume(42)` still goes through the general yield and resume machinery.
   Detecting clauses that end by calling the continuation would let them run
   without capturing it.
-- **Externals are total.** Callbacks passed to external functions must be
-  total, so an effectful callback can't be given to, for example,
-  `dict.fold`, whose Erlang implementation is external.
+- **Externals without a Gleam body are total**, as are the callbacks they
+  take. Give such a function a Gleam body to let it accept effectful
+  callbacks. A body used for effectful callbacks must not mutate shared state,
+  since a continuation may be resumed more than once.
+- **Functions stored in custom types are total** unless the type has an effect
+  parameter, so `gleam/dynamic/decode` decoders can't perform effects.
 - **No `mask`, `finally`, `initially`, or named handlers** yet.
 - **Effect annotations on anonymous functions** (`fn(x) -> a uses {E} { .. }`)
   are not supported yet; their effects are always inferred.
