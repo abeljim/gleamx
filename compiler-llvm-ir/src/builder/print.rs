@@ -125,7 +125,7 @@ impl Builder {
             }
         }
 
-        // zig: reference/Builder.zig:11401 print (Roc addition)
+        // zig: reference/Builder.zig:11553 print (Roc addition)
         if !self.comdats.is_empty() {
             separate_section(&mut need_newline, w)?;
             for comdat in &self.comdats {
@@ -191,7 +191,7 @@ impl Builder {
                 if variable.section != String::NONE {
                     write!(w, ", section {}", variable.section.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11441 print (Roc addition)
+                // zig: reference/Builder.zig:11593 print (Roc addition)
                 self.print_comdat(variable.comdat, variable.global, b", ", w)?;
                 write!(w, "{}", variable.alignment.fmt(b", "))?;
                 writeln!(
@@ -349,7 +349,7 @@ impl Builder {
                 if function.section != String::NONE {
                     write!(w, " section {}", function.section.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11542 print (Roc addition)
+                // zig: reference/Builder.zig:11694 print (Roc addition)
                 self.print_comdat(function.comdat, function.global, b" ", w)?;
                 write!(w, "{}", function.alignment.fmt(b" "))?;
                 write!(
@@ -1107,7 +1107,7 @@ impl Builder {
             }
             kind @ (MetadataTag::CompileUnit | MetadataTag::CompileUnitOptimized) => {
                 let extra = self.metadata_extra_data::<MetadataCompileUnit>(metadata_item.data);
-                // zig: reference/Builder.zig:12120 print (Roc addition)
+                // zig: reference/Builder.zig:12272 print (Roc addition)
                 // Upstream prints `DW_LANG_C99`; any other language code is
                 // printed as a decimal integer, which LLVM also accepts.
                 let language_buf;
@@ -1561,7 +1561,7 @@ impl Builder {
         true
     }
 
-    // zig: reference/Builder.zig:12473 printComdat (Roc addition)
+    // zig: reference/Builder.zig:12625 printComdat (Roc addition)
     pub(crate) fn print_comdat(
         &self,
         comdat: ComdatIndex,
@@ -1617,7 +1617,7 @@ impl Builder {
     /// digits after the first byte) as is, every other byte as `\XX`. The
     /// LLVM lexer unescapes `\XX` in `!name` tokens; a quoted name is not
     /// valid syntax.
-    // zig: reference/Builder.zig:12501 printMetadataIdentifier (gleamx fix)
+    // zig: reference/Builder.zig:12653 printMetadataIdentifier (gleamx fix)
     pub fn print_metadata_identifier(
         slice: &[u8],
         w: &mut dyn std::fmt::Write,
@@ -1984,13 +1984,23 @@ mod tests {
                 }),
                 " captures(ret: address)",
             ),
+            // gleamx fix: `ret:` is printed only when it differs from the other
+            // components, as LLVM does.
             (
                 Attribute::Captures(AttributeCaptures {
                     other: AttributeCapturesComponents::ALL,
                     ret: AttributeCapturesComponents::ALL,
                     _padding: 0,
                 }),
-                " captures(address, provenance, ret: address, provenance)",
+                " captures(address, provenance)",
+            ),
+            (
+                Attribute::Captures(AttributeCaptures {
+                    other: address,
+                    ret: AttributeCapturesComponents::NONE,
+                    _padding: 0,
+                }),
+                " captures(address, ret: none)",
             ),
             (Attribute::String(AttributeString { kind: key, value }), ""),
             (Attribute::Nooutline, ""),

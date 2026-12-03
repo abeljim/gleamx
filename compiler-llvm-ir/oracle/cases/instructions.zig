@@ -682,8 +682,8 @@ pub fn inst_phi(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `phi fast`. Known reference bug: the bitcode phi record always carries
-/// empty fast-math flags, so the `fast` flags are lost.
+/// `phi fast`. gleamx fix: the bitcode phi record always carried empty
+/// fast-math flags, so the `fast` flags were lost.
 pub fn inst_phi_fast(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "inst_phi_fast");
     errdefer b.deinit();
@@ -881,8 +881,7 @@ pub fn inst_block_order(gpa: Allocator) !Builder {
 }
 
 /// Instructions with empty names (numbered values) next to named ones.
-/// (Blocks with empty names print as numbered labels but make `toBitcode`
-/// panic; see UPSTREAM.md.)
+/// (Blocks with empty names are `inst_unnamed_blocks`.)
 pub fn inst_unnamed_values(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "inst_unnamed_values");
     errdefer b.deinit();
@@ -898,6 +897,65 @@ pub fn inst_unnamed_values(gpa: Allocator) !Builder {
     wip.cursor = .{ .block = next };
     const c = try wip.bin(.sub, named, wip.arg(0), "");
     _ = try wip.ret(c);
+    try wip.finish();
+    return b;
+}
+
+/// Blocks with empty names (numbered labels) next to named ones in a
+/// function that is not stripped, with numbered values in them. gleamx fix:
+/// `toBitcode` unwrapped the missing name of an unnamed block in the value
+/// symbol table.
+pub fn inst_unnamed_blocks(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_unnamed_blocks");
+    errdefer b.deinit();
+    const f = try b.addFunction(try b.fnType(.i32, &.{ .i1, .i32 }, .normal), try b.strtabString("unnamed_blocks"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    const entry = try wip.block(0, "entry");
+    const unnamed_then = try wip.block(1, "");
+    const named_else = try wip.block(1, "else");
+    const unnamed_join = try wip.block(2, "");
+    wip.cursor = .{ .block = entry };
+    _ = try wip.brCond(wip.arg(0), unnamed_then, named_else, .none);
+    wip.cursor = .{ .block = unnamed_then };
+    const doubled = try wip.bin(.add, wip.arg(1), wip.arg(1), "");
+    _ = try wip.br(unnamed_join);
+    wip.cursor = .{ .block = named_else };
+    const negated = try wip.bin(.sub, try b.intValue(.i32, 0), wip.arg(1), "negated");
+    _ = try wip.br(unnamed_join);
+    wip.cursor = .{ .block = unnamed_join };
+    const merged = try wip.phi(.i32, "");
+    merged.finish(&.{ doubled, negated }, &.{ unnamed_then, named_else }, &wip);
+    _ = try wip.ret(merged.toValue());
+    try wip.finish();
+    return b;
+}
+
+/// Names of arguments and instructions, which the bitcode records in the
+/// function's value symbol table (gleamx fix: the reference recorded only
+/// block names, so LLVM read every other value as unnamed). Arguments are
+/// named through `WipFunction.names`, which has no setter; the third stays
+/// numbered. Instruction names repeat (uniqued as `x.1`), clash with a block
+/// name, need quoting, are not ASCII, or are empty (numbered).
+pub fn inst_value_names(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_value_names");
+    errdefer b.deinit();
+    const f = try b.addFunction(try b.fnType(.i32, &.{ .i32, .i32, .i32 }, .normal), try b.strtabString("value_names"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.names.items[0] = try b.string("lhs");
+    wip.names.items[1] = try b.string("needs quoting");
+    const entry = try wip.block(0, "entry");
+    const exit = try wip.block(1, "x");
+    wip.cursor = .{ .block = entry };
+    const x = try wip.bin(.add, wip.arg(0), wip.arg(1), "x");
+    const x_again = try wip.bin(.mul, x, x, "x");
+    const unnamed = try wip.bin(.sub, x_again, wip.arg(2), "");
+    const quoted = try wip.bin(.xor, unnamed, x, "with \"quotes\" and space");
+    const non_ascii = try wip.bin(.@"and", quoted, wip.arg(0), "caf\xc3\xa9");
+    _ = try wip.br(exit);
+    wip.cursor = .{ .block = exit };
+    _ = try wip.ret(non_ascii);
     try wip.finish();
     return b;
 }

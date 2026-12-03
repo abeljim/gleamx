@@ -1277,6 +1277,63 @@ fn inst_unnamed_values() {
     check("inst_unnamed_values", b);
 }
 
+#[test]
+fn inst_unnamed_blocks() {
+    use FunctionInstructionTag as T;
+    let mut b = init("inst_unnamed_blocks");
+    let f = add_normal_fn(&mut b, Type::I32, &[Type::I1, Type::I32], "unnamed_blocks");
+    let mut wip = wip_init(&mut b, f);
+    let entry = wip.block(0, b"entry");
+    let unnamed_then = wip.block(1, b"");
+    let named_else = wip.block(1, b"else");
+    let unnamed_join = wip.block(2, b"");
+    wip.cursor = at(entry);
+    let (a0, a1) = (wip.arg(0), wip.arg(1));
+    wip.br_cond(a0, unnamed_then, named_else, WipFunctionBrCondWeights::None);
+    wip.cursor = at(unnamed_then);
+    let doubled = wip.bin(T::Add, a1, a1, b"");
+    wip.br(unnamed_join);
+    wip.cursor = at(named_else);
+    let zero = wip.builder.int_value(Type::I32, 0);
+    let negated = wip.bin(T::Sub, zero, a1, b"negated");
+    wip.br(unnamed_join);
+    wip.cursor = at(unnamed_join);
+    let merged = wip.phi(Type::I32, b"");
+    merged.finish(&[doubled, negated], &[unnamed_then, named_else], &mut wip);
+    wip.ret(merged.to_value());
+    finish(wip);
+    check("inst_unnamed_blocks", b);
+}
+
+#[test]
+fn inst_value_names() {
+    use FunctionInstructionTag as T;
+    let mut b = init("inst_value_names");
+    let f = add_normal_fn(
+        &mut b,
+        Type::I32,
+        &[Type::I32, Type::I32, Type::I32],
+        "value_names",
+    );
+    let mut wip = wip_init(&mut b, f);
+    wip.names[0] = wip.builder.string(b"lhs");
+    wip.names[1] = wip.builder.string(b"needs quoting");
+    let entry = wip.block(0, b"entry");
+    let exit = wip.block(1, b"x");
+    wip.cursor = at(entry);
+    let (a0, a1, a2) = (wip.arg(0), wip.arg(1), wip.arg(2));
+    let x = wip.bin(T::Add, a0, a1, b"x");
+    let x_again = wip.bin(T::Mul, x, x, b"x");
+    let unnamed = wip.bin(T::Sub, x_again, a2, b"");
+    let quoted = wip.bin(T::Xor, unnamed, x, b"with \"quotes\" and space");
+    let non_ascii = wip.bin(T::And, quoted, a0, b"caf\xc3\xa9");
+    wip.br(exit);
+    wip.cursor = at(exit);
+    wip.ret(non_ascii);
+    finish(wip);
+    check("inst_value_names", b);
+}
+
 // intrinsics.zig
 
 /// `getIntrinsic` overloads of `intrinsics_declare_all`, in Zig's order.

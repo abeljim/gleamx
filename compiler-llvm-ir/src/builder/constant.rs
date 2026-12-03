@@ -98,24 +98,25 @@ crate::zig_enum! {
         Sub = 33 => "sub",
         SubNsw = 34 => "sub nsw",
         SubNuw = 35 => "sub nuw",
-        Shl = 36 => "shl",
-        Xor = 37 => "xor",
-        Asm = 38 => "asm",
-        AsmSideeffect = 39 => "asm sideeffect",
-        AsmAlignstack = 40 => "asm alignstack",
-        AsmSideeffectAlignstack = 41 => "asm sideeffect alignstack",
-        AsmInteldialect = 42 => "asm inteldialect",
-        AsmSideeffectInteldialect = 43 => "asm sideeffect inteldialect",
-        AsmAlignstackInteldialect = 44 => "asm alignstack inteldialect",
-        AsmSideeffectAlignstackInteldialect = 45 => "asm sideeffect alignstack inteldialect",
-        AsmUnwind = 46 => "asm unwind",
-        AsmSideeffectUnwind = 47 => "asm sideeffect unwind",
-        AsmAlignstackUnwind = 48 => "asm alignstack unwind",
-        AsmSideeffectAlignstackUnwind = 49 => "asm sideeffect alignstack unwind",
-        AsmInteldialectUnwind = 50 => "asm inteldialect unwind",
-        AsmSideeffectInteldialectUnwind = 51 => "asm sideeffect inteldialect unwind",
-        AsmAlignstackInteldialectUnwind = 52 => "asm alignstack inteldialect unwind",
-        AsmSideeffectAlignstackInteldialectUnwind = 53 => "asm sideeffect alignstack inteldialect unwind",
+        // gleamx fix: no `Shl` tag. LLVM 19 removed `shl` constant expressions,
+        // so the builder cannot represent one; build an `shl` instruction instead.
+        Xor = 36 => "xor",
+        Asm = 37 => "asm",
+        AsmSideeffect = 38 => "asm sideeffect",
+        AsmAlignstack = 39 => "asm alignstack",
+        AsmSideeffectAlignstack = 40 => "asm sideeffect alignstack",
+        AsmInteldialect = 41 => "asm inteldialect",
+        AsmSideeffectInteldialect = 42 => "asm sideeffect inteldialect",
+        AsmAlignstackInteldialect = 43 => "asm alignstack inteldialect",
+        AsmSideeffectAlignstackInteldialect = 44 => "asm sideeffect alignstack inteldialect",
+        AsmUnwind = 45 => "asm unwind",
+        AsmSideeffectUnwind = 46 => "asm sideeffect unwind",
+        AsmAlignstackUnwind = 47 => "asm alignstack unwind",
+        AsmSideeffectAlignstackUnwind = 48 => "asm sideeffect alignstack unwind",
+        AsmInteldialectUnwind = 49 => "asm inteldialect unwind",
+        AsmSideeffectInteldialectUnwind = 50 => "asm sideeffect inteldialect unwind",
+        AsmAlignstackInteldialectUnwind = 51 => "asm alignstack inteldialect unwind",
+        AsmSideeffectAlignstackInteldialectUnwind = 52 => "asm sideeffect alignstack inteldialect unwind",
     }
 }
 
@@ -127,7 +128,7 @@ impl ConstantTag {
         match self {
             ConstantTag::Add | ConstantTag::AddNsw | ConstantTag::AddNuw => BinaryOpcode::Add,
             ConstantTag::Sub | ConstantTag::SubNsw | ConstantTag::SubNuw => BinaryOpcode::Sub,
-            ConstantTag::Shl => BinaryOpcode::Shl,
+            // gleamx fix: no `shl` constant tag (see `ConstantTag`).
             ConstantTag::Xor => BinaryOpcode::Xor,
             _ => unreachable!(),
         }
@@ -435,7 +436,7 @@ impl Constant {
                     | ConstantTag::Sub
                     | ConstantTag::SubNsw
                     | ConstantTag::SubNuw
-                    | ConstantTag::Shl
+                    // gleamx fix: no `shl` constant tag (see `ConstantTag`).
                     | ConstantTag::Xor => builder
                         .constant_extra_data::<ConstantBinary>(item.data)
                         .lhs
@@ -756,7 +757,7 @@ impl Constant {
                     | ConstantTag::Sub
                     | ConstantTag::SubNsw
                     | ConstantTag::SubNuw
-                    | ConstantTag::Shl
+                    // gleamx fix: no `shl` constant tag (see `ConstantTag`).
                     | ConstantTag::Xor) => {
                         let extra = builder.constant_extra_data::<ConstantBinary>(item.data);
                         write!(w, "{} ({}, ", tag.name(), extra.lhs.fmt(builder, percent))?;
@@ -1227,7 +1228,7 @@ impl Builder {
             Type::DOUBLE => self.double_const(f64::from_bits(0x7ff8_0000_0000_0000)),
             Type::FP128 => self.fp128_const(0x7fff_8000_0000_0000_0000_0000_0000_0000),
             Type::X86_FP80 => self.x86_fp80_const(0x7fff_c000_0000_0000_0000),
-            // zig: reference/Builder.zig:11040 nanConst (Roc addition: both halves NaN)
+            // zig: reference/Builder.zig:11192 nanConst (Roc addition: both halves NaN)
             Type::PPC_FP128 => self.ppc_fp128_const([f64::from_bits(0x7ff8_0000_0000_0000); 2]),
             _ => unreachable!(),
         }
@@ -2285,7 +2286,7 @@ impl Builder {
             | ConstantTag::Sub
             | ConstantTag::SubNsw
             | ConstantTag::SubNuw
-            | ConstantTag::Shl
+            // gleamx fix: no `shl` constant tag (see `ConstantTag`).
             | ConstantTag::Xor => {}
             _ => unreachable!(),
         }
@@ -2498,7 +2499,8 @@ mod tests {
 
     #[test]
     fn constant_tag_names_and_values() {
-        assert_eq!(ConstantTag::ALL.len(), 54);
+        // gleamx fix: 53, without `shl`.
+        assert_eq!(ConstantTag::ALL.len(), 53);
         assert_eq!(
             ConstantTag::GetelementptrInbounds.name(),
             "getelementptr inbounds"

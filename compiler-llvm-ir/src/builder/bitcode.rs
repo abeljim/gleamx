@@ -46,7 +46,8 @@ use crate::ir::{
     ModuleBlockFunctionBlockTruncNoWrap, ModuleBlockFunctionBlockTruncNoWrapFlags,
     ModuleBlockFunctionBlockUnreachable, ModuleBlockFunctionBlockVaArg,
     ModuleBlockFunctionBlockValueSymtabBlock, ModuleBlockFunctionBlockValueSymtabBlockBlockEntry,
-    ModuleBlockMetadataBlock, ModuleBlockMetadataBlockBasicType, ModuleBlockMetadataBlockCode,
+    ModuleBlockFunctionBlockValueSymtabBlockEntry, ModuleBlockMetadataBlock,
+    ModuleBlockMetadataBlockBasicType, ModuleBlockMetadataBlockCode,
     ModuleBlockMetadataBlockCompileUnit, ModuleBlockMetadataBlockCompositeType,
     ModuleBlockMetadataBlockConstant, ModuleBlockMetadataBlockDerivedType,
     ModuleBlockMetadataBlockEnumerator, ModuleBlockMetadataBlockEnumeratorFlags,
@@ -299,6 +300,12 @@ fn rotate_signed(val: i64) -> u64 {
     }) as u64
 }
 
+/// gleamx fix: LLVM's emitSignedInt64, the sign-rotated form of a 64-bit word.
+// zig: reference/Builder.zig:15249 emitSignedInt64 (gleamx fix)
+fn emit_signed_int64(word: u64) -> u64 {
+    rotate_signed(word as i64)
+}
+
 /// A `std.math.big.int.Const` view: little-endian magnitude limbs and a sign.
 #[derive(Clone, Copy)]
 struct BigIntConst<'a> {
@@ -413,8 +420,56 @@ const fn array_fixed_width(ops: &[AbbrevOp], index: usize) -> u16 {
 }
 
 impl Builder {
+    /// gleamx fix: LLVM's emitConstantRange with the bit width, for a `range`
+    /// attribute. Up to 64 bits, the bounds are sign-extended and
+    /// sign-rotated. Wider bounds are written as their words up to the last
+    /// non-zero one ("active words"), after a word holding both counts.
+    // zig: reference/Builder.zig:15257 appendConstantRange (gleamx fix)
+    fn append_constant_range(&self, record: &mut Vec<u64>, range: [Constant; 2]) {
+        let bits = Attribute::range_bound(range[0], self)
+            .type_
+            .scalar_bits(self);
+        let words_len = bits.div_ceil(64) as usize;
+        let mut bounds = [vec![0u64; words_len], vec![0u64; words_len]];
+        for (bound_words, bound) in bounds.iter_mut().zip(range) {
+            let bound = Attribute::range_bound(bound, self);
+            BigIntConst {
+                limbs: bound.limbs,
+                positive: bound.positive,
+            }
+            .write_twos_complement(bound_words);
+            // An APInt's bits above its width are zero.
+            if !bits.is_multiple_of(64) {
+                bound_words[words_len - 1] &= (1u64 << (bits % 64)) - 1;
+            }
+        }
+
+        record.push(bits as u64);
+        if bits <= 64 {
+            let shift = 64 - bits;
+            for bound_words in &bounds {
+                let value = ((bound_words[0] << shift) as i64) >> shift;
+                record.push(emit_signed_int64(value as u64));
+            }
+        } else {
+            let active = bounds.each_ref().map(|bound_words| {
+                let mut active = words_len;
+                while active > 1 && bound_words[active - 1] == 0 {
+                    active -= 1;
+                }
+                active
+            });
+            record.push(active[0] as u64 | (active[1] as u64) << 32);
+            for (bound_words, active) in bounds.iter().zip(active) {
+                for &word in &bound_words[..active] {
+                    record.push(emit_signed_int64(word));
+                }
+            }
+        }
+    }
+
     /// A global's bitcode COMDAT field: the group's 1-based id, or 0 for none.
-    // zig: reference/Builder.zig:15092 comdatId (Roc addition)
+    // zig: reference/Builder.zig:15244 comdatId (Roc addition)
     pub(crate) fn comdat_id(comdat: ComdatIndex) -> u32 {
         if comdat == ComdatIndex::NONE {
             0
@@ -531,9 +586,13 @@ impl Builder {
                         }
                         TypeTag::NamedStructure => {
                             let extra = self.type_extra_data::<TypeNamedStructure>(item.data);
-                            type_block.write_abbrev(&ModuleBlockTypeBlockStructName {
-                                string: extra.id.slice(self).unwrap(),
-                            });
+                            // gleamx fix: an unnamed identified struct (`%0 = type ...`)
+                            // has a numbered id and no STRUCT_NAME record, as in LLVM's
+                            // writer.
+                            if let Some(name) = extra.id.slice(self) {
+                                type_block
+                                    .write_abbrev(&ModuleBlockTypeBlockStructName { string: name });
+                            }
 
                             match extra.body {
                                 Type::NONE => {
@@ -565,12 +624,20 @@ impl Builder {
                                 child: ty.child_type(self),
                             })
                         }
-                        TypeTag::Vector | TypeTag::ScalableVector => {
-                            type_block.write_abbrev(&ModuleBlockTypeBlockVector {
-                                len: ty.aggregate_len(self) as u64,
-                                child: ty.child_type(self),
-                            })
-                        }
+                        TypeTag::Vector => type_block.write_abbrev(&ModuleBlockTypeBlockVector {
+                            len: ty.aggregate_len(self) as u64,
+                            child: ty.child_type(self),
+                        }),
+                        // gleamx fix: a scalable vector is VECTOR: [numelts, eltty, 1];
+                        // LLVM reads a record without the third operand as a fixed vector.
+                        TypeTag::ScalableVector => type_block.write_unabbrev(
+                            ModuleBlockTypeBlockCode::Vector as u32,
+                            &[
+                                ty.aggregate_len(self) as u64,
+                                ty.child_type(self).0 as u64,
+                                1,
+                            ],
+                        ),
                         TypeTag::Pointer => type_block.write_abbrev(&ModuleBlockTypeBlockPointer {
                             addr_space: ty.pointer_addr_space(self),
                         }),
@@ -758,7 +825,9 @@ impl Builder {
                                     record.reserve(3);
                                     record.push(1);
                                     record.push(kind.0 as u64);
-                                    record.push(captures.to_bits() as u64);
+                                    // gleamx fix: LLVM's encoding has `other` in the high
+                                    // nibble; the packed struct has it in the low one.
+                                    record.push(captures.to_llvm() as u64);
                                 }
                                 Attribute::Dereferenceable(size)
                                 | Attribute::DereferenceableOrNull(size) => {
@@ -773,9 +842,35 @@ impl Builder {
                                     record.push(kind.0 as u64);
                                     record.push(fpclass.to_bits() as u64);
                                 }
-                                Attribute::Initializes(_) => panic!("TODO"),
-                                Attribute::DeadOnReturn(_) => panic!("TODO"),
-                                Attribute::Range(_) => panic!("TODO"),
+                                // gleamx fix: a constant range list attribute:
+                                // [8, kind, count, bit width, (lower, upper) x count].
+                                Attribute::Initializes(initializes) => {
+                                    let len = initializes.len(self);
+                                    record.reserve(4 + 2 * len);
+                                    record.push(8);
+                                    record.push(kind.0 as u64);
+                                    record.push(len as u64);
+                                    record.push(64);
+                                    for index in 0..len {
+                                        for bound in initializes.get(index, self) {
+                                            record.push(emit_signed_int64(bound as u64));
+                                        }
+                                    }
+                                }
+                                // gleamx fix: an enum attribute in LLVM 22.
+                                Attribute::DeadOnReturn(_) => {
+                                    record.reserve(2);
+                                    record.push(0);
+                                    record.push(kind.0 as u64);
+                                }
+                                // gleamx fix: a constant range attribute:
+                                // [7, kind, bit width, lower, upper].
+                                Attribute::Range(range) => {
+                                    record.reserve(2);
+                                    record.push(7);
+                                    record.push(kind.0 as u64);
+                                    self.append_constant_range(&mut record, range);
+                                }
                                 Attribute::Allockind(allockind) => {
                                     record.reserve(3);
                                     record.push(1);
@@ -793,7 +888,8 @@ impl Builder {
                                     record.reserve(3);
                                     record.push(1);
                                     record.push(kind.0 as u64);
-                                    record.push(memory.to_bits() as u64);
+                                    // gleamx fix: LLVM 22's encoding (see `AttributeMemory::to_llvm`).
+                                    record.push(memory.to_llvm());
                                 }
                                 Attribute::Uwtable(uwtable) => {
                                     if uwtable != AttributeUwTable::None {
@@ -927,7 +1023,7 @@ impl Builder {
                 globals.insert(alias.global);
             }
 
-            // zig: reference/Builder.zig:15596 toBitcode (Roc addition)
+            // zig: reference/Builder.zig:15825 toBitcode (Roc addition)
             // Comdats
             for comdat in &self.comdats {
                 let name_index = comdat.name.to_index().unwrap();
@@ -1004,7 +1100,7 @@ impl Builder {
                         unnamed_addr: global.unnamed_addr,
                         externally_initialized: global.externally_initialized,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:15660 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:15889 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(variable.comdat),
                         preemption: global.preemption,
                     });
@@ -1057,7 +1153,7 @@ impl Builder {
                         visibility: global.visibility,
                         unnamed_addr: global.unnamed_addr,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:15705 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:15934 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(func.comdat),
                         preemption: global.preemption,
                         addr_space: global.addr_space,
@@ -1162,8 +1258,15 @@ impl Builder {
                                 value: rotate_signed(val),
                             });
                         }
-                        ConstantTag::Half | ConstantTag::Bfloat => constants_block
+                        ConstantTag::Half => constants_block
                             .write_abbrev(&ModuleBlockConstantsBlockHalf { value: data as u16 }),
+                        // gleamx fix: a bfloat constant is stored as the bits of an f32
+                        // whose low half is zero; the bfloat is the high half.
+                        ConstantTag::Bfloat => {
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockHalf {
+                                value: (data >> 16) as u16,
+                            })
+                        }
                         ConstantTag::Float => constants_block
                             .write_abbrev(&ModuleBlockConstantsBlockFloat { value: data }),
                         ConstantTag::Double => {
@@ -1272,14 +1375,9 @@ impl Builder {
                                 &constant_adapter,
                             );
                         }
-                        ConstantTag::Add
-                        | ConstantTag::AddNsw
-                        | ConstantTag::AddNuw
-                        | ConstantTag::Sub
-                        | ConstantTag::SubNsw
-                        | ConstantTag::SubNuw
-                        | ConstantTag::Shl
-                        | ConstantTag::Xor => {
+                        // gleamx fix: `shl` constant expressions are gone (LLVM 19
+                        // removed them).
+                        ConstantTag::Add | ConstantTag::Sub | ConstantTag::Xor => {
                             let extra = self.constant_extra_data::<ConstantBinary>(data);
                             let constant_adapter = ConstantAdapter {
                                 builder: self,
@@ -1292,6 +1390,33 @@ impl Builder {
                                     rhs: extra.rhs,
                                 },
                                 &constant_adapter,
+                            );
+                        }
+                        // gleamx fix: CE_BINOP: [opcode, lhs, rhs, flags]. The `Binary`
+                        // abbreviation has no flags operand, so these were written as
+                        // plain `add`/`sub`. The flags are OBO_NO_UNSIGNED_WRAP (bit 0)
+                        // and OBO_NO_SIGNED_WRAP (bit 1), as for INST_BINOP.
+                        ConstantTag::AddNsw
+                        | ConstantTag::AddNuw
+                        | ConstantTag::SubNsw
+                        | ConstantTag::SubNuw => {
+                            let extra = self.constant_extra_data::<ConstantBinary>(data);
+                            let constant_adapter = ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            };
+                            constants_block.write_unabbrev(
+                                ModuleBlockConstantsBlockCode::CeBinop as u32,
+                                &[
+                                    tag.to_binary_opcode() as u64,
+                                    constant_adapter.get_constant_index(extra.lhs) as u64,
+                                    constant_adapter.get_constant_index(extra.rhs) as u64,
+                                    match tag {
+                                        ConstantTag::AddNuw | ConstantTag::SubNuw => 1 << 0,
+                                        ConstantTag::AddNsw | ConstantTag::SubNsw => 1 << 1,
+                                        _ => unreachable!(),
+                                    },
+                                ],
                             );
                         }
                         ConstantTag::Getelementptr | ConstantTag::GetelementptrInbounds => {
@@ -1551,7 +1676,7 @@ impl Builder {
                             let extra = self.metadata_extra_data::<MetadataCompileUnit>(data);
                             metadata_block.write_abbrev_adapted(
                                 &ModuleBlockMetadataBlockCompileUnit {
-                                    // zig: reference/Builder.zig:16120 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:16367 toBitcode (Roc addition)
                                     source_language: self.dwarf_source_language,
                                     file: extra.file,
                                     producer: extra.producer,
@@ -2600,7 +2725,7 @@ impl Builder {
                                 for (&val, &block) in vals.iter().zip(&blocks) {
                                     let offset_value = adapter.get_offset_value_signed_index(val);
                                     let abs_value = offset_value.unsigned_abs();
-                                    // zig: reference/Builder.zig:17031 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:17278 toBitcode (Roc addition)
                                     // A phi naming itself has offset zero, which sign rotation encodes
                                     // as 0: the encoding 1 means the most negative value.
                                     let signed_vbr = if offset_value >= 0 {
@@ -2612,8 +2737,10 @@ impl Builder {
                                     record.push(block.0 as u64);
                                 }
 
+                                // gleamx fix: `phi fast` carries every fast-math flag,
+                                // not none.
                                 if kind == T::PhiFast {
-                                    record.push(FastMath::NONE.to_bits() as u64);
+                                    record.push(FastMath::FAST.to_bits() as u64);
                                 }
 
                                 function_block.write_unabbrev(16, &record);
@@ -2708,15 +2835,48 @@ impl Builder {
                                 continue;
                             }
 
+                            // gleamx fix: an unnamed block has a numbered name and no
+                            // entry.
+                            let Some(string) = name.slice(self) else {
+                                continue;
+                            };
                             value_symtab_block.write_abbrev(
                                 &ModuleBlockFunctionBlockValueSymtabBlockBlockEntry {
                                     value_id: u32::try_from(block_index).unwrap(),
-                                    string: name.slice(self).unwrap(),
+                                    string,
                                 },
                             );
                         }
 
-                        // TODO: Emit non block entries if the builder ever starts assigning names to non blocks
+                        // gleamx fix: VST_ENTRY records name the arguments and
+                        // instructions, which LLVM otherwise reads as unnamed. Their value
+                        // IDs are absolute: the module-level values come first.
+                        let adapter = FunctionAdapter {
+                            metadata_adapter,
+                            func: &func,
+                            instruction_index: FunctionInstructionIndex(0),
+                        };
+                        for (instruction_index, instruction) in func.instructions.iter().enumerate()
+                        {
+                            if instruction.tag == FunctionInstructionTag::Block {
+                                continue;
+                            }
+                            let instruction =
+                                FunctionInstructionIndex(u32::try_from(instruction_index).unwrap());
+                            let name = instruction.name(&func);
+                            if name == String::NONE || name == String::EMPTY {
+                                continue;
+                            }
+                            let Some(string) = name.slice(self) else {
+                                continue;
+                            };
+                            value_symtab_block.write_abbrev(
+                                &ModuleBlockFunctionBlockValueSymtabBlockEntry {
+                                    value_id: adapter.get_value_index(instruction.to_value()),
+                                    string,
+                                },
+                            );
+                        }
 
                         value_symtab_block.end();
                     }
@@ -2978,7 +3138,15 @@ mod reference_dump {
                     )
                 }
                 TypeTag::NamedStructure => {
-                    let ty = b.opaque_type(String(extra[0]));
+                    // gleamx fix: an unnamed identified struct has a numbered id,
+                    // which replaying `opaqueType(.empty)` in order reproduces.
+                    let id = String(extra[0]);
+                    let ty = b.opaque_type(if id.is_anon() { String::EMPTY } else { id });
+                    assert_eq!(
+                        b.type_extra_data::<TypeNamedStructure>(b.type_items[ty.0 as usize].data)
+                            .id,
+                        id
+                    );
                     if extra[1] != Type::NONE.0 {
                         bodies.push((ty, Type(extra[1])));
                     }

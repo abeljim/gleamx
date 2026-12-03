@@ -650,6 +650,48 @@ fn globals_alias() {
 }
 
 #[test]
+fn globals_delete() {
+    let mut b = init("globals_delete");
+    let kept = add_var(&mut b, "kept", Type::I32);
+    set_int_init(&mut b, kept, Type::I32, 1);
+
+    let dead_var = add_var(&mut b, "dead_var", Type::I32);
+    set_int_init(&mut b, dead_var, Type::I32, 2);
+    global_of(&b, dead_var).delete(&mut b);
+
+    let ty = void_fn(&mut b);
+    let dead_decl = add_fn(&mut b, ty, "dead_decl");
+    dead_decl.ptr_const(&b).global.delete(&mut b);
+
+    let ty = void_fn(&mut b);
+    let dead_def = add_fn(&mut b, ty, "dead_def");
+    define_ret_void(&mut b, dead_def);
+    dead_def.ptr_const(&b).global.delete(&mut b);
+
+    let name = s(&mut b, "dead_alias");
+    let aliasee = kept.to_const(&b);
+    let dead_alias = b.add_alias(name, Type::PTR, AddrSpace::DEFAULT, aliasee);
+    dead_alias.ptr_const(&b).global.delete(&mut b);
+
+    let ty = b.fn_type(Type::I32, &[], TypeFunctionKind::Normal);
+    let kept_fn = add_fn(&mut b, ty, "kept_fn");
+    let mut wip = wip_init(&mut b, kept_fn);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let ptr = kept.to_value(wip.builder);
+    let loaded = wip.load(
+        MemoryAccessKind::Normal,
+        Type::I32,
+        ptr,
+        Alignment::DEFAULT,
+        b"loaded",
+    );
+    wip.ret(loaded);
+    wip.finish();
+    wip.deinit();
+    check("globals_delete", b);
+}
+
+#[test]
 fn globals_manipulation() {
     let mut b = init("globals_manipulation");
     // rename
@@ -1520,9 +1562,20 @@ fn constants_binary_shl() {
     let mut b = init("constants_binary_shl");
     let x = new_zero_i8(&mut b, "x");
     let px = b.cast_const(ConstantTag::Ptrtoint, x, Type::I64);
-    let three = b.int_const(Type::I64, 3);
-    let c = b.bin_const(ConstantTag::Shl, px, three);
-    global(&mut b, "b_shl", c);
+    let ty = b.fn_type(Type::I64, &[], TypeFunctionKind::Normal);
+    let f = add_fn(&mut b, ty, "b_shl");
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let three = wip.builder.int_value(Type::I64, 3);
+    let shifted = wip.bin(
+        FunctionInstructionTag::Shl,
+        px.to_value(),
+        three,
+        b"shifted",
+    );
+    wip.ret(shifted);
+    wip.finish();
+    wip.deinit();
     check("constants_binary_shl", b);
 }
 

@@ -44,9 +44,15 @@ pub enum Attribute {
     Readonly,
     Writeonly,
     Writable,
-    Initializes(&'static [[u64; 2]]),
+    /// gleamx fix: interned ranges (`Builder::initializes_ranges`) instead of
+    /// a slice, so the attribute can be read back from its storage.
+    Initializes(AttributeInitializes),
     DeadOnUnwind,
+    /// gleamx fix: must be `None`; LLVM 22's dead_on_return takes no
+    /// argument.
     DeadOnReturn(Option<u32>),
+    /// gleamx fix: the bounds [lower, upper): integer constants of the
+    /// argument's or result's (scalar) integer type.
     Range([Constant; 2]),
 
     // Function Attributes
@@ -382,8 +388,17 @@ impl AttributeIndex {
             }
             AttributeKind::NOOUTLINE => Attribute::Nooutline,
             AttributeKind::NOCREATEUNDEFORPOISON => Attribute::Nocreateundeforpoison,
-            AttributeKind::INITIALIZES | AttributeKind::DEAD_ON_RETURN | AttributeKind::RANGE => {
-                panic!("TODO")
+            // gleamx fix: `Initializes` is an index like the others.
+            AttributeKind::INITIALIZES => {
+                Attribute::Initializes(AttributeInitializes(storage.value))
+            }
+            // gleamx fix: LLVM 22's dead_on_return has no argument (see `to_storage`).
+            AttributeKind::DEAD_ON_RETURN => Attribute::DeadOnReturn(None),
+            // gleamx fix: the bounds are interned in `attributes_extra` (see `Builder::attr`).
+            AttributeKind::RANGE => {
+                let start = builder.attributes_indices[storage.value as usize] as usize;
+                let bounds = &builder.attributes_extra[start..start + 2];
+                Attribute::Range([Constant(bounds[0]), Constant(bounds[1])])
             }
             _ => unreachable!(),
         }
@@ -502,52 +517,25 @@ impl AttributeIndex {
             Attribute::Dereferenceable(size) | Attribute::DereferenceableOrNull(size) => {
                 write!(w, " {tag_name}({size})")
             }
+            // gleamx fix: printed like LLVM's operator<<(CaptureInfo). When `ret:` is
+            // missing, LLVM's parser gives `ret` the other components, so `ret:` must
+            // be printed whenever the two differ (also as `ret: none`), and the other
+            // components when they are not none or equal `ret`. Upstream omitted
+            // `ret: none`, so `captures(address)` with `ret = none` read back with
+            // `ret = address`.
             Attribute::Captures(captures) => {
                 write!(w, " {tag_name}(")?;
-                let mut need_comma = false;
-                if captures == AttributeCaptures::NONE {
-                    if need_comma {
+                let same = captures.other.to_llvm() == captures.ret.to_llvm();
+                let print_other = captures.other != AttributeCapturesComponents::NONE || same;
+                if print_other {
+                    captures.other.format(w)?;
+                }
+                if !same {
+                    if print_other {
                         w.write_str(", ")?;
                     }
-                    w.write_str("none")?;
-                    need_comma = true;
-                }
-                for (field_name, components) in [("other", captures.other), ("ret", captures.ret)] {
-                    if components != AttributeCapturesComponents::NONE {
-                        if field_name != "other" {
-                            if need_comma {
-                                w.write_str(", ")?;
-                            }
-                            write!(w, "{field_name}: ")?;
-                            need_comma = false;
-                        }
-                        if components.address {
-                            if need_comma {
-                                w.write_str(", ")?;
-                            }
-                            w.write_str("address")?;
-                            need_comma = true;
-                        } else if components.address_is_null {
-                            if need_comma {
-                                w.write_str(", ")?;
-                            }
-                            w.write_str("address_is_null")?;
-                            need_comma = true;
-                        }
-                        if components.provenance {
-                            if need_comma {
-                                w.write_str(", ")?;
-                            }
-                            w.write_str("provenance")?;
-                            need_comma = true;
-                        } else if components.read_provenance {
-                            if need_comma {
-                                w.write_str(", ")?;
-                            }
-                            w.write_str("read_provenance")?;
-                            need_comma = true;
-                        }
-                    }
+                    w.write_str("ret: ")?;
+                    captures.ret.format(w)?;
                 }
                 w.write_char(')')
             }
@@ -582,9 +570,32 @@ impl AttributeIndex {
                     write!(w, "({alignment_bytes})")
                 }
             }
-            Attribute::Initializes(_) => panic!("TODO"),
-            Attribute::DeadOnReturn(_) => panic!("TODO"),
-            Attribute::Range(_) => panic!("TODO"),
+            // gleamx fix: `initializes((lo, hi), ...)`, as LLVM 22 prints it.
+            Attribute::Initializes(initializes) => {
+                write!(w, " {tag_name}(")?;
+                for index in 0..initializes.len(data.builder) {
+                    if index > 0 {
+                        w.write_str(", ")?;
+                    }
+                    let [lower, upper] = initializes.get(index, data.builder);
+                    write!(w, "({lower}, {upper})")?;
+                }
+                w.write_char(')')
+            }
+            // gleamx fix: LLVM 22's dead_on_return has no argument.
+            Attribute::DeadOnReturn(_) => write!(w, " {tag_name}"),
+            // gleamx fix: `range(<ty> <lower>, <upper>)`.
+            Attribute::Range(range) => {
+                let lower = Attribute::range_bound(range[0], data.builder);
+                let upper = Attribute::range_bound(range[1], data.builder);
+                write!(
+                    w,
+                    " {tag_name}({} {}, {})",
+                    lower.type_.fmt(data.builder, TypeFormatDataMode::Percent),
+                    lower.to_big_int(),
+                    upper.to_big_int(),
+                )
+            }
             Attribute::Allockind(allockind) => {
                 write!(w, " {tag_name}(\"")?;
                 let mut any = false;
@@ -1282,6 +1293,12 @@ impl AttributeCaptures {
         ret: AttributeCapturesComponents::NONE,
         _padding: 0,
     };
+
+    /// gleamx fix: LLVM's CaptureInfo::toIntValue, `other << 4 | ret`.
+    // zig: reference/Builder.zig:2578 toLlvm (gleamx fix)
+    pub(crate) fn to_llvm(self) -> u32 {
+        (self.other.to_llvm() as u32) << 4 | self.ret.to_llvm() as u32
+    }
 }
 
 impl Default for AttributeCaptures {
@@ -1313,6 +1330,128 @@ impl AttributeCapturesComponents {
         read_provenance: true,
         provenance: true,
     };
+
+    /// gleamx fix: LLVM's CaptureComponents value, in which `address`
+    /// includes `address_is_null` and `provenance` includes
+    /// `read_provenance`.
+    // zig: reference/Builder.zig:2598 toLlvm (gleamx fix)
+    pub(crate) fn to_llvm(self) -> u8 {
+        let mut components = self;
+        if components.address {
+            components.address_is_null = true;
+        }
+        if components.provenance {
+            components.read_provenance = true;
+        }
+        components.to_bits()
+    }
+
+    /// gleamx fix: LLVM's operator<<(CaptureComponents).
+    // zig: reference/Builder.zig:2606 format (gleamx fix)
+    pub(crate) fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        if self == AttributeCapturesComponents::NONE {
+            return w.write_str("none");
+        }
+        if self.address {
+            w.write_str("address")?;
+        } else if self.address_is_null {
+            w.write_str("address_is_null")?;
+        }
+        if self.provenance || self.read_provenance {
+            if self.address || self.address_is_null {
+                w.write_str(", ")?;
+            }
+            w.write_str(if self.provenance {
+                "provenance"
+            } else {
+                "read_provenance"
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// gleamx fix: `Attribute.Initializes`, the ranges of an `initializes`
+/// attribute, interned in `attributes_extra` by
+/// `Builder::initializes_ranges`. Each range is a pair of byte offsets
+/// [lower, upper) stored as four words (low half first).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[repr(transparent)]
+pub struct AttributeInitializes(pub u32);
+
+impl AttributeInitializes {
+    // zig: reference/Builder.zig:2627 len (gleamx fix)
+    pub fn len(self, builder: &Builder) -> usize {
+        let words = self.words(builder);
+        assert_eq!(words.len() % 4, 0);
+        words.len() / 4
+    }
+
+    // zig: reference/Builder.zig:2631 get (gleamx fix)
+    pub fn get(self, index: usize, builder: &Builder) -> [i64; 2] {
+        let range = &self.words(builder)[index * 4..index * 4 + 4];
+        [
+            ((range[1] as u64) << 32 | range[0] as u64) as i64,
+            ((range[3] as u64) << 32 | range[2] as u64) as i64,
+        ]
+    }
+
+    // zig: reference/Builder.zig:2639 words (gleamx fix)
+    fn words(self, builder: &Builder) -> &[u32] {
+        let start = builder.attributes_indices[self.0 as usize] as usize;
+        let end = builder.attributes_indices[self.0 as usize + 1] as usize;
+        &builder.attributes_extra[start..end]
+    }
+}
+
+/// gleamx fix: `Attribute.RangeBound`, a bound of a `range` attribute, which
+/// must be an integer constant: its type and its value's magnitude limbs and
+/// sign (Zig: a `std.math.big.int.Const`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AttributeRangeBound<'a> {
+    pub type_: Type,
+    pub limbs: &'a [u64],
+    pub positive: bool,
+}
+
+impl AttributeRangeBound<'_> {
+    /// The value as a `BigInt` (Zig formats the `big.int.Const` in base 10).
+    pub(crate) fn to_big_int(self) -> num_bigint::BigInt {
+        let magnitude = num_bigint::BigUint::from_slice(
+            &self
+                .limbs
+                .iter()
+                .flat_map(|&limb| [limb as u32, (limb >> 32) as u32])
+                .collect::<Vec<_>>(),
+        );
+        let sign = if self.positive {
+            num_bigint::Sign::Plus
+        } else {
+            num_bigint::Sign::Minus
+        };
+        num_bigint::BigInt::from_biguint(sign, magnitude)
+    }
+}
+
+impl Attribute {
+    // zig: reference/Builder.zig:2649 rangeBound (gleamx fix)
+    pub(crate) fn range_bound(constant: Constant, builder: &Builder) -> AttributeRangeBound<'_> {
+        let ConstantUnwrapResult::Constant(index) = constant.unwrap() else {
+            panic!("range bound is not an integer constant");
+        };
+        let item = builder.constant_items[index as usize];
+        let extra = ConstantInteger::from_bits(builder.constant_limbs[item.data as usize]);
+        let limbs_start = item.data as usize + ConstantInteger::LIMBS;
+        AttributeRangeBound {
+            type_: extra.type_,
+            limbs: &builder.constant_limbs[limbs_start..limbs_start + extra.limbs_len as usize],
+            positive: match item.tag {
+                ConstantTag::PositiveInteger => true,
+                ConstantTag::NegativeInteger => false,
+                _ => unreachable!(),
+            },
+        }
+    }
 }
 
 impl Default for AttributeCapturesComponents {
@@ -1419,6 +1558,26 @@ impl AttributeMemory {
             other: effect,
             _padding: 0,
         }
+    }
+
+    /// gleamx fix: the value of LLVM 22's `memory` attribute record. LLVM
+    /// 22's MemoryEffects has six 2-bit locations (argmem, inaccessiblemem,
+    /// errnomem, other, target_mem0, target_mem1), and its writer tags the
+    /// value with version 1 in bits 56-63. A version 0 value is read with the
+    /// older layout, which leaves target_mem0 and target_mem1 at `none`, while
+    /// the text gives every location not named the default access kind
+    /// (`other` here).
+    // zig: reference/Builder.zig:2706 toLlvm (gleamx fix)
+    pub(crate) fn to_llvm(self) -> u64 {
+        let version: u64 = 1;
+        let other = self.other as u64;
+        version << 56
+            | self.argmem as u64
+            | (self.inaccessiblemem as u64) << 2
+            | other << 4 // errnomem
+            | other << 6 // other
+            | other << 8 // target_mem0
+            | other << 10 // target_mem1
     }
 }
 
@@ -1572,9 +1731,16 @@ impl Attribute {
             Attribute::VscaleRange(value) => value.to_bits(),
             Attribute::Nooutline => 0,
             Attribute::Nocreateundeforpoison => 0,
-            Attribute::Initializes(_) | Attribute::DeadOnReturn(_) | Attribute::Range(_) => {
-                panic!("TODO")
+            // gleamx fix: `Initializes` is an index like the others.
+            Attribute::Initializes(value) => value.0,
+            // gleamx fix: LLVM 22's dead_on_return is an enum attribute; a size
+            // cannot be expressed.
+            Attribute::DeadOnReturn(size) => {
+                assert!(size.is_none());
+                0
             }
+            // gleamx fix: interned by `Builder::attr`, which needs the builder.
+            Attribute::Range(_) => unreachable!(),
             Attribute::String(string_attr) => {
                 return AttributeStorage {
                     kind: AttributeKind::from_string(string_attr.kind),
@@ -1903,8 +2069,42 @@ impl Builder {
         }
         self.attributes.reserve(1);
 
-        let (index, _) = self.attributes.insert_full(attribute.to_storage(), ());
+        // gleamx fix: a range's two bounds do not fit the storage's value, so they
+        // are interned in `attributes_extra` and the value is their index there.
+        let storage = match attribute {
+            Attribute::Range(range) => {
+                let lower = Attribute::range_bound(range[0], self);
+                let upper = Attribute::range_bound(range[1], self);
+                assert!(lower.type_ == upper.type_ && lower.type_.is_integer(self));
+                AttributeStorage {
+                    kind: AttributeKind::RANGE,
+                    value: self.attr_generic(&[range[0].0, range[1].0]),
+                }
+            }
+            _ => attribute.to_storage(),
+        };
+        let (index, _) = self.attributes.insert_full(storage, ());
         AttributeIndex(u32::try_from(index).unwrap())
+    }
+
+    /// gleamx fix: interns the ranges of an `initializes` attribute: byte
+    /// offsets [lower, upper), each range non-empty, sorted and separated by a
+    /// gap, as LLVM requires.
+    // zig: reference/Builder.zig:10864 initializesRanges (gleamx fix)
+    pub fn initializes_ranges(&mut self, ranges: &[[i64; 2]]) -> AttributeInitializes {
+        assert!(!ranges.is_empty());
+        for (index, range) in ranges.iter().enumerate() {
+            assert!(range[0] < range[1]);
+            if index > 0 {
+                assert!(ranges[index - 1][1] < range[0]);
+            }
+        }
+        let words: Vec<u32> = ranges
+            .iter()
+            .flatten()
+            .flat_map(|&bound| [bound as u32, (bound as u64 >> 32) as u32])
+            .collect();
+        AttributeInitializes(self.attr_generic(&words))
     }
 
     // zig: Builder.zig:10315 attrs

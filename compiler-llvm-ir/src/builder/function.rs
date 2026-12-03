@@ -20,7 +20,7 @@ pub struct Function {
     /// Zig default: `.none`.
     pub section: String,
     /// Zig default: `.none`.
-    // zig: reference/Builder.zig:5422 Function.comdat (Roc addition)
+    // zig: reference/Builder.zig:5541 Function.comdat (Roc addition)
     pub comdat: ComdatIndex,
     /// Zig default: `.default`.
     pub alignment: Alignment,
@@ -123,7 +123,7 @@ impl FunctionIndex {
         self.ptr(builder).call_conv = call_conv;
     }
 
-    // zig: reference/Builder.zig:5477 setComdat (Roc addition)
+    // zig: reference/Builder.zig:5596 setComdat (Roc addition)
     pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
         self.ptr(builder).comdat = comdat;
     }

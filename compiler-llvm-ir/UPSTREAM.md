@@ -62,65 +62,65 @@ Line numbers are in `oracle/reference/Builder.zig` unless another file is named.
 15 functional additions, all merged:
 
 1. **`Options.triple`** (115): overrides the triple derived from `target`;
-   applied in `init` (10418).
+   applied in `init` (10477).
 2. **`Options.data_layout`** (117): overrides the data layout derived from
-   `target`; `init` parses it with `DataLayout.parseString` (10407).
+   `target`; `init` parses it with `DataLayout.parseString` (10466).
 3. **Comdats.**
-   - `Builder.comdats` field (75), initialised in `init` (10376), freed in
-     `deinit` (10541). `clearAndFree` also clears it (10488); Roc deleted
+   - `Builder.comdats` field (75), initialised in `init` (10435), freed in
+     `deinit` (10600). `clearAndFree` also clears it (10547); Roc deleted
      `clearAndFree`, so this line is a merge-time addition.
    - `Builder.Comdat` with `SelectionKind` (`any`=1 ... `samesize`=5) and
-     `Comdat.Index` (3806).
-   - `Variable.comdat` (3721) and `Variable.Index.setComdat` (3798);
-     `Function.comdat` (5422) and `Function.Index.setComdat` (5477).
-   - `addComdat` (10878).
-   - Printing: `$name = comdat <kind>` lines (11401); `printComdat` (12473),
-     called for variables (11441) and functions (11542), printing `comdat` or
+     `Comdat.Index` (3890).
+   - `Variable.comdat` (3805) and `Variable.Index.setComdat` (3882);
+     `Function.comdat` (5506) and `Function.Index.setComdat` (5561).
+   - `addComdat` (10962).
+   - Printing: `$name = comdat <kind>` lines (11485); `printComdat` (12535),
+     called for variables (11525) and functions (11626), printing `comdat` or
      `comdat($other)`.
-   - Bitcode: `comdatId` (15092); one MODULE_CODE_COMDAT record per comdat
-     (15596); the comdat id in GLOBALVAR (15660) and FUNCTION (15705) records.
+   - Bitcode: `comdatId` (15142); one MODULE_CODE_COMDAT record per comdat
+     (15714); the comdat id in GLOBALVAR (15778) and FUNCTION (15823) records.
    - `ir.zig`: `ModuleBlock.Comdat` abbreviation (314) registered in
      `ModuleBlock.abbrevs` (162); the comdat operand of `Variable` and
      `Function` changed from `literal 0` to `vbr 16` with a `comdat: u32` field
      (253/270, 291/309); COMDAT doc comment.
 4. **`lifetime.start` / `lifetime.end` intrinsics** in LLVM 22's
-   pointer-only shape (enum 3855, signatures 4226, 4233).
-5. **Entry allocas**: `WipFunction.entry_allocas` (6587), `allocaInEntry`
-   (7056), `flushEntryAllocas` (7075), flushed at the start of `finish` (7863),
-   freed in `deinit` (8369).
+   pointer-only shape (enum 3939, signatures 4310, 4317).
+5. **Entry allocas**: `WipFunction.entry_allocas` (6671), `allocaInEntry`
+   (7140), `flushEntryAllocas` (7159), flushed at the start of `finish` (7947),
+   freed in `deinit` (8482).
 6. **`shuffleVector` interns its result type** before `typeOfWip` needs it
-   (6935).
-7. **Open phis**: `WipFunction.openPhi` (7480), `WipPhi.finishOpen` (7447),
-   `WipFunction.abandoned_extra_len` (6590) subtracted when `finish` sizes the
-   final extra array (7950).
-8. **Reverse-postorder block layout** in `finish`: `blockSuccessor` (7736),
-   `layoutBlocksInReversePostorder` (7772), called from `finish` (7864). This
+   (7019).
+7. **Open phis**: `WipFunction.openPhi` (7564), `WipPhi.finishOpen` (7531),
+   `WipFunction.abandoned_extra_len` (6674) subtracted when `finish` sizes the
+   final extra array (8034).
+8. **Reverse-postorder block layout** in `finish`: `blockSuccessor` (7820),
+   `layoutBlocksInReversePostorder` (7856), called from `finish` (7948). This
    changes output order whenever blocks are not created in reverse postorder.
 9. **Phi self-reference fix** in the bitcode phi record: a zero relative
-   offset is encoded as 0, not as "minus zero" (17031).
+   offset is encoded as 0, not as "minus zero" (17167).
 10. **Forced debug locations on debug intrinsics**: `callInner` takes
-    `force_debug_location` (7527); `callIntrinsic` sets it for `dbg.declare` and
-    `dbg.value` when a location is set (7603); `addInst` delegates to
-    `addInstInner` (8542) which honours it (8564). `call` and
+    `force_debug_location` (7611); `callIntrinsic` sets it for `dbg.declare` and
+    `dbg.value` when a location is set (7687); `addInst` delegates to
+    `addInstInner` (8626) which honours it (8648). `call` and
     `callIntrinsicAssumeCold` (an upstream function Roc deleted) pass `false`.
-11. **`WipFunction.extraData` is `pub`** (8657).
+11. **`WipFunction.extraData` is `pub`** (8741).
 12. **`finishModuleAsm` accumulates** successive contributions, inserting
-    newlines between them (10569).
+    newlines between them (10628).
 13. **Explicit `Allocator.Error || error{WriteFailed}` error sets** on
-    `Metadata.Formatter` (10162, 10220, 10254, 10288). Type-level only.
+    `Metadata.Formatter` (10243, 10301, 10331, 10365). Type-level only.
 14. **DWARF source language** (Roc hardcoded `0x49`, DW_LANG_Roc; upstream
     `std.dwarf.LANG.C99`), generalised as requested:
     `Options.dwarf_source_language: u16 = std.dwarf.LANG.C99` (120), stored in
-    `Builder.dwarf_source_language` (43, set in `init` at 10335). Text: C99
+    `Builder.dwarf_source_language` (43, set in `init` at 10394). Text: C99
     prints as upstream did (`DW_LANG_C99`), any other code as a decimal integer
-    (12123), which LLVM accepts. Bitcode: the COMPILE_UNIT abbreviation's
+    (12201), which LLVM accepts. Bitcode: the COMPILE_UNIT abbreviation's
     source-language operand changed from a literal to `fixed 16` with a
-    `source_language` field (`ir.zig` 1688/1712; written at 16120). The
+    `source_language` field (`ir.zig` 1701/1725; written at 16256). The
     compile-unit abbreviation definition therefore differs, byte for byte, from
     both upstream and Roc.
 15. **`nanConst` compile fix** for `ppc_fp128`: `@splat(std.math.nan(f64))`
-    (11040). Upstream 0.17.1 does not compile when `nanConst` is referenced; Roc
-    fixed it (`6a4c57524a`) and later deleted the function, so the fix is
+    (11124). Upstream 0.17.1 does not compile when `nanConst` is referenced; Roc
+    fixed it (`6a4c57518a`) and later deleted the function, so the fix is
     carried over without the deletion.
 
 Also brought over: Roc's MIT attribution header (one per file, rewritten to
@@ -156,14 +156,14 @@ The bitcode targets **LLVM 22**. Verified three ways:
 - Roc builds Zig 0.17.1 against `llvmPackages_22` (`roc-src/src/zig-0.17.nix`).
 - The Zig 0.17.1 binary embeds Clang/LLVM **22.1.8** (`zig cc --version`).
 - `oracle/llvm_check.sh` runs every golden through LLVM **22.1.8**
-  (`nix shell nixpkgs#llvmPackages_22.llvm`); 138 of 148 cases pass, and the
-  failures are the reference bugs below.
+  (`nix shell nixpkgs#llvmPackages_22.llvm`), comparing value names too; 153
+  of 155 cases pass, and the other two are invalid IR by construction (see
+  "Known reference bugs").
 
 The bitcode itself carries no LLVM version: the IDENTIFICATION block holds the
 caller's `Producer` string and epoch 0, and the module block is version 2.
-A few encodings predate LLVM 22 (the `memory` attribute layout); the two
-attributes that postdate it (`denormal_fpenv`, `nooutline`) are handled by
-the gleamx fixes below.
+A few encodings postdate LLVM 22 (`denormal_fpenv`, `nooutline`); see below.
+The `memory` attribute layout predated it until the gleamx fixes.
 
 ## gleamx fixes
 
@@ -237,53 +237,46 @@ attribute kind (106)"). Decision, the most faithful fix per attribute:
 `attributes_function_not_in_llvm22` now declares only `f_nooutline` and
 passes `llvm_check.sh`; a Rust test checks that `attr(DenormalFpenv)` panics.
 
+### Bitcode (`toBitcode`) and crash fixes
+
+| Case | Bug | LLVM 22 rule | Fix |
+|---|---|---|---|
+| `types_scalable_vector` | TYPE_CODE_VECTOR omitted the scalable flag, so `<vscale x 4 x i32>` read back as `<4 x i32>`. | VECTOR is `[numelts, eltty, scalable]`; the reader takes a missing third operand as fixed. | Scalable vectors are written unabbreviated with the third operand 1 (the `Vector` abbreviation, used for fixed vectors, is unchanged). |
+| `attributes_captures` | The `captures` value had `other` in the low nibble and `ret` in the high one, and `address`/`provenance` without the components they imply. | `CaptureInfo::toIntValue` is `other << 4 \| ret`, and `CaptureComponents::Address`/`Provenance` include `AddressIsNull`/`ReadProvenance`. | `Captures.toLlvm`. The text also changed: it omitted `ret: none` (`captures(address)` with no `ret` means `ret` equals the other components to LLVM's parser), so it now prints like LLVM's `operator<<(CaptureInfo)`: `ret:` whenever it differs, the other components when they are not none or equal `ret`. |
+| `attributes_memory_other` | `memory` was written in the pre-errnomem layout with version 0, which LLVM 22 reads with `target_mem0`/`target_mem1` at none, while the text gives them the default access kind. | `MemoryEffects` has six 2-bit locations (argmem, inaccessiblemem, errnomem, other, target_mem0, target_mem1); the writer stores `1 << 56 \| value`, and version 0 is read as `argmem, inaccessiblemem, other` with errnomem = other. | `Memory.toLlvm` writes version 1 with `other` in errnomem, other, target_mem0 and target_mem1, as LLVM 22's writer does for every `memory` attribute (so every golden with one changed). |
+| `constants_bfloat` | The record held the low 16 bits of the stored `f32`, which are zero. | A bfloat CST_CODE_FLOAT holds the 16 bfloat bits. | The high half of the `f32` bits. |
+| `constants_binary_flags` | CE_BINOP dropped `nsw`/`nuw`. | CE_BINOP is `[opcode, lhs, rhs, flags]`, flags `OBO_NO_UNSIGNED_WRAP` (bit 0), `OBO_NO_SIGNED_WRAP` (bit 1). | Flagged `add`/`sub` are written unabbreviated with the flags (the `Binary` abbreviation has no flags operand). |
+| `inst_phi_fast` | `phi fast` wrote empty fast-math flags. | INST_PHI's trailing operand is the fast-math flags. | `FastMath.fast`. |
+| `inst_unnamed_blocks` (new) | A non-stripped function with an unnamed block panicked: the value symbol table unwrapped the block's missing name. | Unnamed values have no VST entry. | Blocks with numbered names are skipped. |
+| `types_unnamed_struct` (new) | An unnamed identified struct (`opaqueType(.empty)`, printed `%0`) panicked: STRUCT_NAME unwrapped its missing name. | The writer emits STRUCT_NAME only for a non-empty name; the reader then makes an unnamed identified struct. | STRUCT_NAME is omitted for numbered ids. |
+| `inst_value_names` (new) | Function value symbol tables named only blocks (an upstream TODO), so LLVM read every argument and instruction as unnamed and `llvm_check.sh` had to compare with `opt -discard-value-names`. | `writeFunctionLevelValueSymbolTable`: VST_CODE_ENTRY `[valueid, namechar x N]` with the absolute value ID (module-level values, then arguments, then instructions), VST_CODE_BBENTRY `[bbid, namechar x N]` for blocks. | A VST_ENTRY record for every named argument and instruction, after the block entries, through a new `Entry` abbreviation (like LLVM's `VST_ENTRY_8_ABBREV`) defined in BLOCKINFO, so every golden's BLOCKINFO changed. `llvm_check.sh` no longer discards value names. Arguments have no naming API (an upstream TODO); the case sets `WipFunction.names`. |
+
+Removed from LLVM:
+
+| Case | Bug | LLVM 22 rule | Fix |
+|---|---|---|---|
+| `types_x86_mmx` | `x86_mmx` was printed as such; LLVM 20 removed the type, so the text did not parse. | The reader still accepts TYPE_CODE_X86_MMX and reads it as `<1 x i64>` (the upgrader's lowering). | Lowered like the upgrader: printed as `<1 x i64>` (mangled `v1i64` in intrinsic names), while the predefined type keeps its X86_MMX record. Removing the type was the alternative, but `Type.x86_mmx` is a predefined type with a fixed index that every module writes, so removal would renumber every type in every module and break the API, for a type LLVM 22 still reads. The builder still treats it as a distinct non-vector type. |
+| `constants_binary_shl` | `binConst(.shl, ...)` built an `shl` constant expression; LLVM 19 removed them, so LLVM 22 rejected both forms. | No `shl` constant expressions. | The `shl` tag is gone from `Constant.Tag` (the later tags are renumbered), so the builder cannot represent one: `binConst(.shl, ...)` no longer compiles. The case now builds an `shl` instruction on a constant operand. |
+
+Panics and unimplemented attributes:
+
+| Case | Bug | LLVM 22 rule | Fix |
+|---|---|---|---|
+| `globals_delete` (new) | `Global.Index.delete` on a global owned by a variable, function or alias made `print` and `toBitcode` index `globals` with `.none`: `unwrap` followed `.replaced = .none`. | A deleted global is not in the module. | `unwrap` stops at a global replaced by `.none`, whose kind then makes the loops over variables, functions and aliases skip it. |
+| `attributes_initializes` (new) | `@panic("TODO")` in `attr`, `print` and `toBitcode`. | Text `initializes((lo, hi), ...)`, signed 64-bit offsets, each range non-empty, sorted and separated by a gap. Bitcode: a constant range list attribute `[8, kind, count, 64, (lower, upper) x count]`, bounds sign-rotated. | The payload is now `Attribute.Initializes`, ranges interned in `attributes_extra` by `Builder.initializesRanges(&.{.{ lo, hi }})` (asserting LLVM's ordering rules), because a slice cannot be read back from the attribute's one-word storage (and the Rust port's `&'static` slice could not be returned at all). |
+| `attributes_dead_on_return` (new) | `@panic("TODO")`. | An enum attribute in LLVM 22 (`dead_on_return`, no argument). | Printed and written as an enum attribute; the `?u32` payload is kept for upstream's API but must be null. |
+| `attributes_range` (new) | `@panic("TODO")`. | Text `range(<ty> <lower>, <upper>)`. Bitcode: a constant range attribute `[7, kind, bitwidth, lower, upper]`: up to 64 bits the bounds are sign-extended and sign-rotated; wider, a word `lowerwords \| upperwords << 32` and then each bound's active words, sign-rotated. | The two bound constants are interned in `attributes_extra` by `Builder.attr` (they do not fit the storage word); `appendConstantRange` mirrors `emitConstantRange`. Both bounds must be integer constants of one integer type. |
+
 ## Known reference bugs
 
-Found by `oracle/llvm_check.sh` against LLVM 22.1.8 and not fixed yet. The
-goldens are generated and committed exactly as the reference produces them,
-and the Rust port must reproduce them byte for byte. Each case is listed in
-`oracle/known_failures.txt` and reported as XFAIL.
-
-Bitcode (`toBitcode`) bugs:
-
-| Case | Bug |
-|---|---|
-| `types_scalable_vector` | The TYPE_CODE_VECTOR record omits the scalable flag: `<vscale x 4 x i32>` reads back as `<4 x i32>`. |
-| `attributes_captures` | `captures(...)` swaps the `other` and `ret` nibbles relative to LLVM's encoding. |
-| `attributes_memory_other` | `memory(...)` uses the pre-LLVM-22 location layout: when `other` is not `none`, LLVM 22 reads `target_mem0: none, target_mem1: none` into it. |
-| `constants_bfloat` | `bfloat` constants write the low 16 bits of the stored `f32`, which are always zero; every `bfloat` constant reads back as `0xR0000`. |
-| `constants_binary_flags` | CE_BINOP records drop `nsw`/`nuw` on `add`/`sub` constant expressions. |
-| `inst_phi_fast` | The phi record always carries empty fast-math flags, so `phi fast` loses `fast`. |
-
-Rejected by LLVM 22 in both forms:
-
-| Case | Bug |
-|---|---|
-| `types_x86_mmx` | `x86_mmx` was removed in LLVM 20; the text is rejected and the bitcode reads as `<1 x i64>`. |
-| `constants_binary_shl` | `shl` constant expressions were removed in LLVM 19. |
-
-Invalid IR by construction (not reference bugs; kept to pin printing and
-encoding): `types_x86_amx` (only allowed in AMX intrinsics, which the builder
-does not define) and `constants_none` (a token-typed global).
-
-Reference bugs that panic, so no golden can exist:
-
-- `Global.Index.delete` on a global owned by a variable, function or alias:
-  every later access to it, including `print` and `toBitcode`, indexes out of
-  bounds (`.replaced = .none`). `globals_manipulation` deletes only an unowned
-  placeholder.
-- Unnamed identified structs (`opaqueType(.empty)`) print as `%0` but
-  `toBitcode` unwraps their missing name.
-- Basic blocks with an empty name when not stripped print as numbered labels
-  but `toBitcode` unwraps their missing name in the value symbol table.
-- `initializes`, `dead_on_return` and `range` attributes `@panic("TODO")` in
-  `attr`, `print` and `toBitcode`.
+None open: every bug `oracle/llvm_check.sh` (LLVM 22.1.8) found is fixed in
+the reference and the Rust port (see "gleamx fixes"). `oracle/known_failures.txt`
+lists only the two cases that are invalid IR by construction, kept to pin
+printing and encoding: `types_x86_amx` (only allowed in AMX intrinsics, which
+the builder does not define) and `constants_none` (a token-typed global).
 
 Limitations that are not LLVM-visible bugs:
 
-- The bitcode value symbol tables only name basic blocks (an upstream TODO):
-  instruction and argument names exist only in the text. `llvm_check.sh`
-  compares with `opt -discard-value-names` on both sides because of this.
 - `WipFunction.bin` rejects the `add/sub/mul/shl nuw nsw` tags, and no
   `FloatCondition` reaches `fcmp false`/`fcmp true`, so those tags cannot be
   produced.

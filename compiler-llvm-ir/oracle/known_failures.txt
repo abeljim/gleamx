@@ -4,14 +4,6 @@
 # generated and committed: the Rust port must reproduce them byte for byte.
 #
 # <case name>  <short reason>
-types_x86_mmx  x86_mmx type was removed in LLVM 20
-types_scalable_vector  bitcode VECTOR record omits the scalable flag
 # Invalid IR by construction (not a reference bug): kept to pin printing and encoding.
 types_x86_amx  x86_amx is only allowed in AMX intrinsics, which the builder does not define
-attributes_captures  captures(...) bitcode swaps the other/ret nibbles
-attributes_memory_other  memory(...) bitcode lacks LLVM 22's target_mem locations when other != none
-constants_bfloat  bitcode writes the low (zero) half of the f32, so bfloat constants read back as 0
-constants_binary_flags  bitcode CE_BINOP records drop nsw/nuw
-constants_binary_shl  shl constant expressions were removed in LLVM 19
 constants_none  (invalid by construction) a token-typed global
-inst_phi_fast  bitcode phi record always has empty fast-math flags

@@ -712,7 +712,8 @@ impl Type {
                     TypeSimple::X86Fp80 => "f80",
                     TypeSimple::PpcFp128 => "ppcf128",
                     TypeSimple::X86Amx => "x86amx",
-                    TypeSimple::X86Mmx => "x86mmx",
+                    // gleamx fix: x86_mmx is `<1 x i64>` (see below).
+                    TypeSimple::X86Mmx => "v1i64",
                     TypeSimple::Label | TypeSimple::Token => unreachable!(),
                     TypeSimple::Metadata => "Metadata",
                 })?,
@@ -805,6 +806,12 @@ impl Type {
                 }
             }
             return Ok(());
+        }
+        // gleamx fix: LLVM 20 removed the x86_mmx type. Its bitcode record
+        // (TYPE_CODE_X86_MMX, still written for the predefined type) is read as
+        // `<1 x i64>`, so the text names that type too.
+        if data.type_ == Type::X86_MMX {
+            return w.write_str("<1 x i64>");
         }
         // `std.enums.tagName(Type, data.type)`.
         if let Some(&(_, name)) = Type::NAMED.iter().find(|&&(ty, _)| ty == data.type_) {

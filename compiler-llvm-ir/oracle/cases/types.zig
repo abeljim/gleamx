@@ -37,8 +37,8 @@ pub fn types_x86_amx(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `x86_mmx` as a parameter type. Known reference bug: LLVM 20 removed the
-/// type, so LLVM 22 rejects the text.
+/// `x86_mmx` as a parameter type. LLVM 20 removed the type; gleamx fix: it
+/// is printed as `<1 x i64>`, which is how LLVM reads its bitcode record.
 pub fn types_x86_mmx(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "types_x86_mmx");
     errdefer b.deinit();
@@ -110,8 +110,8 @@ pub fn types_vector(gpa: Allocator) !Builder {
     return b;
 }
 
-/// Scalable vectors. Known reference bug: the bitcode VECTOR record omits
-/// the scalable flag, so the bitcode describes fixed-length vectors.
+/// Scalable vectors. gleamx fix: the bitcode VECTOR record omitted the
+/// scalable flag, so the bitcode described fixed-length vectors.
 pub fn types_scalable_vector(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "types_scalable_vector");
     errdefer b.deinit();
@@ -160,8 +160,7 @@ pub fn types_struct(gpa: Allocator) !Builder {
 
 /// Named structs: opaque, with a body, packed body, nested named types, a
 /// repeated name (uniqued as `Node.2`), and a name that needs quoting.
-/// (Unnamed identified structs, `opaqueType(.empty)`, print as `%0` but make
-/// `toBitcode` panic; see UPSTREAM.md.)
+/// (Unnamed identified structs are `types_unnamed_struct`.)
 pub fn types_named_struct(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "types_named_struct");
     errdefer b.deinit();
@@ -181,6 +180,23 @@ pub fn types_named_struct(gpa: Allocator) !Builder {
     _ = try b.addVariable(try b.strtabString("opaque_ext"), opaque_ty, .default);
     _ = try b.addVariable(try b.strtabString("a_node"), try b.structType(.normal, &.{.ptr}), .default);
     _ = try b.addFunction(try b.fnType(.void, &.{ packed_named, quoted, dup }, .normal), try b.strtabString("uses_named"), .default);
+    return b;
+}
+
+/// Unnamed identified structs (`opaqueType(.empty)`, printed as `%0`, `%1`):
+/// with a body, opaque, and inside a named struct. gleamx fix: `toBitcode`
+/// unwrapped their missing name; they have no STRUCT_NAME record.
+pub fn types_unnamed_struct(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "types_unnamed_struct");
+    errdefer b.deinit();
+    const unnamed = try b.opaqueType(.empty);
+    b.namedTypeSetBody(unnamed, try b.structType(.normal, &.{ .i32, .ptr }));
+    const unnamed_opaque = try b.opaqueType(.empty);
+    const named = try b.opaqueType(try b.string("Named"));
+    b.namedTypeSetBody(named, try b.structType(.normal, &.{ unnamed, .i8 }));
+    _ = try b.addVariable(try b.strtabString("an_unnamed"), unnamed, .default);
+    _ = try b.addVariable(try b.strtabString("an_unnamed_opaque"), unnamed_opaque, .default);
+    _ = try b.addFunction(try b.fnType(.void, &.{named}, .normal), try b.strtabString("uses_named"), .default);
     return b;
 }
 
