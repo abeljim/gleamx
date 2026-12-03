@@ -137,11 +137,34 @@ It does not cover:
 - Bit array and string prefix patterns in the case compiler.
 - The build tool, package manager, and language server.
 
-Natural next steps:
+## Next: finding bugs
 
-- Model bit array and string prefix patterns.
-- Write the formal bridge from `compileCase_exhaustive_unguarded` to
-  `Core.Exhaustive`.
-- Run the validator in CI over the test suite and community packages.
-- Prove the generated Erlang or JavaScript for a decision tree computes the
-  same result as `Decision.eval`.
+The aim of this work is finding bugs in the compiler's code and in the
+language's design. Everything so far is verified, and none of it found a
+bug. It covers the most solid part of the compiler. Gleam's issue tracker
+puts recent bugs in two places:
+
+- Bit array and string patterns: #5286 reports a reachable pattern as
+  unreachable; #6181, #6220, #4993 and #4899 are wrong code for bit array
+  patterns.
+- Variant inference in the type checker: #3797 accepted a record update on
+  the wrong variant; also #4350, #3861 and #4642.
+
+The plan for each area:
+
+1. Write a spec from what Gleam is meant to do: the language tour, docs,
+   changelog and maintainers' answers. Do not derive it from the Rust,
+   since that would make the Rust's bugs part of the spec. Record every
+   question the docs leave open.
+2. Write a model of what the Rust actually does, quirks included.
+3. Fuzz the compiler: generate random inputs and compare what the compiler
+   produces with what the spec says. This checks the compiler only and
+   never runs Gleam programs.
+4. Prove the model meets the spec. A proof that gets stuck points to a
+   bug in the code or the design.
+
+Start with bit array patterns: their spec is concrete, they have open bugs,
+and the decision-tree exporter and validator already exist. Variant
+inference comes next. It needs a model of the type checker as written; the
+rules in `Core/` describe Gleam's intended rules and leave variant
+inference out.
