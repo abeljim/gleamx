@@ -482,7 +482,9 @@ fn yields(expression: &TypedExpr, total: &HashSet<u64>) -> bool {
                 || arguments.iter().any(|argument| yields(&argument.value))
         }
         TypedExpr::Handle { outer_effects, .. } => may_yield(outer_effects, total),
-        TypedExpr::Perform { .. } | TypedExpr::EffectBind { .. } => true,
+        // Ambient operations never yield: see "Ambient effects" in `EFFECTS.md`.
+        TypedExpr::Perform { effect, .. } => !effect.ambient,
+        TypedExpr::EffectBind { .. } => true,
         TypedExpr::Fn { .. } => false,
         TypedExpr::Block { statements, .. } => statements
             .iter()
@@ -1074,9 +1076,28 @@ impl Lowerer {
             .into_iter()
             .map(|mut clause| {
                 let value = take(&mut clause.body);
-                let body = vec![Statement::Expression(self.expression(value))];
                 let mut arguments = std::mem::take(&mut clause.arguments);
-                arguments.push(clause.resume.clone());
+                let body = if effect.ambient {
+                    // Runs where the operation is performed, returning its
+                    // result instead of resuming.
+                    let resume = match &clause.resume.names {
+                        ArgNames::Named { location, .. }
+                        | ArgNames::NamedLabelled {
+                            name_location: location,
+                            ..
+                        } => *location,
+                        ArgNames::Discard { location, .. }
+                        | ArgNames::LabelledDiscard {
+                            name_location: location,
+                            ..
+                        } => *location,
+                    };
+                    let value = strip_tail_resume(value, resume);
+                    vec![Statement::Expression(self.nested(value))]
+                } else {
+                    arguments.push(clause.resume.clone());
+                    vec![Statement::Expression(self.expression(value))]
+                };
                 clause.body = self.function(clause.location, arguments, body);
                 clause
             })
@@ -1237,6 +1258,113 @@ impl Lowerer {
                 Statement::Assert(assert)
             }
         }
+    }
+}
+
+/// Whether `expression` refers to the variable defined at `definition`.
+fn is_variable_defined_at(expression: &TypedExpr, definition: SrcSpan) -> bool {
+    matches!(
+        expression,
+        TypedExpr::Var {
+            constructor: ValueConstructor {
+                variant: ValueConstructorVariant::LocalVariable { location, .. },
+                ..
+            },
+            ..
+        } if *location == definition
+    )
+}
+
+/// How many times a handler clause resumes in tail position, if every way
+/// through it ends by resuming.
+fn tail_resumptions(expression: &TypedExpr, resume: SrcSpan) -> Option<usize> {
+    match expression {
+        TypedExpr::Block { statements, .. } => match statements.last() {
+            Statement::Expression(expression) => tail_resumptions(expression, resume),
+            Statement::Assignment(_) | Statement::Use(_) | Statement::Assert(_) => None,
+        },
+        TypedExpr::Case { clauses, .. } => clauses
+            .iter()
+            .map(|clause| tail_resumptions(&clause.then, resume))
+            .sum(),
+        TypedExpr::Call { fun, arguments, .. }
+            if arguments.len() == 1 && is_variable_defined_at(fun, resume) =>
+        {
+            Some(1)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a clause handling an ambient effect's operation can run where the
+/// operation is performed: it calls `resume`, defined at `resume`, exactly
+/// once on every path, as the last thing it does. See "Ambient effects" in
+/// `EFFECTS.md`.
+pub fn is_tail_resumptive(body: &TypedExpr, resume: SrcSpan) -> bool {
+    struct References {
+        resume: SrcSpan,
+        count: usize,
+    }
+
+    impl<'ast> Visit<'ast> for References {
+        fn visit_typed_expr_var(
+            &mut self,
+            _location: &'ast SrcSpan,
+            constructor: &'ast ValueConstructor,
+            _name: &'ast EcoString,
+        ) {
+            if let ValueConstructorVariant::LocalVariable { location, .. } = &constructor.variant
+                && *location == self.resume
+            {
+                self.count += 1;
+            }
+        }
+    }
+
+    let mut references = References { resume, count: 0 };
+    references.visit_typed_expr(body);
+    tail_resumptions(body, resume) == Some(references.count)
+}
+
+/// Replace each tail call `resume(value)` with `value`, turning a
+/// tail-resumptive clause into a function returning the operation's result.
+fn strip_tail_resume(expression: TypedExpr, resume: SrcSpan) -> TypedExpr {
+    match expression {
+        TypedExpr::Block {
+            location,
+            statements,
+        } => {
+            let mut statements = statements.into_vec();
+            if let Some(Statement::Expression(last)) = statements.pop() {
+                statements.push(Statement::Expression(strip_tail_resume(last, resume)));
+            }
+            block(location, statements)
+        }
+        TypedExpr::Case {
+            location,
+            type_,
+            subjects,
+            clauses,
+            compiled_case,
+        } => TypedExpr::Case {
+            location,
+            type_,
+            subjects,
+            clauses: clauses
+                .into_iter()
+                .map(|mut clause| {
+                    clause.then = strip_tail_resume(clause.then, resume);
+                    clause
+                })
+                .collect(),
+            compiled_case,
+        },
+        TypedExpr::Call {
+            fun, mut arguments, ..
+        } if arguments.len() == 1 && is_variable_defined_at(&fun, resume) => {
+            arguments.remove(0).value
+        }
+        expression => expression,
     }
 }
 

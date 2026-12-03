@@ -4712,11 +4712,16 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
 
             // The clause takes the operation's arguments followed by the
             // continuation, which resumes the subject under this handler.
-            let resume_type = fn_with_effects(
-                vec![result_type.clone()],
-                type_.clone(),
-                outer_effects.clone(),
-            );
+            // An ambient effect's clause returns the operation's result where
+            // it is performed instead of calling `resume`, so `resume`
+            // performs nothing itself.
+            let resume_effects = if label.ambient {
+                effects::total()
+            } else {
+                outer_effects.clone()
+            };
+            let resume_type =
+                fn_with_effects(vec![result_type.clone()], type_.clone(), resume_effects);
             if arguments.len() != parameter_types.len() + 1 {
                 self.problems.error(Error::InvalidHandler {
                     location: clause_name.location(),
@@ -4729,8 +4734,18 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             }
             let mut argument_types = parameter_types.clone();
             argument_types.push(resume_type.clone());
+            // A clause for an ambient effect runs where the operation is
+            // performed, which may be inside code that can't propagate
+            // yields, so it may only perform ambient effects itself.
+            let clause_effects = if label.ambient {
+                effects::total()
+            } else {
+                outer_effects.clone()
+            };
+            let enclosing_effects = std::mem::replace(&mut self.ambient_effects, clause_effects);
             let (mut arguments, body) =
                 self.infer_handler_clause(arguments, &argument_types, clause_body);
+            self.ambient_effects = enclosing_effects;
             if let Err(error) = unify(type_.clone(), body.type_()) {
                 self.problems
                     .error(convert_unify_error(error, body.type_defining_location()));
@@ -4750,6 +4765,27 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 }
             };
             arguments.truncate(parameter_types.len());
+
+            if label.ambient {
+                let resume_location = match &resume.names {
+                    ArgNames::Named { location, .. }
+                    | ArgNames::NamedLabelled {
+                        name_location: location,
+                        ..
+                    } => Some(*location),
+                    ArgNames::Discard { .. } | ArgNames::LabelledDiscard { .. } => None,
+                };
+                let tail_resumptive = resume_location
+                    .is_some_and(|location| crate::effects::is_tail_resumptive(&body, location));
+                if !tail_resumptive {
+                    self.problems.error(Error::InvalidHandler {
+                        location: clause_location,
+                        problem: HandlerProblem::AmbientNotTailResumptive {
+                            operation: operation.name.clone(),
+                        },
+                    });
+                }
+            }
 
             typed_clauses.push(TypedOperationClause {
                 location: clause_location,

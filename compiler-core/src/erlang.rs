@@ -944,6 +944,31 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 effect,
                 operation,
                 arguments,
+                default: Some(default),
+                ..
+            } => {
+                // An ambient operation calls the innermost handler, or the
+                // default implementation if there is none.
+                self.module_generator.effects_used = true;
+                let call = builder.start_call(*location);
+                builder.atom_expression(*location, effects::AMBIENT);
+                let call = builder.end_called_expression(call);
+                builder.string(*location, &effect.runtime_name());
+                builder.atom_expression(*location, operation);
+                for argument in arguments {
+                    builder.cons_list(argument.location());
+                    self.maybe_block_expr(builder, argument);
+                }
+                builder.empty_list(*location);
+                self.maybe_block_expr(builder, default);
+                builder.end_call(call);
+            }
+            TypedExpr::Perform {
+                location,
+                effect,
+                operation,
+                arguments,
+                default: None,
                 ..
             } => {
                 let tuple = builder.start_tuple(*location);
@@ -968,7 +993,12 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             } => {
                 self.module_generator.effects_used = true;
                 let call = builder.start_call(*location);
-                builder.atom_expression(*location, effects::HANDLE);
+                let handle = if effect.ambient {
+                    effects::HANDLE_AMBIENT
+                } else {
+                    effects::HANDLE
+                };
+                builder.atom_expression(*location, handle);
                 let call = builder.end_called_expression(call);
                 builder.string(*location, &effect.runtime_name());
                 // After lowering the subject is a function of no arguments.

@@ -14,7 +14,13 @@ pub fn go(x) {
 
 
 ----- COMPILED JAVASCRIPT
-import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+import {
+  effectPerform,
+  effectBind,
+  effectHandle,
+  effectAmbient,
+  effectHandleAmbient,
+} from "../gleam.mjs";
 
 export function go(x) {
   let _block;

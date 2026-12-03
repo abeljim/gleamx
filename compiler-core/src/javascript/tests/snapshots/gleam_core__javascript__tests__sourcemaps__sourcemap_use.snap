@@ -15,19 +15,25 @@ expression: "\nfn add_3_to_result(i, f) {\n    f(i) + 3\n}\n\npub fn go(x) {\n  
 
 ----- COMPILED JAVASCRIPT
 0 |//# sourceMappingURL=mod.mjs.map
-1 |import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
-2 |
-3 |function add_3_to_result(i, f) {
-4 |  return f(i) + 3;
-5 |}
-6 |
-7 |function add_3_to_result$effects(i, f) {
-8 |  return effectBind(f(i), (_effect0) => { return _effect0 + 3; });
-9 |}
-10 |
-11 |export function go(x) {
-12 |  return add_3_to_result(1, (a) => { return a + 2; });
-13 |}
+1 |import {
+2 |  effectPerform,
+3 |  effectBind,
+4 |  effectHandle,
+5 |  effectAmbient,
+6 |  effectHandleAmbient,
+7 |} from "../gleam.mjs";
+8 |
+9 |function add_3_to_result(i, f) {
+10 |  return f(i) + 3;
+11 |}
+12 |
+13 |function add_3_to_result$effects(i, f) {
+14 |  return effectBind(f(i), (_effect0) => { return _effect0 + 3; });
+15 |}
+16 |
+17 |export function go(x) {
+18 |  return add_3_to_result(1, (a) => { return a + 2; });
+19 |}
 
 ----- SOURCE MAP
 File: my/mod.mjs
@@ -38,7 +44,13 @@ Mappings:
 
 ⏷
 //# sourceMappingURL=mod.mjs.map
-import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+import {
+  effectPerform,
+  effectBind,
+  effectHandle,
+  effectAmbient,
+  effectHandleAmbient,
+} from "../gleam.mjs";
 
 
 ----- 

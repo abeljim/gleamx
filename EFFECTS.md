@@ -152,6 +152,54 @@ pub fn all_choices(action: fn() -> a uses {Choose, ..e}) -> List(a) uses e {
 
 `use` composes with handlers written as functions: `use <- catch`.
 
+### Ambient effects
+
+An effect whose operations all have default implementations, given with
+`@external`, is *ambient*. Printing is the standard example:
+
+```gleam
+// gleam/io
+pub effect Console {
+  @external(erlang, "gleam_stdlib", "print")
+  @external(javascript, "../gleam_stdlib.mjs", "print")
+  print(string: String) -> Nil
+}
+
+pub fn println(string: String) -> Nil {
+  print(string <> "\n")
+}
+```
+
+- Ambient effects are tracked like any other: `println` is inferred as
+  `fn(String) -> Nil uses {io.Console}`.
+- They never need handling. An operation performed with no handler active runs
+  its default, so `main`, `process.spawn` callbacks, tests and other code
+  called from Erlang or JavaScript can print without a handler.
+- A function that performs only ambient effects is accepted wherever a total
+  function is expected: a row that can't be extended silently drops ambient
+  effects instead of failing to unify.
+- They can still be handled, to redirect or silence output:
+
+  ```gleam
+  handle greet("world") {
+    io.print(text, resume) -> {
+      io.print(">> " <> text)
+      resume(Nil)
+    }
+  }
+  ```
+
+  Because ambient code may have been accepted as total, ambient operations
+  never yield. The innermost handler's clause runs where the operation is
+  performed, with that handler removed so the clause can perform the same
+  effect. Each clause must therefore call its continuation exactly once, as the
+  last thing it does, and may perform only ambient effects itself.
+
+Handlers for ambient effects are kept on a stack per effect: in the process
+dictionary on Erlang and in a module-level map on JavaScript. If the subject
+of an ambient handler yields another effect, its continuation reinstalls the
+handler when resumed.
+
 ### Typing rules (informal)
 
 Let the ambient effect `ε` be the effect row of the enclosing function.
@@ -266,6 +314,9 @@ ordinary higher-order Gleam functions.
 - **Functions stored in custom types are total** unless the type has an effect
   parameter, so `gleam/dynamic/decode` decoders can't perform effects.
 - **No `mask`, `finally`, `initially`, or named handlers** yet.
+- **Ambient handlers aren't removed if their subject crashes on Erlang**, as the
+  code generator can't emit `try ... after` yet. This only matters if the
+  process carries on after catching the crash.
 - **Effect annotations on anonymous functions** (`fn(x) -> a uses {E} { .. }`)
   are not supported yet; their effects are always inferred.
 - **Deep recursion through effectful code** uses stack on JavaScript, as each

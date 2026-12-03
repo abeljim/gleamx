@@ -1652,3 +1652,64 @@ function effectHandleResult(label, result, operations, ret) {
   }
   return new EffectYield(result.label, result.operation, result.args, resume);
 }
+
+// Ambient effects, such as printing, never need handling: an operation calls
+// the innermost handler for its effect, or its default implementation if
+// there is none. Handlers are kept on a stack per effect while their subject
+// runs, and their clauses run right where the operation is performed.
+
+const ambientHandlers = new Map();
+
+export function effectAmbient(label, operation, args, fallback) {
+  const handlers = ambientHandlers.get(label);
+  if (handlers === undefined || handlers.length === 0) return fallback(...args);
+  // The clause runs outside its own handler, so it can perform the same
+  // effect itself.
+  const operations = handlers.pop();
+  try {
+    return operations[operation](...args);
+  } finally {
+    handlers.push(operations);
+  }
+}
+
+export function effectHandleAmbient(label, body, operations, ret) {
+  return ambientResult(
+    label,
+    withAmbientHandler(label, operations, body),
+    operations,
+    ret,
+  );
+}
+
+function withAmbientHandler(label, operations, fun) {
+  let handlers = ambientHandlers.get(label);
+  if (handlers === undefined) {
+    handlers = [];
+    ambientHandlers.set(label, handlers);
+  }
+  const depth = handlers.length;
+  handlers.push(operations);
+  try {
+    return fun();
+  } finally {
+    handlers.length = depth;
+  }
+}
+
+function ambientResult(label, result, operations, ret) {
+  if (result instanceof EffectYield) {
+    // The subject yielded another effect: when resumed, the rest of it runs
+    // with this handler installed again.
+    const continuation = result.continuation;
+    return new EffectYield(result.label, result.operation, result.args, (x) =>
+      ambientResult(
+        label,
+        withAmbientHandler(label, operations, () => continuation(x)),
+        operations,
+        ret,
+      ),
+    );
+  }
+  return ret === undefined ? result : ret(result);
+}

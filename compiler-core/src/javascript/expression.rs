@@ -547,6 +547,42 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
                 effect,
                 operation,
                 arguments,
+                default: Some(default),
+                ..
+            } => {
+                // An ambient operation calls the innermost handler, or the
+                // default implementation if there is none.
+                self.tracker.effects_used = true;
+                let arguments = self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                    array(
+                        arena,
+                        arguments
+                            .iter()
+                            .map(|argument| this.wrap_expression(arena, argument)),
+                    )
+                });
+                let default = self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                    this.wrap_expression(arena, default)
+                });
+                docvec![
+                    arena,
+                    "effectAmbient(",
+                    eco_format!("\"{}\"", effect.runtime_name()).to_doc(arena),
+                    ", ",
+                    string(arena, operation),
+                    ", ",
+                    arguments,
+                    ", ",
+                    default,
+                    ")"
+                ]
+            }
+
+            TypedExpr::Perform {
+                effect,
+                operation,
+                arguments,
+                default: None,
                 ..
             } => {
                 self.tracker.effects_used = true;
@@ -599,9 +635,14 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
                     }),
                     None => "undefined".to_doc(arena),
                 };
+                let handle = if effect.ambient {
+                    "effectHandleAmbient("
+                } else {
+                    "effectHandle("
+                };
                 docvec![
                     arena,
-                    "effectHandle(",
+                    handle,
                     eco_format!("\"{}\"", effect.runtime_name()).to_doc(arena),
                     ", ",
                     body,

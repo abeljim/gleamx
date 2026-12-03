@@ -2691,11 +2691,28 @@ where
     // examples:
     //   get() -> s
     //   raise(message: String) -> a
+    //   @external(erlang, "io", "put_chars") print(text: String) -> Nil
     fn parse_effect_operation(&mut self) -> Result<Option<EffectOperation<()>>, ParseError> {
+        // Operations may only have `@external` attributes, which give the
+        // default implementation of an ambient effect's operation.
+        let mut attributes = Attributes::default();
+        let attributes_location = self.parse_attributes(&mut attributes)?;
         let start = match (&self.token0, &self.token1) {
             (Some((start, Token::Name { .. }, _)), Some((_, Token::LeftParen, _))) => *start,
-            _ => return Ok(None),
+            _ => match attributes_location {
+                Some(location) => {
+                    return parse_error(ParseErrorType::ExpectedFunctionDefinition, location);
+                }
+                None => return Ok(None),
+            },
         };
+        if let Some(location) = attributes_location
+            && (attributes.target.is_some()
+                || attributes.deprecated.is_deprecated()
+                || attributes.internal != InternalAttribute::Missing)
+        {
+            return parse_error(ParseErrorType::UnknownAttribute, location);
+        }
         let documentation = self.take_documentation(start);
         let (name_start, name, name_end) = self.expect_name(IncorrectNamePosition::Function)?;
         let _ = self.expect_one(&Token::LeftParen)?;
@@ -2714,6 +2731,8 @@ where
 
         Ok(Some(EffectOperation {
             location: SrcSpan::new(start, return_annotation.location().end),
+            external_erlang: attributes.external_erlang,
+            external_javascript: attributes.external_javascript,
             name,
             name_location: SrcSpan::new(name_start, name_end),
             arguments,

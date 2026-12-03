@@ -16,7 +16,13 @@ fn trip(x, y, f) {
 
 
 ----- COMPILED JAVASCRIPT
-import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+import {
+  effectPerform,
+  effectBind,
+  effectHandle,
+  effectAmbient,
+  effectHandleAmbient,
+} from "../gleam.mjs";
 
 function trip(x, y, f) {
   let z = f();

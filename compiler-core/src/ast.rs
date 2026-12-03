@@ -1460,6 +1460,9 @@ impl<T> EffectDefinition<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectOperation<T> {
     pub location: SrcSpan,
+    /// The default implementation of an ambient effect's operation.
+    pub external_erlang: Option<(EcoString, EcoString, SrcSpan)>,
+    pub external_javascript: Option<(EcoString, EcoString, SrcSpan)>,
     pub name: EcoString,
     pub name_location: SrcSpan,
     pub arguments: Vec<Arg<T>>,

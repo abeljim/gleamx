@@ -66,3 +66,46 @@ gleamx@handle_result(Label, Result, Operations, Return) ->
         _ ->
             Return(Result)
     end.
+
+gleamx@ambient(Label, Operation, Arguments, Default) ->
+    Key = {'$gleamx_handlers', Label},
+    case erlang:get(Key) of
+        [Operations | Outer] ->
+            erlang:put(Key, Outer),
+            Result = erlang:apply(maps:get(Operation, Operations), Arguments),
+            erlang:put(Key, [Operations | Outer]),
+            Result;
+
+        _ ->
+            erlang:apply(Default, Arguments)
+    end.
+
+gleamx@handle_ambient(Label, Body, Operations, Return) ->
+    gleamx@ambient_result(Label, gleamx@with_handler(Label, Operations, Body), Operations, Return).
+
+gleamx@with_handler(Label, Operations, Fun) ->
+    Key = {'$gleamx_handlers', Label},
+    Previous = case erlang:get(Key) of
+        undefined ->
+            [];
+
+        Handlers ->
+            Handlers
+    end,
+    erlang:put(Key, [Operations | Previous]),
+    Result = Fun(),
+    erlang:put(Key, Previous),
+    Result.
+
+gleamx@ambient_result(Label, Result, Operations, Return) ->
+    case Result of
+        {'$gleamx_yield', Other, Operation, Arguments, K} ->
+            {'$gleamx_yield', Other, Operation, Arguments, fun(X) ->
+                gleamx@ambient_result(Label, gleamx@with_handler(Label, Operations, fun() ->
+                    K(X)
+                end), Operations, Return)
+            end};
+
+        _ ->
+            Return(Result)
+    end.

@@ -25,7 +25,14 @@ pub fn go(x, wibble) {
 
 
 ----- COMPILED JAVASCRIPT
-import { makeError, effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+import {
+  makeError,
+  effectPerform,
+  effectBind,
+  effectHandle,
+  effectAmbient,
+  effectHandleAmbient,
+} from "../gleam.mjs";
 
 const FILEPATH = "src/module.gleam";
 

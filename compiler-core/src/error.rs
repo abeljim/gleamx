@@ -3584,6 +3584,31 @@ the effects of the enclosing function."
             }
         }
 
+        TypeError::PartiallyAmbientEffect {
+            location,
+            effect,
+            missing,
+        } => Diagnostic {
+            title: "Missing default implementations".into(),
+            text: wrap_format!(
+                "Some operations of `{effect}` have a default implementation and some \
+don't. An effect is ambient, needing no handler, only when every operation \
+has one. These have none: {}.",
+                missing.iter().map(|name| format!("`{name}`")).join(", ")
+            ),
+            hint: Some("Add `@external` to every operation, or to none of them.".into()),
+            level: Level::Error,
+            location: Some(Location {
+                label: Label {
+                    text: None,
+                    span: *location,
+                },
+                path: path.clone(),
+                src: src.clone(),
+                extra_labels: vec![],
+            }),
+        },
+
         TypeError::InvalidHandler { location, problem } => {
             let (text, label) = match problem {
                 crate::type_::error::HandlerProblem::NotAnOperation { name } => (
@@ -3624,6 +3649,14 @@ Nest one `handle` expression inside another to handle both."
 followed by the continuation, so {expected} in all, but this clause binds {given}."
                     ),
                     format!("Expected {expected} arguments, got {given}"),
+                ),
+                crate::type_::error::HandlerProblem::AmbientNotTailResumptive { operation } => (
+                    wrap_format!(
+                        "`{operation}` belongs to an ambient effect, whose handlers run \
+where the operation is performed. Each clause must call its continuation \
+exactly once, as the last thing it does."
+                    ),
+                    "Must end by resuming".to_string(),
                 ),
                 crate::type_::error::HandlerProblem::NoOperations => (
                     wrap(

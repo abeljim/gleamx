@@ -16,7 +16,13 @@ fn pair(f) {
 
 
 ----- COMPILED JAVASCRIPT
-import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+import {
+  effectPerform,
+  effectBind,
+  effectHandle,
+  effectAmbient,
+  effectHandleAmbient,
+} from "../gleam.mjs";
 
 function pair(f) {
   let x = f();

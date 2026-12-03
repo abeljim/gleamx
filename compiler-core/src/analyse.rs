@@ -1645,6 +1645,25 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             }
         }
 
+        // An effect whose operations all have default implementations is
+        // ambient: it never needs handling.
+        let has_default = |operation: &EffectOperation<()>| {
+            operation.external_erlang.is_some() || operation.external_javascript.is_some()
+        };
+        let ambient = !operations.is_empty() && operations.iter().all(has_default);
+        let without_default = operations
+            .iter()
+            .filter(|operation| !has_default(operation))
+            .map(|operation| operation.name.clone())
+            .collect_vec();
+        if !ambient && without_default.len() < operations.len() {
+            self.problems.error(Error::PartiallyAmbientEffect {
+                location: *location,
+                effect: name.clone(),
+                missing: without_default,
+            });
+        }
+
         let mut hydrator = Hydrator::new();
         let parameters = self.make_type_vars(parameters, &mut hydrator, environment);
         let constructor = EffectConstructor {
@@ -1662,6 +1681,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 .collect(),
             documentation: documentation.as_ref().map(|(_, doc)| doc.clone()),
             deprecation: deprecation.clone(),
+            ambient,
         };
         environment.names.named_type_in_scope(
             environment.current_module.clone(),
@@ -1700,6 +1720,8 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         for operation in &effect.operations {
             let EffectOperation {
                 location,
+                external_erlang,
+                external_javascript,
                 name,
                 name_location,
                 arguments,
@@ -1802,7 +1824,18 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 effects.clone(),
             );
 
-            let implementations = Implementations::supporting_all();
+            // An ambient operation runs on the targets its default supports.
+            let implementations = if constructor.ambient {
+                Implementations {
+                    gleam: false,
+                    can_run_on_erlang: external_erlang.is_some(),
+                    can_run_on_javascript: external_javascript.is_some(),
+                    uses_erlang_externals: external_erlang.is_some(),
+                    uses_javascript_externals: external_javascript.is_some(),
+                }
+            } else {
+                Implementations::supporting_all()
+            };
             let variant = ValueConstructorVariant::ModuleFn {
                 documentation: documentation.as_ref().map(|(_, doc)| doc.clone()),
                 name: name.clone(),
@@ -1839,11 +1872,68 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 },
             );
 
+            // The default implementation of an ambient operation is a private
+            // external function, called when no handler is active.
+            let default = constructor.ambient.then(|| {
+                let default_name = eco_format!("{name}$default");
+                let strip = |external: &Option<(EcoString, EcoString, SrcSpan)>| {
+                    external
+                        .as_ref()
+                        .map(|(module, function, _)| (module.clone(), function.clone()))
+                };
+                let default_type = fn_(
+                    typed_arguments.iter().map(|a| a.type_.clone()).collect(),
+                    return_type.clone(),
+                );
+                functions.push(TypedFunction {
+                    location: *location,
+                    body_start: None,
+                    end_position: location.end,
+                    name: Some((*name_location, default_name.clone())),
+                    arguments: typed_arguments.clone(),
+                    body: vec![],
+                    publicity: Publicity::Private,
+                    deprecation: Deprecation::NotDeprecated,
+                    return_annotation: Some(return_annotation.clone()),
+                    return_type: return_type.clone(),
+                    effects_annotation: None,
+                    effects: type_::effects::total(),
+                    documentation: None,
+                    external_erlang: external_erlang.clone(),
+                    external_javascript: external_javascript.clone(),
+                    implementations,
+                    purity: Purity::Impure,
+                });
+                Box::new(TypedExpr::Var {
+                    location: *location,
+                    constructor: ValueConstructor {
+                        publicity: Publicity::Private,
+                        deprecation: Deprecation::NotDeprecated,
+                        type_: default_type,
+                        variant: ValueConstructorVariant::ModuleFn {
+                            name: default_name.clone(),
+                            field_map: None,
+                            module: environment.current_module.clone(),
+                            arity: arguments.len(),
+                            location: *location,
+                            documentation: None,
+                            implementations,
+                            external_erlang: strip(external_erlang),
+                            external_javascript: strip(external_javascript),
+                            purity: Purity::Impure,
+                            effectful_copy: false,
+                        },
+                    },
+                    name: default_name,
+                })
+            });
+
             let perform = TypedExpr::Perform {
                 location: *location,
                 type_: return_type.clone(),
                 effect: label.clone(),
                 operation: name.clone(),
+                default,
                 arguments: typed_arguments
                     .iter()
                     .map(|argument| {

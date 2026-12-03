@@ -58,6 +58,13 @@ impl FlatRow {
         self.labels.is_empty() && self.tail.is_none()
     }
 
+    /// The row without its ambient effects, which never yield to a handler
+    /// and so don't affect how code is compiled.
+    pub fn without_ambient(mut self) -> Self {
+        self.labels.retain(|label| !label.ambient);
+        self
+    }
+
     pub fn is_closed(&self) -> bool {
         self.tail.is_none()
     }
@@ -108,14 +115,14 @@ pub fn is_total(row: &Arc<Type>) -> bool {
 /// Whether a row is a bare variable: code with these effects performs only
 /// what its callers let it, and is total when they are.
 pub fn is_polymorphic(row: &Arc<Type>) -> bool {
-    let row = flatten(row);
+    let row = flatten(row).without_ambient();
     row.labels.is_empty() && row.tail.is_some()
 }
 
 /// Whether a row is total once the variables in `total_variables` are taken
 /// to be the empty row.
 pub fn is_total_given(row: &Arc<Type>, total_variables: &HashSet<u64>) -> bool {
-    let row = flatten(row);
+    let row = flatten(row).without_ambient();
     row.labels.is_empty()
         && row.tail_id().is_none_or(|id| total_variables.contains(&id))
         && (row.tail.is_none() || row.tail_id().is_some())
@@ -184,6 +191,17 @@ pub fn unify_rows(one: Arc<Type>, other: Arc<Type>) -> Result<(), UnifyError> {
     // A tail can only be extended if it is an unbound variable.
     let one_extensible = one_row.tail.as_ref().is_some_and(is_unbound);
     let other_extensible = other_row.tail.as_ref().is_some_and(is_unbound);
+
+    // Ambient effects never need handling, so a row that can't be extended
+    // with one simply doesn't mention it: code that prints may be used where
+    // total code is expected.
+    let mut missing_from_one = missing_from_one;
+    if !one_extensible {
+        missing_from_one.retain(|label| !label.ambient);
+    }
+    if !other_extensible {
+        missing_from_other.retain(|label| !label.ambient);
+    }
 
     if !missing_from_one.is_empty() && !one_extensible {
         return Err(mismatch());

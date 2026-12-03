@@ -194,6 +194,9 @@ pub enum TypedExpr {
         effect: EffectLabel,
         operation: EcoString,
         arguments: Vec<Self>,
+        /// For an operation of an ambient effect, the function implementing
+        /// it when no handler is active.
+        default: Option<Box<Self>>,
     },
 
     /// Produced by effect lowering, never by the type checker. Evaluates

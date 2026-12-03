@@ -261,6 +261,8 @@ impl<'a, 'doc> Generator<'a> {
             self.register_prelude_usage(arena, &mut imports, "effectPerform", None);
             self.register_prelude_usage(arena, &mut imports, "effectBind", None);
             self.register_prelude_usage(arena, &mut imports, "effectHandle", None);
+            self.register_prelude_usage(arena, &mut imports, "effectAmbient", None);
+            self.register_prelude_usage(arena, &mut imports, "effectHandleAmbient", None);
         }
 
         if self.tracker.int_remainder_used {

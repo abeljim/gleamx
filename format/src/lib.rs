@@ -1995,6 +1995,10 @@ impl<'a, 'doc> Formatter<'a> {
             };
             let comments = self.pop_comments(operation.location.start);
             let doc_comments = self.doc_comments(arena, operation.location.start);
+            let attributes = AttributesPrinter::new()
+                .set_external_erlang(&operation.external_erlang)
+                .set_external_javascript(&operation.external_javascript)
+                .to_doc(arena);
             let arguments = operation
                 .arguments
                 .iter()
@@ -2002,6 +2006,7 @@ impl<'a, 'doc> Formatter<'a> {
                 .collect_vec();
             let signature = docvec![
                 arena,
+                attributes,
                 operation.name.clone(),
                 self.wrap_arguments(
                     arena,

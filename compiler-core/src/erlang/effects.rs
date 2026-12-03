@@ -17,12 +17,296 @@ pub const YIELD_TAG: &str = "$gleamx_yield";
 pub const BIND: &str = "gleamx@bind";
 pub const HANDLE: &str = "gleamx@handle";
 const HANDLE_RESULT: &str = "gleamx@handle_result";
+pub const AMBIENT: &str = "gleamx@ambient";
+pub const HANDLE_AMBIENT: &str = "gleamx@handle_ambient";
+const AMBIENT_RESULT: &str = "gleamx@ambient_result";
+const WITH_HANDLER: &str = "gleamx@with_handler";
+/// The process dictionary holds a stack of handlers for each ambient effect
+/// under `{'$gleamx_handlers', Label}`.
+const HANDLERS_KEY: &str = "$gleamx_handlers";
 
 /// Generate the helper functions. Call this at the module's top level.
 pub fn effect_helpers<Output>(builder: &mut impl ErlangBuilder<Output>) {
     bind(builder);
     handle(builder);
     handle_result(builder);
+    ambient(builder);
+    handle_ambient(builder);
+    with_handler(builder);
+    ambient_result(builder);
+}
+
+/// `Key = {'$gleamx_handlers', Label}`
+fn handlers_key<Output>(builder: &mut impl ErlangBuilder<Output>, location: SrcSpan) {
+    builder.match_operator(location);
+    builder.variable_pattern(location, "Key");
+    let tuple = builder.start_tuple(location);
+    builder.atom_expression(location, HANDLERS_KEY);
+    builder.variable(location, "Label");
+    builder.end_tuple(tuple);
+}
+
+/// `erlang:put(Key, <value>)`
+fn put_handlers<Output, Builder: ErlangBuilder<Output>>(
+    builder: &mut Builder,
+    location: SrcSpan,
+    value: impl FnOnce(&mut Builder),
+) {
+    let put = builder.start_remote_call(location, ErlangModuleName::erlang(), "put");
+    builder.variable(location, "Key");
+    value(builder);
+    builder.end_call(put);
+}
+
+/// Performs an operation of an ambient effect. The innermost handler's clause
+/// runs right here, with that handler removed so the clause can perform the
+/// same effect itself.
+///
+/// ```erl
+/// 'gleamx@ambient'(Label, Operation, Arguments, Default) ->
+///     Key = {'$gleamx_handlers', Label},
+///     case erlang:get(Key) of
+///         [Operations | Outer] ->
+///             erlang:put(Key, Outer),
+///             Result = erlang:apply(maps:get(Operation, Operations), Arguments),
+///             erlang:put(Key, [Operations | Outer]),
+///             Result;
+///         _ ->
+///             erlang:apply(Default, Arguments)
+///     end.
+/// ```
+fn ambient<Output>(builder: &mut impl ErlangBuilder<Output>) {
+    let location = SrcSpan::default();
+    let function = builder.start_function(
+        location,
+        AMBIENT,
+        4,
+        [
+            (location, "Label"),
+            (location, "Operation"),
+            (location, "Arguments"),
+            (location, "Default"),
+        ],
+    );
+    handlers_key(builder, location);
+
+    let case = builder.start_case(location);
+    let get = builder.start_remote_call(location, ErlangModuleName::erlang(), "get");
+    builder.variable(location, "Key");
+    builder.end_call(get);
+    let case = builder.end_case_subject(case);
+
+    let clause = builder.start_case_clause(location);
+    builder.cons_list_pattern(location);
+    builder.variable_pattern(location, "Operations");
+    builder.variable_pattern(location, "Outer");
+    let clause = builder.end_clause_pattern(clause);
+    let clause = builder.end_clause_guards(clause);
+    put_handlers(builder, location, |builder| {
+        builder.variable(location, "Outer")
+    });
+    builder.match_operator(location);
+    builder.variable_pattern(location, "Result");
+    let apply = builder.start_remote_call(location, ErlangModuleName::erlang(), "apply");
+    {
+        let get = builder.start_remote_call(location, ErlangModuleName::maps(), "get");
+        builder.variable(location, "Operation");
+        builder.variable(location, "Operations");
+        builder.end_call(get);
+    }
+    builder.variable(location, "Arguments");
+    builder.end_call(apply);
+    put_handlers(builder, location, |builder| {
+        builder.cons_list(location);
+        builder.variable(location, "Operations");
+        builder.variable(location, "Outer");
+    });
+    builder.variable(location, "Result");
+    builder.end_clause_body(clause);
+
+    let clause = builder.start_case_clause(location);
+    builder.variable_pattern(location, "_");
+    let clause = builder.end_clause_pattern(clause);
+    let clause = builder.end_clause_guards(clause);
+    let apply = builder.start_remote_call(location, ErlangModuleName::erlang(), "apply");
+    builder.variable(location, "Default");
+    builder.variable(location, "Arguments");
+    builder.end_call(apply);
+    builder.end_clause_body(clause);
+
+    builder.end_case(case);
+    builder.end_function(function);
+}
+
+/// ```erl
+/// 'gleamx@handle_ambient'(Label, Body, Operations, Return) ->
+///     'gleamx@ambient_result'(
+///         Label, 'gleamx@with_handler'(Label, Operations, Body), Operations, Return
+///     ).
+/// ```
+fn handle_ambient<Output>(builder: &mut impl ErlangBuilder<Output>) {
+    let location = SrcSpan::default();
+    let function = builder.start_function(
+        location,
+        HANDLE_AMBIENT,
+        4,
+        [
+            (location, "Label"),
+            (location, "Body"),
+            (location, "Operations"),
+            (location, "Return"),
+        ],
+    );
+    let call = local_call(builder, location, AMBIENT_RESULT);
+    builder.variable(location, "Label");
+    {
+        let with = local_call(builder, location, WITH_HANDLER);
+        builder.variable(location, "Label");
+        builder.variable(location, "Operations");
+        builder.variable(location, "Body");
+        builder.end_call(with);
+    }
+    builder.variable(location, "Operations");
+    builder.variable(location, "Return");
+    builder.end_call(call);
+    builder.end_function(function);
+}
+
+/// Runs `Fun` with a handler for `Label` installed.
+///
+/// ```erl
+/// 'gleamx@with_handler'(Label, Operations, Fun) ->
+///     Key = {'$gleamx_handlers', Label},
+///     Previous = case erlang:get(Key) of undefined -> []; Handlers -> Handlers end,
+///     erlang:put(Key, [Operations | Previous]),
+///     Result = Fun(),
+///     erlang:put(Key, Previous),
+///     Result.
+/// ```
+fn with_handler<Output>(builder: &mut impl ErlangBuilder<Output>) {
+    let location = SrcSpan::default();
+    let function = builder.start_function(
+        location,
+        WITH_HANDLER,
+        3,
+        [
+            (location, "Label"),
+            (location, "Operations"),
+            (location, "Fun"),
+        ],
+    );
+    handlers_key(builder, location);
+
+    builder.match_operator(location);
+    builder.variable_pattern(location, "Previous");
+    let case = builder.start_case(location);
+    let get = builder.start_remote_call(location, ErlangModuleName::erlang(), "get");
+    builder.variable(location, "Key");
+    builder.end_call(get);
+    let case = builder.end_case_subject(case);
+    let clause = builder.start_case_clause(location);
+    builder.atom_pattern(location, "undefined");
+    let clause = builder.end_clause_pattern(clause);
+    let clause = builder.end_clause_guards(clause);
+    builder.empty_list(location);
+    builder.end_clause_body(clause);
+    let clause = builder.start_case_clause(location);
+    builder.variable_pattern(location, "Handlers");
+    let clause = builder.end_clause_pattern(clause);
+    let clause = builder.end_clause_guards(clause);
+    builder.variable(location, "Handlers");
+    builder.end_clause_body(clause);
+    builder.end_case(case);
+
+    put_handlers(builder, location, |builder| {
+        builder.cons_list(location);
+        builder.variable(location, "Operations");
+        builder.variable(location, "Previous");
+    });
+    builder.match_operator(location);
+    builder.variable_pattern(location, "Result");
+    let call = builder.start_call(location);
+    builder.variable(location, "Fun");
+    let call = builder.end_called_expression(call);
+    builder.end_call(call);
+    put_handlers(builder, location, |builder| {
+        builder.variable(location, "Previous")
+    });
+    builder.variable(location, "Result");
+    builder.end_function(function);
+}
+
+/// The subject of an ambient handler may yield other effects. When resumed,
+/// the rest of the subject runs with the handler installed again.
+///
+/// ```erl
+/// 'gleamx@ambient_result'(Label, Result, Operations, Return) ->
+///     case Result of
+///         {'$gleamx_yield', Other, Operation, Arguments, K} ->
+///             {'$gleamx_yield', Other, Operation, Arguments, fun(X) ->
+///                 'gleamx@ambient_result'(
+///                     Label,
+///                     'gleamx@with_handler'(Label, Operations, fun() -> K(X) end),
+///                     Operations,
+///                     Return
+///                 )
+///             end};
+///         _ ->
+///             Return(Result)
+///     end.
+/// ```
+fn ambient_result<Output>(builder: &mut impl ErlangBuilder<Output>) {
+    let location = SrcSpan::default();
+    let function = builder.start_function(
+        location,
+        AMBIENT_RESULT,
+        4,
+        [
+            (location, "Label"),
+            (location, "Result"),
+            (location, "Operations"),
+            (location, "Return"),
+        ],
+    );
+    let case = builder.start_case(location);
+    builder.variable(location, "Result");
+    let case = builder.end_case_subject(case);
+
+    let clause = builder.start_case_clause(location);
+    yield_pattern(builder, location, "Other");
+    let clause = builder.end_clause_pattern(clause);
+    let clause = builder.end_clause_guards(clause);
+    extended_yield(builder, location, "Other", |builder| {
+        let call = local_call(builder, location, AMBIENT_RESULT);
+        builder.variable(location, "Label");
+        {
+            let with = local_call(builder, location, WITH_HANDLER);
+            builder.variable(location, "Label");
+            builder.variable(location, "Operations");
+            let resume = builder.start_anonymous_function::<&str>(location, []);
+            apply_continuation(builder, location);
+            builder.end_function(resume);
+            builder.end_call(with);
+        }
+        builder.variable(location, "Operations");
+        builder.variable(location, "Return");
+        builder.end_call(call);
+    });
+    builder.end_clause_body(clause);
+
+    let clause = builder.start_case_clause(location);
+    builder.variable_pattern(location, "_");
+    let clause = builder.end_clause_pattern(clause);
+    let clause = builder.end_clause_guards(clause);
+    let call = builder.start_call(location);
+    builder.variable(location, "Return");
+    let call = builder.end_called_expression(call);
+    builder.variable(location, "Result");
+    builder.end_call(call);
+    builder.end_clause_body(clause);
+
+    builder.end_case(case);
+    builder.end_function(function);
 }
 
 /// `fun(Effect@value) -> Effect@value end`

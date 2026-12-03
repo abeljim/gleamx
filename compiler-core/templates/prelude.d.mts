@@ -184,3 +184,17 @@ export function effectHandle(
   operations: Record<string, (...args: any[]) => any>,
   ret: ((value: any) => any) | undefined,
 ): any;
+
+export function effectAmbient(
+  label: string,
+  operation: string,
+  args: any[],
+  fallback: (...args: any[]) => any,
+): any;
+
+export function effectHandleAmbient(
+  label: string,
+  body: () => any,
+  operations: Record<string, (...args: any[]) => any>,
+  ret: ((value: any) => any) | undefined,
+): any;

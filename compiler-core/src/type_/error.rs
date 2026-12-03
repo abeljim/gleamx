@@ -289,6 +289,13 @@ pub enum Error {
         performed: Arc<Type>,
     },
 
+    /// Some but not all operations of an effect have default implementations.
+    PartiallyAmbientEffect {
+        location: SrcSpan,
+        effect: EcoString,
+        missing: Vec<EcoString>,
+    },
+
     /// A `handle` expression is not well formed.
     InvalidHandler {
         location: SrcSpan,
@@ -1475,6 +1482,7 @@ impl Error {
             | Error::UnknownEffect { location, .. }
             | Error::UnhandledEffects { location, .. }
             | Error::InvalidHandler { location, .. }
+            | Error::PartiallyAmbientEffect { location, .. }
             | Error::RecursiveType { location, .. }
             | Error::DuplicateName {
                 location_a: location,
@@ -2077,6 +2085,9 @@ pub enum HandlerProblem {
     },
     /// The handler has no operation clauses, so there is no effect to handle.
     NoOperations,
+    /// A clause for an ambient effect's operation doesn't end by resuming,
+    /// or resumes elsewhere too.
+    AmbientNotTailResumptive { operation: EcoString },
 }
 
 #[derive(Debug, PartialEq)]

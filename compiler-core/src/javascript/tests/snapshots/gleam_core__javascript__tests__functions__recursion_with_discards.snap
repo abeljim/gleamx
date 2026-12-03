@@ -10,7 +10,13 @@ pub fn main(f, _) {
 
 
 ----- COMPILED JAVASCRIPT
-import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+import {
+  effectPerform,
+  effectBind,
+  effectHandle,
+  effectAmbient,
+  effectHandleAmbient,
+} from "../gleam.mjs";
 
 export function main(loop$f, _) {
   while (true) {

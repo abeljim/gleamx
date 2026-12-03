@@ -145,6 +145,8 @@ pub struct EffectLabel {
     pub module: EcoString,
     pub name: EcoString,
     pub arguments: Vec<Arc<Type>>,
+    /// See `EffectConstructor::ambient`.
+    pub ambient: bool,
 }
 
 impl EffectLabel {
@@ -1194,6 +1196,10 @@ pub struct EffectConstructor {
     pub operations: Vec<EffectOperationInfo>,
     pub documentation: Option<EcoString>,
     pub deprecation: Deprecation,
+    /// Whether every operation has a default implementation, given with
+    /// `@external`. Ambient effects never need handling: unhandled operations
+    /// run their default. See "Ambient effects" in `EFFECTS.md`.
+    pub ambient: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1215,6 +1221,7 @@ impl EffectConstructor {
             module: self.module.clone(),
             name: self.name.clone(),
             arguments,
+            ambient: self.ambient,
         }
     }
 }
