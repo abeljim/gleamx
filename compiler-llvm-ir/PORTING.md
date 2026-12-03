@@ -275,3 +275,18 @@ Per region:
 Not in phase 1:
 
 - Roc additions (including `Comdat`) are not ported yet.
+
+Phase 2, `intrinsic.rs`:
+
+- `Intrinsic.signatures` (an `EnumArray`) is `Intrinsic::signature`, an
+  exhaustive `match` whose arms are promoted `&'static IntrinsicSignature`
+  constants (marked `#[rustfmt::skip]` to keep upstream's one-param-per-line
+  layout). The `memory` and `align` payloads are the private consts
+  `MEMORY_ALL_NONE`, `MEMORY_ARGMEM_READWRITE`, ..., `ALIGN_4` because
+  `AttributeMemory::all` and `Alignment::fromByteUnits` are not `const fn`;
+  a test pins each against the Zig expression. `scripts/check_intrinsics.py`
+  cross-checks the enum and the table against `Builder.zig`.
+- `getIntrinsic`: the `BufferFirstAllocator` stack buffer is dropped; unset
+  `param_types` start as `Type::NONE` instead of `undefined`; the anonymous
+  `attributes` struct is the fn-local `GetIntrinsicAttributes` (its `deinit` is
+  `Drop`).
