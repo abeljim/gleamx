@@ -4,6 +4,7 @@ members = [
   "gleam-bin",
   "compiler-cli",
   "compiler-core",
+  "compiler-llvm-ir",
   "compiler-wasm",
   "test-helpers-rs",
   "test-output",

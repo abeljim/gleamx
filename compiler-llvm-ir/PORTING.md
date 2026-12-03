@@ -1,0 +1,277 @@
+# Porting conventions for `compiler-llvm-ir`
+
+This crate is a full, faithful Rust port of the Zig compiler's LLVM IR builder
+(`std.zig.llvm.Builder` from Zig 0.17.1, plus the additions Roc made in its
+vendored copy). Tracking issue: https://github.com/abeljim/gleamx/issues/1
+
+Everyone working on the port follows these rules so the pieces fit together
+without negotiation.
+
+## Sources
+
+| Role | Path (outside the repo, read-only) |
+|---|---|
+| Upstream Zig 0.17.1 (primary port source) | `../tools/upstream/{Builder,ir,bitcode_writer}.zig` |
+| Roc's vendored copy (source of Roc additions) | `../tools/roc-src/vendor/llvm_ir/` |
+| Merged reference (upstream + Roc additions), used by the oracle | `oracle/reference/` (in this crate) |
+| Zig 0.17.1 toolchain | `../tools/zig/zig` |
+
+Paths are relative to the repository root
+(`/home/abeljim/.t3/scratch/2026-12-03-https-github-com-abeljim-gleamx-ee82e43b/gleamx`).
+
+Port from **upstream** first; Roc additions are layered on afterwards
+(see `UPSTREAM.md`). Do not port from Roc's copy for anything upstream has:
+Roc deleted ~75 APIs that we keep.
+
+## Toolchain
+
+No global Rust toolchain is configured. Run cargo through nix:
+
+```sh
+nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#clippy -c cargo check -p compiler-llvm-ir
+```
+
+LLVM 22 tools (llvm-as, llvm-dis, llvm-bcanalyzer, opt, llc, clang):
+`nix shell nixpkgs#llvmPackages_22.llvm nixpkgs#llvmPackages_22.clang`.
+
+## Module layout
+
+`Builder.zig` is one file; in Rust it is split into modules under
+`src/builder/`, each holding the declarations (and `impl` blocks) for one region
+of the Zig file. Multiple `impl Builder { ... }` blocks across modules are fine.
+`src/builder/mod.rs` declares the `Builder` struct and re-exports every public
+item of every submodule flat (`pub use self::types::*;` etc.), so all code can
+refer to any item as `crate::builder::Name` or, inside `builder`, via
+`use super::*;`. This mirrors Zig's `Builder.Name` namespace.
+
+| Rust module | Upstream `Builder.zig` region |
+|---|---|
+| `builder/mod.rs` | file header fields (`gpa`…`metadata_string_bytes`), constants, `init`, `clearAndFree`, `deinit`, `finishModuleAsm` (9949-10180) |
+| `builder/target.rs` | `Options`, `subArchName`, `tripleForTarget`, and the Rust model of the `std.Target` subset they need (82-383) |
+| `builder/data_layout.rs` | `DataLayout` (383-863) |
+| `builder/string.rs` | `String`, string interning fns (`string`, `stringNull`, `stringIfExists`, `fmt`, `trailingString`, 863-937 + 10180-10233), `StrtabString` and its fns (3272-3381) |
+| `builder/opcodes.rs` | `BinaryOpcode`, `CastOpcode`, `CmpPredicate` (937-998), `FloatCondition` … `FastMathKind` (8306-8468) |
+| `builder/types.rs` | `Type` (998-1843), type constructor fns (10233-10307), private type helpers (12036-12380) |
+| `builder/attribute.rs` | `Attribute`, `Attributes`, `FunctionAttributes` (1843-2822), `attr`/`attrs`/`fnAttrs` (10307-10340), `attrGeneric` (12380-12404) |
+| `builder/global.rs` | `Linkage` … `CallConv` (2822-3272), `Global`, `Alias`, `Variable` (3381-3730), `addGlobal` … `addFunction` (10340-10465), `ensureUnusedGlobalCapacity` (12025), Roc `Comdat` |
+| `builder/intrinsic.rs` | `Intrinsic` (3730-5303), `getIntrinsic` (10465-10560) |
+| `builder/function.rs` | `Function` incl. `Instruction` (5303-6428), `DebugLocation` |
+| `builder/wip.rs` | `WipFunction` (6452-8306) |
+| `builder/constant.rs` | `Constant`, `Value` (8468-9197), const/value constructor fns and alignment forward references (10560-10918), private constant helpers incl. `convTag` (12404-13323) |
+| `builder/metadata.rs` | `Metadata` (9197-9949), metadata/debug fns (13323-14602) |
+| `builder/print.rs` | `dump`, `printToFile*`, `print`, `isValidIdentifier`, `printEscapedString`, `FormatFlags` (10918-12025, 16674-end) |
+| `builder/bitcode.rs` | `Producer`, `toBitcode` (14602-16674) |
+| `ir.rs` (+ `ir/` submodules if large) | `ir.zig` |
+| `bitcode_writer.rs` | `bitcode_writer.zig` |
+| `intern.rs` | shared interning helper (Rust-only, see below) |
+
+Line numbers refer to `../tools/upstream/Builder.zig`.
+
+## Naming
+
+- Zig `camelCase` functions → Rust `snake_case` (`fnType` → `fn_type`,
+  `getOrPutTypeNoExtraAssumeCapacity` → `get_or_put_type_no_extra_assume_capacity`).
+- Zig type names keep their names. **Nested Zig declarations are flattened by
+  concatenating the container path**: `Type.Item` → `TypeItem`,
+  `Function.Instruction.Tag` → `FunctionInstructionTag`,
+  `Metadata.Item.ExtraIndex` → `MetadataItemExtraIndex`,
+  `Function.Instruction.Cast.Signedness` → `FunctionInstructionCastSignedness`.
+  `ir.ModuleBlock.Variable` → `ir::ModuleBlockVariable`. Methods declared inside
+  a Zig container become inherent methods on the flattened Rust type.
+- Zig enum tags become `UpperCamelCase` variants. Tags that are not plain
+  identifiers (`@"llvm.memcpy"`, `@"call fast"`, `@"tail call"`, `@"fcmp oeq"`)
+  are converted by replacing every non-alphanumeric run with a word break
+  (`LlvmMemcpy`, `CallFast`, `TailCall`, `FcmpOeq`). Where Zig code relies on
+  `@tagName`, the Rust enum has `pub fn name(self) -> &'static str` returning the
+  exact Zig tag text. Where Zig iterates tags (`std.enums.values`,
+  `inline for (@typeInfo(T).@"enum".fields)`) provide `pub const ALL: &[Self]` in
+  declaration order.
+- Rust keywords as identifiers use a trailing underscore (`type_`, `fn_`,
+  `struct_`), not raw identifiers.
+
+## Representations
+
+- `enum(uN) { named..., _ }` (non-exhaustive index enums such as `Type`,
+  `String`, `Constant`, `Value`, `Global.Index`, `Function.Index`,
+  `Function.Instruction.Index`, `Block.Index`): a newtype
+  `#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+  #[repr(transparent)] pub struct Type(pub u32);` with associated consts for
+  each named tag (`Type::VOID`, `Type::I8`, `String::NONE`, `Constant::FALSE`),
+  using SCREAMING_SNAKE of the Zig tag. `@intFromEnum(x)` → `x.0`,
+  `@enumFromInt(n)` → `Type(n)`.
+- Exhaustive `enum(uN)` with explicit values (`Linkage`, `CallConv`, opcodes):
+  a Rust `#[repr(uN)]` fieldless enum (round width up to u8/u16/u32) with
+  `pub fn from_raw(u) -> Self` and `as` casts for the value. Keep the Zig bit
+  width as `pub const BITS: u32` when it feeds bitcode (`@bitSizeOf`).
+- `packed struct(uN)`: a Rust struct with ordinary fields **plus**
+  `pub fn to_bits(self) -> uN` and `pub fn from_bits(uN) -> Self` implementing
+  Zig's packed layout exactly (first field = least significant bits). Every
+  packed type gets a unit test pinning its layout. `@bitCast` between a packed
+  struct and an int goes through these.
+- `union(enum)` → Rust enum with data.
+- Odd-width ints (`u29`, `u5`) → the next Rust width; assert range where Zig
+  would `@intCast`.
+- `std.MultiArrayList(T)` → `Vec<T>` (same semantics, different memory layout).
+- `std.ArrayList(T)` → `Vec<T>`.
+- `std.array_hash_map.Auto(K, V)` with real keys → `indexmap::IndexMap<K, V>`
+  (insertion order, index access, `swap_remove`/`shift_remove` match Zig's
+  `swapRemove`/`orderedRemove`).
+- `std.array_hash_map.Auto(void, void)` used with `getOrPutAdapted` (interning
+  where the key lives in side tables) → `crate::intern::InternMap`, a thin
+  wrapper over `hashbrown::HashTable<u32>` whose callers pass a hash and an
+  equality closure over the index. Its index order is insertion order, exactly
+  like the Zig map. Hash values never affect output; any deterministic hasher is
+  fine.
+- `std.AutoHashMapUnmanaged` → `std::collections::HashMap` (only where its
+  iteration order is never observed; otherwise `IndexMap`).
+- `std.math.big.Limb` storage → `Vec<u64>` (always 64-bit limbs, independent of
+  host pointer width). Big-int formatting and arithmetic via `num-bigint`.
+- `Allocator.Error!T` → `T`. The port is infallible on allocation, like the rest
+  of the Gleam compiler. `ensureUnused*Capacity` calls become `reserve` calls
+  (keep them: they preserve the structure of the code). Keep the
+  `*_assume_capacity` functions as the holders of the logic, mirroring Zig, so
+  upstream diffs port mechanically; the public API is the non-`AssumeCapacity`
+  name.
+- `*Builder` / `*const Builder` parameters → `&mut Builder` / `&Builder`.
+  `WipFunction` holds `builder: &'a mut Builder`.
+- `std.Io.Writer` → `&mut dyn std::fmt::Write` (or a generic `W: fmt::Write`);
+  `Writer.Error` → `std::fmt::Error`. Zig custom formatters (`fmt(...)` returning
+  a `std.fmt.Alt`/formatter struct) → small structs implementing
+  `std::fmt::Display`. Text output must be byte-identical to Zig's.
+- `assert(...)` → `assert!(...)` (always checked). `unreachable` →
+  `unreachable!()`. `@panic` → `panic!`.
+- `anytype` parameters → generics or an enum/trait chosen per call site; keep
+  behaviour identical.
+- No `unsafe`.
+
+## What "done" means for any piece
+
+1. Every declaration and every function in the assigned region is ported,
+   including ones nothing currently calls. Nothing is skipped, stubbed, or
+   simplified. If something truly cannot be expressed, stop and report it.
+2. Behaviour, iteration order, and output are identical to the Zig source.
+3. Each ported Zig `test` block becomes a Rust `#[test]`.
+4. Doc comments (`///`, `//!`) are carried over. Every ported file starts with:
+
+   ```rust
+   //! <one line about the module>
+   //!
+   //! Ported from the Zig compiler's `lib/std/zig/llvm/<File>.zig` (Zig 0.17.1),
+   //! https://codeberg.org/ziglang/zig, MIT licensed. See `UPSTREAM.md`.
+   ```
+5. `cargo check -p compiler-llvm-ir` and
+   `cargo clippy -p compiler-llvm-ir -- -D warnings` pass, and
+   `cargo test -p compiler-llvm-ir` passes.
+
+## Phase 1 conventions (for phase 2)
+
+- Every Zig fn has exactly one Rust counterpart, marked either
+  `// zig: <File>.zig:<line> <zigName>` (fully ported) or with the body
+  `todo!("port: <File>.zig:<line> <zigName>")` (stub). Replace a stub's body
+  and add the marker when you port it. `PORT_INVENTORY.md` is generated from
+  these by `scripts/port_inventory.py ../../tools/upstream > PORT_INVENTORY.md`
+  (it fails on a missing, duplicated or misnamed marker).
+- `src/ir.rs` is generated by `scripts/gen_ir.py ../../tools/upstream/ir.zig`.
+- Helper macros: `crate::zig_enum!` (exhaustive enums: `BITS`, `ALL`,
+  `from_raw`, `name`), `crate::packed_struct!` (`to_bits`/`from_bits`,
+  `BITS`), `crate::extra_data!` (structs stored in extra arrays, field by
+  field in Zig order), `impl_extra_word_*!`, `impl_packed_newtype!`,
+  `crate::abbrev!` and `crate::block!` (bitcode records and blocks).
+- Anonymous Zig types are named by their container path plus the field name
+  (`Global.kind` → `GlobalKind`) or, for fn return types, plus the fn name and
+  `Result` (`Constant.unwrap` → `ConstantUnwrapResult`,
+  `getOrPutTypeNoExtraAssumeCapacity` → `GetOrPutTypeNoExtraAssumeCapacityResult`).
+- Zig file-private declarations are `pub(crate)` (raised to `pub` where
+  Rust's private-interface lint requires it). Zig top-level fns without a
+  Builder receiver are associated fns on `Builder`.
+- Zig field defaults are recorded as `/// Zig default: ...` doc comments (or a
+  `Default` impl when every field has one); call sites spell out all fields.
+
+## Deviations
+
+General:
+
+- `Builder.gpa`, `Options.allocator` and every `Allocator`/`Io` parameter are
+  dropped. `Options.target` has no default (`&builtin.target` has no Rust
+  equivalent). `deinit` consumes the builder; `clearAndFree` replaces each
+  collection with an empty one.
+- Rust-only modules not in the layout table: `src/packed.rs` (the
+  `PackedField` trait, `packed_struct!`, `zig_enum!`) and `scripts/`.
+- Zig models of `std` types the builder reads live next to their users:
+  `Target`, `TargetCpu`, `TargetCpuArch`, `TargetOsTag`, `TargetAbi`, ...,
+  `SemanticVersion`, `Endian` (target.rs), `SymbolVisibility` (global.rs),
+  `StdLangSignedness` (constant.rs). CPU features are a set of feature names
+  checked per arch family (`target.cpu.has(family, feature)`).
+- Digit tags `Constant.@"0"`/`@"1"` (and `Value`'s) are `ZERO`/`ONE`.
+- `Metadata.unused` (`enum(u1) { unused }`) is not a field; bit 31 of
+  `Metadata::to_bits` is always zero. Zig padding fields (`_: uN`) are named
+  `unused`/`_padding`.
+- Extra-array trails: `trail.next(len, T, ...)` returns `Vec<T>` (a copy) and
+  `nextMut` returns the raw `&mut [u32]` words, since `[u32]` cannot be viewed
+  as `[T]` without `unsafe`. Likewise fns that return `[]const T` views of an
+  extra array (`Type.functionParameters`, `Type.structFields`,
+  `Attributes.slice`, ...) return `Vec<T>`.
+- Interning hashes use `crate::intern::hash_of` (64-bit SipHash) instead of
+  truncated Wyhash. Distinct metadata nodes added with
+  `metadata_map.entries.addOneAssumeCapacity()` are never findable by lookup
+  (in Zig their stored hash is undefined).
+- Formatters: Zig format data holding a mutable `*Builder` (constants,
+  values, instruction indices) hold `RefCell<&mut Builder>`, and their `fmt`
+  takes `&mut Builder`; `Metadata.Formatter` keeps its mutable state in
+  `Cell`/`RefCell`. Fns taking a comptime format string plus arguments
+  (`fmt`, `strtabStringFmt`, `metadataStringFmt`) take `std::fmt::Arguments`.
+  Unquoted raw string output goes through `String::from_utf8_lossy` because
+  `fmt::Write` is UTF-8 only (escaped output is ASCII and unaffected).
+- Floating-point constants: f16 as `u16` bits, f80 and f128 as `u128` bit
+  patterns; `comptime_float` parameters are `f64`.
+- `dump`/`printToFile`/`printToFilePath` take `std::io::Write`/`Path` instead
+  of `Io.File`/`Io.Dir` and a buffer.
+
+Per region:
+
+- `bitcode_writer.rs`: `writeBits`/`writeVbr` take `u64` (all callers pass at
+  most 64 bits; zero-extension is Zig's widening to `BufType`), and
+  `BufType`/`bufValue` are `PackedField::to_packed`. `fixed_runtime: type` is
+  `WidthType` (`Type`, `FunctionAttributes`). `Error` is uninhabited.
+  `BlockWriter` holds `&mut BitcodeWriter`, so upstream's direct
+  `bitcode.writeBits` calls while a block is open become
+  `block.bitcode.write_bits`. `abbrevId` is the compile-time
+  `BlockAbbrev::ABBREV_ID`. The `get(param: anytype)` adapters are the
+  `Adapter` trait (one method per adapted type, identity defaults), and each
+  record field type knows its adapter method via `AbbrevValue`.
+- `ir.rs`: `@Int(.unsigned, @bitSizeOf(Builder.Alignment))` fields are `u8`,
+  `u28` is `u32`; `std.dwarf` literals are inlined (`LANG.C99` = 0x0c,
+  `TAG.base_type` = 0x24).
+- `data_layout.rs`: `PrimitiveSpec.Map` (keys compared by bit width) is
+  `IndexMap<u32, DataLayoutPrimitiveSpec>`; `default_*_specs` are associated
+  consts built from `Alignment` log2 literals (checked by a test).
+- `string.rs`: `stringNull` takes `&CStr`.
+- `attribute.rs`: the non-exhaustive `Attribute.Kind` is the newtype
+  `AttributeKind` with a `NAMED` table and `name()`; `ATTR_KIND` is
+  `AttributeKindAttrKind` (camel-case lint); `Attribute.none: noreturn` is
+  `None(Infallible)`; the `initializes` payload is `&'static [[u64; 2]]` so
+  `Attribute` stays `Copy`; `FunctionAttributes.Wip.finish` takes `&mut self`
+  to reproduce upstream's in-place sort of each map's values.
+- `global.rs`: `CallConv` (non-exhaustive `enum(u10)`) is a `u16` newtype with
+  a `NAMED` table and `name() -> Option<&str>`. The per-target `AddrSpace`
+  namespaces are unit structs with associated consts (`AddrSpaceX86::GS`;
+  `AddrSpace.x86_64` is the alias `AddrSpaceX8664`).
+- `intrinsic.rs`: `Intrinsic::name()` is the bare tag text (`"memcpy"`);
+  `getIntrinsic` adds the `llvm.` prefix. The `signatures` table is exposed as
+  the stub `Intrinsic::signature(self)`.
+- `function.rs`: `Function::new(global, strip)` fills in Zig's field defaults.
+- `types.rs`: the anonymous `kind: enum { abi, pref }` parameter of
+  `Type.alignment` is `TypeAlignmentKind`.
+- `metadata.rs`: `DIFlags`/`DISPFlags` fields are snake_case (`virtual_`);
+  their `format` prints the Zig names. `Formatter.fmt(node: anytype)` takes a
+  `MetadataFormatterFmtNode` enum.
+- `constant.rs`: `Value.typeOfWip` stays a stub; it needs `&mut Builder`
+  through a `&WipFunction`, which phase 2 must resolve (e.g. by taking
+  `&mut WipFunction`).
+- `global.rs`: Zig's `globals.setKey` (in `Global.Index.renameAssumeCapacity`) is
+  `IndexMap::replace_index`, which panics instead of corrupting the map if the
+  new name is already taken.
+
+Not in phase 1:
+
+- Roc additions (including `Comdat`) are not ported yet.

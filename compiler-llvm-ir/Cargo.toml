@@ -1,0 +1,20 @@
+[package]
+name = "compiler-llvm-ir"
+version = "1.13.0"
+edition = "2024"
+license-file = "LICENCE"
+description = "LLVM IR builder and bitcode writer, ported from the Zig compiler's std.zig.llvm.Builder"
+
+[lib]
+name = "gleam_llvm_ir"
+
+[dependencies]
+# Insertion-ordered maps, mirroring Zig's std.ArrayHashMap
+indexmap = "2"
+# Raw hash tables for adapted (index-keyed) interning, mirroring getOrPutAdapted
+hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
+# Arbitrary-precision integer constants (std.math.big.int)
+num-bigint = "0.4"
+
+[dev-dependencies]
+pretty_assertions.workspace = true
