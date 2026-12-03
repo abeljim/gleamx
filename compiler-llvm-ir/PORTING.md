@@ -323,3 +323,24 @@ Phase 2, `intrinsic.rs`:
   `param_types` start as `Type::NONE` instead of `undefined`; the anonymous
   `attributes` struct is the fn-local `GetIntrinsicAttributes` (its `deinit` is
   `Drop`).
+Phase 2, textual IR output (`print.rs` and the `format` fns):
+
+- `Metadata.Formatter` does not store its `builder`: `print` keeps using the
+  builder mutably while the formatter is alive. `MetadataFormatter` holds only
+  `need_comma` and `map`; `fmt`, `fmt_local`, `ref_unwrapped` and
+  `specialized` take the builder as a parameter, and
+  `MetadataFormatterFormatData` carries it as `builder: RefCell<&mut Builder>`
+  (so it is no longer `Copy`). `specialized` resolves every field's node
+  first, in field order, then prints, as upstream does.
+- `print` splits upstream's multi-argument `w.print` calls into consecutive
+  writes, since each value/constant formatter borrows the builder mutably.
+  Metadata nodes are still numbered (`refUnwrapped`) in upstream's order, so
+  the text is identical. The body of the loop over the formatter's map is the
+  private helper `print_metadata_map_entry`.
+- `print` clones each `Function` before printing it (upstream copies the
+  struct, whose slices still point into the builder); value formatting needs
+  `&mut Builder` while the instructions are read. Printing never changes a
+  function, so the snapshot is exact.
+- `printToFile` renders the whole module into a `String`, then writes and
+  flushes it (upstream streams through a 4000-byte buffer). `dump` writes to
+  the locked stderr and ignores errors.

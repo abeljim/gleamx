@@ -692,11 +692,247 @@ impl Type {
         self.is_sized_visited(&mut visited, builder)
     }
 
+    // zig: Builder.zig:1463 format
     pub(crate) fn format(
         data: TypeFormatData<'_>,
         w: &mut dyn std::fmt::Write,
     ) -> std::fmt::Result {
-        todo!("port: Builder.zig:1463 format")
+        assert!(data.type_ != Type::NONE);
+        let builder = data.builder;
+        if data.mode == TypeFormatDataMode::M {
+            let item = builder.type_items[data.type_.0 as usize];
+            match item.tag {
+                TypeTag::Simple => w.write_str(match TypeSimple::from_raw(item.data as u8) {
+                    TypeSimple::Void => "isVoid",
+                    TypeSimple::Half => "f16",
+                    TypeSimple::Bfloat => "bf16",
+                    TypeSimple::Float => "f32",
+                    TypeSimple::Double => "f64",
+                    TypeSimple::Fp128 => "f128",
+                    TypeSimple::X86Fp80 => "f80",
+                    TypeSimple::PpcFp128 => "ppcf128",
+                    TypeSimple::X86Amx => "x86amx",
+                    TypeSimple::X86Mmx => "x86mmx",
+                    TypeSimple::Label | TypeSimple::Token => unreachable!(),
+                    TypeSimple::Metadata => "Metadata",
+                })?,
+                kind @ (TypeTag::Function | TypeTag::VarargFunction) => {
+                    let mut extra = builder.type_extra_data_trail::<TypeFunction>(item.data);
+                    let params: Vec<Type> = extra.trail.next(extra.data.params_len, builder);
+                    write!(
+                        w,
+                        "f_{}",
+                        extra.data.ret.fmt(builder, TypeFormatDataMode::M)
+                    )?;
+                    for param in params {
+                        write!(w, "{}", param.fmt(builder, TypeFormatDataMode::M))?;
+                    }
+                    match kind {
+                        TypeTag::Function => {}
+                        TypeTag::VarargFunction => w.write_str("vararg")?,
+                        _ => unreachable!(),
+                    }
+                    w.write_char('f')?;
+                }
+                TypeTag::Integer => write!(w, "i{}", item.data)?,
+                TypeTag::Pointer => write!(w, "p{}", item.data)?,
+                TypeTag::Target => {
+                    let mut extra = builder.type_extra_data_trail::<TypeTarget>(item.data);
+                    let types: Vec<Type> = extra.trail.next(extra.data.types_len, builder);
+                    let ints: Vec<u32> = extra.trail.next(extra.data.ints_len, builder);
+                    write!(
+                        w,
+                        "t{}",
+                        std::string::String::from_utf8_lossy(
+                            extra.data.name.slice(builder).unwrap()
+                        )
+                    )?;
+                    for ty in types {
+                        write!(w, "_{}", ty.fmt(builder, TypeFormatDataMode::M))?;
+                    }
+                    for int in ints {
+                        write!(w, "_{int}")?;
+                    }
+                    w.write_char('t')?;
+                }
+                kind @ (TypeTag::Vector | TypeTag::ScalableVector) => {
+                    let extra = builder.type_extra_data::<TypeVector>(item.data);
+                    write!(
+                        w,
+                        "{}v{}{}",
+                        match kind {
+                            TypeTag::Vector => "",
+                            TypeTag::ScalableVector => "nx",
+                            _ => unreachable!(),
+                        },
+                        extra.len,
+                        extra.child.fmt(builder, TypeFormatDataMode::M),
+                    )?;
+                }
+                TypeTag::SmallArray => {
+                    let extra = builder.type_extra_data::<TypeVector>(item.data);
+                    write!(
+                        w,
+                        "a{}{}",
+                        extra.length(),
+                        extra.child.fmt(builder, TypeFormatDataMode::M)
+                    )?;
+                }
+                TypeTag::Array => {
+                    let extra = builder.type_extra_data::<TypeArray>(item.data);
+                    write!(
+                        w,
+                        "a{}{}",
+                        extra.length(),
+                        extra.child.fmt(builder, TypeFormatDataMode::M)
+                    )?;
+                }
+                TypeTag::Structure | TypeTag::PackedStructure => {
+                    let mut extra = builder.type_extra_data_trail::<TypeStructure>(item.data);
+                    let fields: Vec<Type> = extra.trail.next(extra.data.fields_len, builder);
+                    w.write_str("sl_")?;
+                    for field in fields {
+                        write!(w, "{}", field.fmt(builder, TypeFormatDataMode::M))?;
+                    }
+                    w.write_char('s')?;
+                }
+                TypeTag::NamedStructure => {
+                    let extra = builder.type_extra_data::<TypeNamedStructure>(item.data);
+                    w.write_str("s_")?;
+                    if let Some(id) = extra.id.slice(builder) {
+                        w.write_str(&std::string::String::from_utf8_lossy(id))?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        // `std.enums.tagName(Type, data.type)`.
+        if let Some(&(_, name)) = Type::NAMED.iter().find(|&&(ty, _)| ty == data.type_) {
+            return w.write_str(name);
+        }
+        let item = builder.type_items[data.type_.0 as usize];
+        match item.tag {
+            TypeTag::Simple => unreachable!(),
+            kind @ (TypeTag::Function | TypeTag::VarargFunction) => {
+                let mut extra = builder.type_extra_data_trail::<TypeFunction>(item.data);
+                let params: Vec<Type> = extra.trail.next(extra.data.params_len, builder);
+                if data.mode != TypeFormatDataMode::Gt {
+                    write!(
+                        w,
+                        "{} ",
+                        extra.data.ret.fmt(builder, TypeFormatDataMode::Percent)
+                    )?;
+                }
+                if data.mode != TypeFormatDataMode::Lt {
+                    w.write_char('(')?;
+                    for (index, param) in params.iter().enumerate() {
+                        if index > 0 {
+                            w.write_str(", ")?;
+                        }
+                        write!(w, "{}", param.fmt(builder, TypeFormatDataMode::Percent))?;
+                    }
+                    match kind {
+                        TypeTag::Function => {}
+                        TypeTag::VarargFunction => {
+                            if !params.is_empty() {
+                                w.write_str(", ")?;
+                            }
+                            w.write_str("...")?;
+                        }
+                        _ => unreachable!(),
+                    }
+                    w.write_char(')')?;
+                }
+            }
+            TypeTag::Integer => write!(w, "i{}", item.data)?,
+            TypeTag::Pointer => write!(w, "ptr{}", AddrSpace(item.data).fmt(b" "))?,
+            TypeTag::Target => {
+                let mut extra = builder.type_extra_data_trail::<TypeTarget>(item.data);
+                let types: Vec<Type> = extra.trail.next(extra.data.types_len, builder);
+                let ints: Vec<u32> = extra.trail.next(extra.data.ints_len, builder);
+                write!(w, "target({}", extra.data.name.fmt_q(builder))?;
+                for ty in types {
+                    write!(w, ", {}", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+                }
+                for int in ints {
+                    write!(w, ", {int}")?;
+                }
+                w.write_char(')')?;
+            }
+            kind @ (TypeTag::Vector | TypeTag::ScalableVector) => {
+                let extra = builder.type_extra_data::<TypeVector>(item.data);
+                write!(
+                    w,
+                    "<{}{} x {}>",
+                    match kind {
+                        TypeTag::Vector => "",
+                        TypeTag::ScalableVector => "vscale x ",
+                        _ => unreachable!(),
+                    },
+                    extra.len,
+                    extra.child.fmt(builder, TypeFormatDataMode::Percent),
+                )?;
+            }
+            TypeTag::SmallArray => {
+                let extra = builder.type_extra_data::<TypeVector>(item.data);
+                write!(
+                    w,
+                    "[{} x {}]",
+                    extra.length(),
+                    extra.child.fmt(builder, TypeFormatDataMode::Percent)
+                )?;
+            }
+            TypeTag::Array => {
+                let extra = builder.type_extra_data::<TypeArray>(item.data);
+                write!(
+                    w,
+                    "[{} x {}]",
+                    extra.length(),
+                    extra.child.fmt(builder, TypeFormatDataMode::Percent)
+                )?;
+            }
+            kind @ (TypeTag::Structure | TypeTag::PackedStructure) => {
+                let mut extra = builder.type_extra_data_trail::<TypeStructure>(item.data);
+                let fields: Vec<Type> = extra.trail.next(extra.data.fields_len, builder);
+                match kind {
+                    TypeTag::Structure => {}
+                    TypeTag::PackedStructure => w.write_char('<')?,
+                    _ => unreachable!(),
+                }
+                w.write_str("{ ")?;
+                for (index, field) in fields.iter().enumerate() {
+                    if index > 0 {
+                        w.write_str(", ")?;
+                    }
+                    write!(w, "{}", field.fmt(builder, TypeFormatDataMode::Percent))?;
+                }
+                w.write_str(" }")?;
+                match kind {
+                    TypeTag::Structure => {}
+                    TypeTag::PackedStructure => w.write_char('>')?,
+                    _ => unreachable!(),
+                }
+            }
+            TypeTag::NamedStructure => {
+                let extra = builder.type_extra_data::<TypeNamedStructure>(item.data);
+                if data.mode == TypeFormatDataMode::Percent {
+                    write!(w, "%{}", extra.id.fmt(builder))?;
+                } else {
+                    match extra.body {
+                        Type::NONE => w.write_str("opaque")?,
+                        _ => Type::format(
+                            TypeFormatData {
+                                type_: extra.body,
+                                builder,
+                                mode: data.mode,
+                            },
+                            w,
+                        )?,
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // zig: Builder.zig:1634 fmt

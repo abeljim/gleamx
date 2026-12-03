@@ -918,11 +918,32 @@ impl FunctionInstructionIndex {
         }
     }
 
+    // zig: Builder.zig:6123 format
     pub(crate) fn format(
         data: &FunctionInstructionIndexFormatData<'_>,
         w: &mut dyn std::fmt::Write,
     ) -> std::fmt::Result {
-        todo!("port: Builder.zig:6123 format")
+        let mut builder_ref = data.builder.borrow_mut();
+        let builder: &mut Builder = &mut builder_ref;
+        if data.flags.comma {
+            if data.instruction == FunctionInstructionIndex::NONE {
+                return Ok(());
+            }
+            w.write_char(',')?;
+        }
+        if data.flags.space {
+            if data.instruction == FunctionInstructionIndex::NONE {
+                return Ok(());
+            }
+            w.write_char(' ')?;
+        }
+        if data.flags.percent {
+            let ty = data.instruction.type_of(data.function, builder);
+            write!(w, "{} ", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+        }
+        assert!(data.instruction != FunctionInstructionIndex::NONE);
+        let name = data.instruction.name(data.function.ptr_const(builder));
+        write!(w, "%{}", name.fmt(builder))
     }
 
     // zig: Builder.zig:6141 fmt

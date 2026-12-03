@@ -559,8 +559,252 @@ impl Constant {
         }
     }
 
+    // zig: Builder.zig:8848 format
     pub(crate) fn format(data: &ConstantFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
-        todo!("port: Builder.zig:8848 format")
+        let mut builder_ref = data.builder.borrow_mut();
+        let builder: &mut Builder = &mut builder_ref;
+        if data.flags.comma {
+            if data.constant == Constant::NO_INIT {
+                return Ok(());
+            }
+            w.write_char(',')?;
+        }
+        if data.flags.space {
+            if data.constant == Constant::NO_INIT {
+                return Ok(());
+            }
+            w.write_char(' ')?;
+        }
+        if data.flags.percent {
+            let ty = data.constant.type_of(builder);
+            write!(w, "{} ", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+        }
+        assert!(data.constant != Constant::NO_INIT);
+        if let Some(name) = data.constant.tag_name() {
+            return w.write_str(name);
+        }
+        let percent = FormatFlags {
+            percent: true,
+            ..FormatFlags::default()
+        };
+        match data.constant.unwrap() {
+            ConstantUnwrapResult::Constant(constant) => {
+                let item = builder.constant_items[constant as usize];
+                match item.tag {
+                    tag @ (ConstantTag::PositiveInteger | ConstantTag::NegativeInteger) => {
+                        let extra =
+                            ConstantInteger::from_bits(builder.constant_limbs[item.data as usize]);
+                        let start = item.data as usize + ConstantInteger::LIMBS;
+                        let limbs = &builder.constant_limbs[start..][..extra.limbs_len as usize];
+                        let positive = match tag {
+                            ConstantTag::PositiveInteger => true,
+                            ConstantTag::NegativeInteger => false,
+                            _ => unreachable!(),
+                        };
+                        w.write_str(&format_big_int_decimal(limbs, positive))?;
+                    }
+                    tag @ (ConstantTag::Half | ConstantTag::Bfloat) => write!(
+                        w,
+                        "0x{}{:04X}",
+                        match tag {
+                            ConstantTag::Half => 'H',
+                            ConstantTag::Bfloat => 'R',
+                            _ => unreachable!(),
+                        },
+                        item.data
+                            >> match tag {
+                                ConstantTag::Half => 0,
+                                ConstantTag::Bfloat => 16,
+                                _ => unreachable!(),
+                            }
+                    )?,
+                    ConstantTag::Float => {
+                        write!(w, "0x{:016X}", float_repr_to_double_repr(item.data))?
+                    }
+                    ConstantTag::Double => {
+                        let extra = builder.constant_extra_data::<ConstantDouble>(item.data);
+                        write!(w, "0x{:08X}{:08X}", extra.hi, extra.lo)?;
+                    }
+                    tag @ (ConstantTag::Fp128 | ConstantTag::PpcFp128) => {
+                        let extra = builder.constant_extra_data::<ConstantFp128>(item.data);
+                        write!(
+                            w,
+                            "0x{}{:08X}{:08X}{:08X}{:08X}",
+                            match tag {
+                                ConstantTag::Fp128 => 'L',
+                                ConstantTag::PpcFp128 => 'M',
+                                _ => unreachable!(),
+                            },
+                            extra.lo_hi,
+                            extra.lo_lo,
+                            extra.hi_hi,
+                            extra.hi_lo,
+                        )?;
+                    }
+                    ConstantTag::X86Fp80 => {
+                        let extra = builder.constant_extra_data::<ConstantFp80>(item.data);
+                        write!(
+                            w,
+                            "0xK{:04X}{:08X}{:08X}",
+                            extra.hi, extra.lo_hi, extra.lo_lo
+                        )?;
+                    }
+                    tag @ (ConstantTag::Null
+                    | ConstantTag::None
+                    | ConstantTag::Zeroinitializer
+                    | ConstantTag::Undef
+                    | ConstantTag::Poison) => w.write_str(tag.name())?,
+                    tag @ (ConstantTag::Structure
+                    | ConstantTag::PackedStructure
+                    | ConstantTag::Array
+                    | ConstantTag::Vector) => {
+                        let mut extra =
+                            builder.constant_extra_data_trail::<ConstantAggregate>(item.data);
+                        let len = u32::try_from(extra.data.type_.aggregate_len(builder)).unwrap();
+                        let vals: Vec<Constant> = extra.trail.next(len, builder);
+                        w.write_str(match tag {
+                            ConstantTag::Structure => "{ ",
+                            ConstantTag::PackedStructure => "<{ ",
+                            ConstantTag::Array => "[",
+                            ConstantTag::Vector => "<",
+                            _ => unreachable!(),
+                        })?;
+                        for (index, val) in vals.into_iter().enumerate() {
+                            if index > 0 {
+                                w.write_str(", ")?;
+                            }
+                            write!(w, "{}", val.fmt(builder, percent))?;
+                        }
+                        w.write_str(match tag {
+                            ConstantTag::Structure => " }",
+                            ConstantTag::PackedStructure => " }>",
+                            ConstantTag::Array => "]",
+                            ConstantTag::Vector => ">",
+                            _ => unreachable!(),
+                        })?;
+                    }
+                    ConstantTag::Splat => {
+                        let extra = builder.constant_extra_data::<ConstantSplat>(item.data);
+                        let len = extra.type_.vector_len(builder);
+                        w.write_char('<')?;
+                        for index in 0..len {
+                            if index > 0 {
+                                w.write_str(", ")?;
+                            }
+                            write!(w, "{}", extra.value.fmt(builder, percent))?;
+                        }
+                        w.write_char('>')?;
+                    }
+                    ConstantTag::String => {
+                        write!(w, "c{}", String(item.data).fmt_q(builder))?;
+                    }
+                    tag @ ConstantTag::Blockaddress => {
+                        let extra = builder.constant_extra_data::<ConstantBlockAddress>(item.data);
+                        let function = extra.function.ptr_const(builder);
+                        let global = function.global;
+                        let block = extra.block.to_inst(function);
+                        write!(w, "{}({}, ", tag.name(), global.fmt(builder))?;
+                        write!(
+                            w,
+                            "{})",
+                            block.fmt(extra.function, builder, FormatFlags::default())
+                        )?;
+                    }
+                    tag @ (ConstantTag::DsoLocalEquivalent | ConstantTag::NoCfi) => {
+                        let function = FunctionIndex(item.data);
+                        write!(
+                            w,
+                            "{} {}",
+                            tag.name(),
+                            function.ptr_const(builder).global.fmt(builder)
+                        )?;
+                    }
+                    tag @ (ConstantTag::Trunc
+                    | ConstantTag::Ptrtoint
+                    | ConstantTag::Inttoptr
+                    | ConstantTag::Bitcast
+                    | ConstantTag::Addrspacecast) => {
+                        let extra = builder.constant_extra_data::<ConstantCast>(item.data);
+                        write!(w, "{} ({}", tag.name(), extra.val.fmt(builder, percent))?;
+                        write!(
+                            w,
+                            " to {})",
+                            extra.type_.fmt(builder, TypeFormatDataMode::Percent)
+                        )?;
+                    }
+                    tag @ (ConstantTag::Getelementptr | ConstantTag::GetelementptrInbounds) => {
+                        let mut extra =
+                            builder.constant_extra_data_trail::<ConstantGetElementPtr>(item.data);
+                        let indices: Vec<Constant> = extra
+                            .trail
+                            .next(extra.data.info.indices_len as u32, builder);
+                        write!(
+                            w,
+                            "{} ({}, ",
+                            tag.name(),
+                            extra.data.type_.fmt(builder, TypeFormatDataMode::Percent)
+                        )?;
+                        write!(w, "{}", extra.data.base.fmt(builder, percent))?;
+                        for index in indices {
+                            write!(w, ", {}", index.fmt(builder, percent))?;
+                        }
+                        w.write_char(')')?;
+                    }
+                    tag @ (ConstantTag::Add
+                    | ConstantTag::AddNsw
+                    | ConstantTag::AddNuw
+                    | ConstantTag::Sub
+                    | ConstantTag::SubNsw
+                    | ConstantTag::SubNuw
+                    | ConstantTag::Shl
+                    | ConstantTag::Xor) => {
+                        let extra = builder.constant_extra_data::<ConstantBinary>(item.data);
+                        write!(w, "{} ({}, ", tag.name(), extra.lhs.fmt(builder, percent))?;
+                        write!(w, "{})", extra.rhs.fmt(builder, percent))?;
+                    }
+                    tag @ (ConstantTag::Asm
+                    | ConstantTag::AsmSideeffect
+                    | ConstantTag::AsmAlignstack
+                    | ConstantTag::AsmSideeffectAlignstack
+                    | ConstantTag::AsmInteldialect
+                    | ConstantTag::AsmSideeffectInteldialect
+                    | ConstantTag::AsmAlignstackInteldialect
+                    | ConstantTag::AsmSideeffectAlignstackInteldialect
+                    | ConstantTag::AsmUnwind
+                    | ConstantTag::AsmSideeffectUnwind
+                    | ConstantTag::AsmAlignstackUnwind
+                    | ConstantTag::AsmSideeffectAlignstackUnwind
+                    | ConstantTag::AsmInteldialectUnwind
+                    | ConstantTag::AsmSideeffectInteldialectUnwind
+                    | ConstantTag::AsmAlignstackInteldialectUnwind
+                    | ConstantTag::AsmSideeffectAlignstackInteldialectUnwind) => {
+                        let extra = builder.constant_extra_data::<ConstantAssembly>(item.data);
+                        write!(
+                            w,
+                            "{} {}, {}",
+                            tag.name(),
+                            extra.assembly.fmt_q(builder),
+                            extra.constraints.fmt_q(builder),
+                        )?;
+                    }
+                }
+            }
+            ConstantUnwrapResult::Global(global) => write!(w, "{}", global.fmt(builder))?,
+        }
+        Ok(())
+    }
+
+    /// `std.enums.tagName(Constant, self)`: the name of a named tag, or `None`.
+    fn tag_name(self) -> Option<&'static str> {
+        match self {
+            Constant::FALSE => Some("false"),
+            Constant::TRUE => Some("true"),
+            Constant::ZERO => Some("0"),
+            Constant::ONE => Some("1"),
+            Constant::NONE => Some("none"),
+            Constant::NO_INIT => Some("no_init"),
+            _ => None,
+        }
     }
 
     // zig: Builder.zig:9114 fmt
@@ -638,8 +882,30 @@ impl Value {
         }
     }
 
+    // zig: Builder.zig:9176 format
     pub(crate) fn format(data: &ValueFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
-        todo!("port: Builder.zig:9176 format")
+        let mut builder_ref = data.builder.borrow_mut();
+        let builder: &mut Builder = &mut builder_ref;
+        match data.value.unwrap() {
+            ValueUnwrapResult::Instruction(instruction) => FunctionInstructionIndex::format(
+                &FunctionInstructionIndexFormatData {
+                    instruction,
+                    function: data.function,
+                    builder: RefCell::new(builder),
+                    flags: data.flags,
+                },
+                w,
+            ),
+            ValueUnwrapResult::Constant(constant) => Constant::format(
+                &ConstantFormatData {
+                    constant,
+                    builder: RefCell::new(builder),
+                    flags: data.flags,
+                },
+                w,
+            ),
+            ValueUnwrapResult::Metadata(_) => unreachable!(),
+        }
     }
 
     // zig: Builder.zig:9192 fmt
@@ -710,6 +976,58 @@ impl ConstantExtraDataTrail {
         self.index = trail.index;
         items
     }
+}
+
+/// `std.math.big.int.Const{ .limbs = limbs, .positive = positive }.toStringAlloc(_, 10, _)`:
+/// the decimal text of a big integer given as little-endian 64-bit magnitude
+/// limbs. Zero prints as `0` whatever its sign.
+pub(crate) fn format_big_int_decimal(limbs: &[u64], positive: bool) -> std::string::String {
+    let magnitude = num_bigint::BigUint::from_slice(
+        &limbs
+            .iter()
+            .flat_map(|&limb| [limb as u32, (limb >> 32) as u32])
+            .collect::<Vec<u32>>(),
+    );
+    let sign = if positive { Sign::Plus } else { Sign::Minus };
+    BigInt::from_biguint(sign, magnitude).to_string()
+}
+
+/// The `.float` case of `Constant.format`: re-encodes the bits of an `f32`
+/// as the bits of the `f64` with the same value (LLVM prints `float`
+/// constants as doubles). Denormals are normalized; infinities and NaNs keep
+/// their mantissa bits.
+fn float_repr_to_double_repr(bits: u32) -> u64 {
+    // `Float.Repr(f32)`: mantissa u23, exponent u8, sign u1.
+    let mantissa = bits & 0x7f_ffff;
+    let exponent = (bits >> 23) & 0xff;
+    let sign = bits >> 31;
+    // `@clz(repr.mantissa)` counts within the 23-bit field.
+    let denormal_shift: u32 = match exponent {
+        0 => (mantissa.leading_zeros() - (32 - 23)) + 1,
+        _ => 0,
+    };
+    // `std.math.shl(Mantissa64, ...)`: shifting by the bit count or more gives
+    // zero, and bits shifted past bit 51 are truncated.
+    let shift = 52 - 23 + denormal_shift;
+    let mantissa64: u64 = if shift >= 52 {
+        0
+    } else {
+        ((mantissa as u64) << shift) & ((1 << 52) - 1)
+    };
+    let exponent64: u64 = match exponent {
+        0 => {
+            if mantissa > 0 {
+                // `floatExponentMin(f32) + floatExponentMax(f64)` is -126 + 1023.
+                (897 - denormal_shift) as u64
+            } else {
+                0
+            }
+        }
+        0xff => 0x7ff,
+        // `floatExponentMax(f64) - floatExponentMax(f32)` is 1023 - 127.
+        _ => exponent as u64 + (1023 - 127),
+    };
+    (sign as u64) << 63 | exponent64 << 52 | mantissa64
 }
 
 /// Zig's normalized view of a big integer (`std.math.big.int.Const`): sign
