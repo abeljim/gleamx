@@ -2803,11 +2803,11 @@ impl Builder {
 }
 
 /// A differential check against Zig: loads builder states dumped by a Zig
-/// harness (each `<case>.dump` next to the `<case>.bc` that the reference
-/// builder's `toBitcode` wrote for it, see
-/// `tests/golden_bitcode/harness/run.sh`), runs `to_bitcode` on them and
-/// compares. This checks `to_bitcode` on every oracle case, including the
-/// ones `tests/golden_print.rs` does not transcribe.
+/// harness (each `<case>.dump` next to the `<case>.ll` and `<case>.bc` that
+/// the reference builder's `print` and `toBitcode` wrote for it, see
+/// `tests/golden_bitcode/harness/run.sh`), runs `print` and `to_bitcode` on
+/// them and compares. This checks both outputs on every oracle case (the
+/// text against `tests/golden/<case>.ll`), plus the harness's extra cases.
 #[cfg(test)]
 mod reference_dump {
     use super::*;
@@ -3157,7 +3157,22 @@ mod reference_dump {
         b
     }
 
-    /// Runs every case listed in `$TOBITCODE_DIFF_DIR/cases.txt`.
+    /// The line number (1-based) of the first line where `a` and `b` differ.
+    fn first_differing_line(a: &str, b: &str) -> usize {
+        let mut a_lines = a.split_inclusive('\n');
+        let mut b_lines = b.split_inclusive('\n');
+        let mut line = 1;
+        while a_lines.next() == b_lines.next() {
+            line += 1;
+        }
+        line
+    }
+
+    /// Runs every case listed in `$TOBITCODE_DIFF_DIR/cases.txt`: prints the
+    /// loaded builder and then writes its bitcode, in `oracle/main.zig`'s
+    /// order. The text is compared with `tests/golden/<case>.ll` when the case
+    /// has a golden (every oracle case), otherwise with the harness's
+    /// `<case>.ll`; the harness's `<case>.ll` must also match the golden.
     #[test]
     #[ignore = "needs TOBITCODE_DIFF_DIR (tests/golden_bitcode/harness/run.sh diff <dir>)"]
     fn reference_dumps() {
@@ -3168,12 +3183,42 @@ mod reference_dump {
         for case in cases.lines() {
             count += 1;
             let dump = std::fs::read_to_string(format!("{dir}/{case}.dump")).unwrap();
+            let reference_text = std::fs::read_to_string(format!("{dir}/{case}.ll")).unwrap();
+            let golden_text = std::fs::read_to_string(format!(
+                "{}/tests/golden/{case}.ll",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .ok();
             let golden = std::fs::read(format!("{dir}/{case}.bc")).unwrap();
             let result = std::panic::catch_unwind(|| {
                 let mut b = load(&dump);
-                BitcodeWriter::to_le_bytes(&b.to_bitcode(PRODUCER))
+                let mut text = std::string::String::new();
+                b.print(&mut text).unwrap();
+                (text, BitcodeWriter::to_le_bytes(&b.to_bitcode(PRODUCER)))
             });
-            match result {
+            let bytes = match result {
+                Ok((text, bytes)) => {
+                    if let Some(golden_text) = &golden_text
+                        && reference_text != *golden_text
+                    {
+                        failures.push(format!(
+                            "{case}: harness .ll differs from tests/golden/{case}.ll at line {}",
+                            first_differing_line(&reference_text, golden_text)
+                        ));
+                    }
+                    let expected_text = golden_text.as_ref().unwrap_or(&reference_text);
+                    if text != *expected_text {
+                        std::fs::write(format!("{dir}/{case}.rust.ll"), &text).unwrap();
+                        failures.push(format!(
+                            "{case}: .ll first differing line {}",
+                            first_differing_line(&text, expected_text)
+                        ));
+                    }
+                    Ok(bytes)
+                }
+                Err(err) => Err(err),
+            };
+            match bytes {
                 Ok(bytes) if bytes == golden => {}
                 Ok(bytes) => {
                     let index = bytes
@@ -3182,7 +3227,7 @@ mod reference_dump {
                         .position(|(a, b)| a != b)
                         .unwrap_or(bytes.len().min(golden.len()) / 4);
                     std::fs::write(format!("{dir}/{case}.rust.bc"), &bytes).unwrap();
-                    failures.push(format!("{case}: first differing word {index}"));
+                    failures.push(format!("{case}: .bc first differing word {index}"));
                 }
                 Err(_) => failures.push(format!("{case}: panicked")),
             }

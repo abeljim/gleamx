@@ -1,8 +1,9 @@
-//! Differential harness for the Rust `toBitcode` port: builds each oracle
-//! case (plus `extra.zig`) with the reference builder
+//! Differential harness for the Rust `print` and `toBitcode` port: builds
+//! each oracle case (plus `extra.zig`) with the reference builder
 //! (`oracle/reference/Builder.zig`: Zig 0.17.1 plus Roc's additions) and
-//! writes `<name>.bc` (reference toBitcode) and `<name>.dump` (the builder
-//! state toBitcode reads).
+//! writes `<name>.dump` (the builder state print and toBitcode read),
+//! `<name>.ll` (reference print) and `<name>.bc` (reference toBitcode).
+//! Like `oracle/main.zig`, it prints before writing the bitcode.
 
 const std = @import("std");
 const Builder = @import("reference/Builder.zig");
@@ -202,6 +203,8 @@ pub fn main(init: std.process.Init) !void {
             .sub_path = try std.fmt.bufPrint(&name_buf, "{s}.dump", .{case.name}),
             .data = aw.written(),
         });
+
+        try builder.printToFilePath(io, out_dir, try std.fmt.bufPrint(&name_buf, "{s}.ll", .{case.name}));
 
         const words = try builder.toBitcode(gpa, producer);
         defer gpa.free(words);

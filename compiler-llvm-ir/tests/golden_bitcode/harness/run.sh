@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Harnesses for `Builder::to_bitcode` built on the reference builder
-# (oracle/reference/Builder.zig: Zig 0.17.1 plus Roc's additions).
+# Harnesses for `Builder::to_bitcode` and `Builder::print` built on the
+# reference builder (oracle/reference/Builder.zig: Zig 0.17.1 plus Roc's
+# additions).
 #
 #   run.sh goldens          rewrite tests/golden_bitcode/bc_*.{bc,ll}
 #                           (used by the `bc_*` unit tests in builder/bitcode.rs)
 #   run.sh diff <out dir>   build the oracle cases ($ORACLE_CASES, default
-#                           oracle/cases) plus extra.zig, writing <case>.bc and
-#                           <case>.dump (the builder state toBitcode reads);
-#                           then run
+#                           oracle/cases) plus extra.zig, writing <case>.dump
+#                           (the builder state print and toBitcode read),
+#                           <case>.ll and <case>.bc; then run
 #                           TOBITCODE_DIFF_DIR=<out dir> cargo test -p compiler-llvm-ir \
 #                             reference_dumps -- --ignored
 set -euo pipefail
