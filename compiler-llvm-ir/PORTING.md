@@ -275,3 +275,21 @@ Per region:
 Not in phase 1:
 
 - Roc additions (including `Comdat`) are not ported yet.
+
+Phase 2, `bitcode.rs` (`toBitcode`):
+
+- The local `ConstantAdapter`, `MetadataAdapter` and `FunctionAdapter` are
+  private structs implementing `bitcode_writer::Adapter`. Upstream's
+  `FunctionAdapter.getOffsetConstantIndex` reads a nonexistent
+  `adapter.constant_adapter` field (Zig never compiles it: no function block
+  record has a `Constant` field); the port uses
+  `metadata_adapter.constant_adapter`.
+- `typeOf` takes `&mut Builder`, so the operand types of `alloca`,
+  `indirectbr`, `switch` and `va_arg`, the debug value types, and the
+  metadata `constant` type are computed just before the adapter borrows the
+  builder, and each defined function is cloned before its block is written
+  (upstream iterates over copies of the `Function` structs). Output is
+  unchanged.
+- `std.math.big.int.Const.toInt` and `writeTwosComplement` (with its
+  `fitsInTwosComp` assertion) are reimplemented over the `u64` limbs; the
+  `std.dwarf.ATE`/`TAG` values are inlined.

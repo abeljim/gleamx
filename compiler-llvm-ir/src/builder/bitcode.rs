@@ -5,12 +5,410 @@
 
 use super::*;
 
+use indexmap::IndexSet;
+
+use crate::bitcode_writer::{AbbrevOp, Adapter, BitcodeWriter, BlockWriter};
+use crate::ir;
+use crate::ir::{
+    FixedMetadataKind, IdentificationBlock, IdentificationBlockEpoch, IdentificationBlockVersion,
+    ModuleBlock, ModuleBlockAlias, ModuleBlockConstantsBlock, ModuleBlockConstantsBlockAggregate,
+    ModuleBlockConstantsBlockBinary, ModuleBlockConstantsBlockBlockAddress,
+    ModuleBlockConstantsBlockCString, ModuleBlockConstantsBlockCast, ModuleBlockConstantsBlockCode,
+    ModuleBlockConstantsBlockDouble, ModuleBlockConstantsBlockDsoLocalEquivalentOrNoCfi,
+    ModuleBlockConstantsBlockFloat, ModuleBlockConstantsBlockFp80, ModuleBlockConstantsBlockFp128,
+    ModuleBlockConstantsBlockHalf, ModuleBlockConstantsBlockInteger, ModuleBlockConstantsBlockNull,
+    ModuleBlockConstantsBlockPoison, ModuleBlockConstantsBlockSetType,
+    ModuleBlockConstantsBlockString, ModuleBlockConstantsBlockUndef, ModuleBlockFunction,
+    ModuleBlockFunctionBlock, ModuleBlockFunctionBlockAlloca, ModuleBlockFunctionBlockAllocaFlags,
+    ModuleBlockFunctionBlockAtomicRmw, ModuleBlockFunctionBlockBinary,
+    ModuleBlockFunctionBlockBinaryExact, ModuleBlockFunctionBlockBinaryFast,
+    ModuleBlockFunctionBlockBinaryNoWrap, ModuleBlockFunctionBlockBinaryNoWrapFlags,
+    ModuleBlockFunctionBlockBrConditional, ModuleBlockFunctionBlockBrUnconditional,
+    ModuleBlockFunctionBlockCall, ModuleBlockFunctionBlockCallCallType,
+    ModuleBlockFunctionBlockCallFast, ModuleBlockFunctionBlockCallFastCallType,
+    ModuleBlockFunctionBlockCast, ModuleBlockFunctionBlockCmp, ModuleBlockFunctionBlockCmpFast,
+    ModuleBlockFunctionBlockCmpXchg, ModuleBlockFunctionBlockColdOperandBundle,
+    ModuleBlockFunctionBlockDebugLoc, ModuleBlockFunctionBlockDebugLocAgain,
+    ModuleBlockFunctionBlockDeclareBlocks, ModuleBlockFunctionBlockExtractElement,
+    ModuleBlockFunctionBlockExtractValue, ModuleBlockFunctionBlockFNeg,
+    ModuleBlockFunctionBlockFNegFast, ModuleBlockFunctionBlockFence,
+    ModuleBlockFunctionBlockGetElementPtr, ModuleBlockFunctionBlockIndirectBr,
+    ModuleBlockFunctionBlockInsertElement, ModuleBlockFunctionBlockInsertValue,
+    ModuleBlockFunctionBlockLoad, ModuleBlockFunctionBlockLoadAtomic,
+    ModuleBlockFunctionBlockMetadataAttachmentBlock,
+    ModuleBlockFunctionBlockMetadataAttachmentBlockAttachmentGlobalSingle,
+    ModuleBlockFunctionBlockMetadataAttachmentBlockAttachmentInstructionSingle,
+    ModuleBlockFunctionBlockMetadataBlock, ModuleBlockFunctionBlockMetadataBlockValue,
+    ModuleBlockFunctionBlockRet, ModuleBlockFunctionBlockRetVoid, ModuleBlockFunctionBlockSelect,
+    ModuleBlockFunctionBlockSelectFast, ModuleBlockFunctionBlockShuffleVector,
+    ModuleBlockFunctionBlockStore, ModuleBlockFunctionBlockStoreAtomic,
+    ModuleBlockFunctionBlockTruncNoWrap, ModuleBlockFunctionBlockTruncNoWrapFlags,
+    ModuleBlockFunctionBlockUnreachable, ModuleBlockFunctionBlockVaArg,
+    ModuleBlockFunctionBlockValueSymtabBlock, ModuleBlockFunctionBlockValueSymtabBlockBlockEntry,
+    ModuleBlockMetadataBlock, ModuleBlockMetadataBlockBasicType, ModuleBlockMetadataBlockCode,
+    ModuleBlockMetadataBlockCompileUnit, ModuleBlockMetadataBlockCompositeType,
+    ModuleBlockMetadataBlockConstant, ModuleBlockMetadataBlockDerivedType,
+    ModuleBlockMetadataBlockEnumerator, ModuleBlockMetadataBlockEnumeratorFlags,
+    ModuleBlockMetadataBlockExpression, ModuleBlockMetadataBlockFile,
+    ModuleBlockMetadataBlockGlobalDeclAttachment, ModuleBlockMetadataBlockGlobalVar,
+    ModuleBlockMetadataBlockGlobalVarExpression, ModuleBlockMetadataBlockLexicalBlock,
+    ModuleBlockMetadataBlockLocalVar, ModuleBlockMetadataBlockLocation,
+    ModuleBlockMetadataBlockName, ModuleBlockMetadataBlockNamedNode, ModuleBlockMetadataBlockNode,
+    ModuleBlockMetadataBlockParameter, ModuleBlockMetadataBlockStrings,
+    ModuleBlockMetadataBlockSubprogram, ModuleBlockMetadataBlockSubrange,
+    ModuleBlockMetadataBlockSubroutineType, ModuleBlockMetadataKindBlock,
+    ModuleBlockMetadataKindBlockKind, ModuleBlockOperandBundleTagsBlock,
+    ModuleBlockOperandBundleTagsBlockOperandBundleTag, ModuleBlockParamattrBlock,
+    ModuleBlockParamattrBlockEntry, ModuleBlockParamattrGroupBlock, ModuleBlockString,
+    ModuleBlockTypeBlock, ModuleBlockTypeBlockArray, ModuleBlockTypeBlockCode,
+    ModuleBlockTypeBlockFunction, ModuleBlockTypeBlockInteger, ModuleBlockTypeBlockNumEntry,
+    ModuleBlockTypeBlockOpaque, ModuleBlockTypeBlockPointer, ModuleBlockTypeBlockSimple,
+    ModuleBlockTypeBlockStructAnon, ModuleBlockTypeBlockStructName,
+    ModuleBlockTypeBlockStructNamed, ModuleBlockTypeBlockTarget, ModuleBlockTypeBlockVector,
+    ModuleBlockVariable, ModuleBlockVariableAddrSpaceAndIsConst, ModuleBlockVersion, StrtabBlock,
+    StrtabBlockBlob,
+};
+
 /// `Producer`: the IDENTIFICATION block's producer name and version.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Producer<'a> {
     pub name: &'a [u8],
     /// `std.SemanticVersion`; `toBitcode` reads only the numeric part.
     pub version: SemanticVersion,
+}
+
+/// `std.dwarf.ATE` values written by `toBitcode`.
+mod dw_ate {
+    pub const BOOLEAN: u32 = 0x02;
+    pub const FLOAT: u32 = 0x04;
+    pub const SIGNED: u32 = 0x05;
+    pub const UNSIGNED: u32 = 0x07;
+}
+
+/// `std.dwarf.TAG` values written by `toBitcode`.
+mod dw_tag {
+    pub const ARRAY_TYPE: u32 = 0x01;
+    pub const ENUMERATION_TYPE: u32 = 0x04;
+    pub const MEMBER: u32 = 0x0d;
+    pub const POINTER_TYPE: u32 = 0x0f;
+    pub const STRUCTURE_TYPE: u32 = 0x13;
+    pub const TYPEDEF: u32 = 0x16;
+    pub const UNION_TYPE: u32 = 0x17;
+}
+
+/// `ConstantAdapter`, a type local to upstream's `toBitcode`: maps constants
+/// to their value ids (globals first, then `constant_items`).
+#[derive(Clone, Copy)]
+struct ConstantAdapter<'a> {
+    builder: &'a Builder,
+    globals: &'a IndexSet<GlobalIndex>,
+}
+
+impl ConstantAdapter<'_> {
+    /// Upstream (local to `toBitcode`): `ConstantAdapter.getConstantIndex`.
+    fn get_constant_index(&self, constant: Constant) -> u32 {
+        match constant.unwrap() {
+            ConstantUnwrapResult::Constant(c) => c + self.num_globals(),
+            ConstantUnwrapResult::Global(global) => {
+                let index = self
+                    .globals
+                    .get_index_of(&global.unwrap(self.builder))
+                    .unwrap();
+                u32::try_from(index).unwrap()
+            }
+        }
+    }
+
+    /// Upstream (local to `toBitcode`): `ConstantAdapter.numConstants`.
+    fn num_constants(&self) -> u32 {
+        u32::try_from(self.globals.len() + self.builder.constant_items.len()).unwrap()
+    }
+
+    /// Upstream (local to `toBitcode`): `ConstantAdapter.numGlobals`.
+    fn num_globals(&self) -> u32 {
+        u32::try_from(self.globals.len()).unwrap()
+    }
+}
+
+/// Upstream (local to `toBitcode`): `ConstantAdapter.get`.
+impl Adapter for ConstantAdapter<'_> {
+    fn constant(&self, constant: Constant) -> u32 {
+        self.get_constant_index(constant)
+    }
+}
+
+/// `MetadataAdapter`, a type local to upstream's `toBitcode`: maps metadata
+/// to its id in the module-level METADATA block (strings first, then nodes),
+/// and constants as [`ConstantAdapter`] does.
+#[derive(Clone, Copy)]
+struct MetadataAdapter<'a> {
+    constant_adapter: ConstantAdapter<'a>,
+}
+
+impl MetadataAdapter<'_> {
+    /// Upstream (local to `toBitcode`): `MetadataAdapter.getMetadataIndex`.
+    fn get_metadata_index(&self, metadata: Metadata) -> u32 {
+        let builder = self.constant_adapter.builder;
+        let unwrapped_metadata = metadata.unwrap(builder);
+        match unwrapped_metadata.kind {
+            MetadataKind::String => unwrapped_metadata.index,
+            MetadataKind::Node => {
+                u32::try_from(builder.metadata_string_map.count()).unwrap()
+                    + unwrapped_metadata.index
+            }
+            MetadataKind::Forward | MetadataKind::Local => unreachable!(),
+        }
+    }
+
+    /// Upstream (local to `toBitcode`): `MetadataAdapter.getOptionalMetadataIndex`.
+    fn get_optional_metadata_index(&self, metadata: MetadataOptional) -> u32 {
+        match metadata.unwrap() {
+            Some(m) => 1 + self.get_metadata_index(m),
+            None => 0,
+        }
+    }
+}
+
+/// Upstream (local to `toBitcode`): `MetadataAdapter.get`.
+impl Adapter for MetadataAdapter<'_> {
+    fn metadata(&self, metadata: Metadata) -> u32 {
+        self.get_metadata_index(metadata)
+    }
+    fn metadata_optional(&self, metadata: MetadataOptional) -> u32 {
+        self.get_optional_metadata_index(metadata)
+    }
+    fn metadata_string(&self, metadata: MetadataString) -> u32 {
+        self.get_metadata_index(metadata.to_metadata())
+    }
+    fn metadata_string_optional(&self, metadata: MetadataStringOptional) -> u32 {
+        self.get_optional_metadata_index(metadata.to_metadata())
+    }
+    fn constant(&self, constant: Constant) -> u32 {
+        self.constant_adapter.get_constant_index(constant)
+    }
+}
+
+/// `FunctionAdapter`, a type local to upstream's `toBitcode`: maps values to
+/// relative value ids within a function block.
+#[derive(Clone, Copy)]
+struct FunctionAdapter<'a> {
+    metadata_adapter: MetadataAdapter<'a>,
+    func: &'a Function,
+    instruction_index: FunctionInstructionIndex,
+}
+
+impl FunctionAdapter<'_> {
+    /// Upstream (local to `toBitcode`): `FunctionAdapter.getValueIndex`.
+    fn get_value_index(&self, value: Value) -> u32 {
+        match value.unwrap() {
+            ValueUnwrapResult::Instruction(instruction) => {
+                instruction.value_index(self.func) + self.first_instr()
+            }
+            ValueUnwrapResult::Constant(constant) => self
+                .metadata_adapter
+                .constant_adapter
+                .get_constant_index(constant),
+            ValueUnwrapResult::Metadata(metadata) => {
+                let builder = self.metadata_adapter.constant_adapter.builder;
+                let unwrapped_metadata = metadata.unwrap(builder);
+                match unwrapped_metadata.kind {
+                    MetadataKind::String | MetadataKind::Node => {
+                        self.metadata_adapter.get_metadata_index(unwrapped_metadata)
+                    }
+                    MetadataKind::Forward => unreachable!(),
+                    MetadataKind::Local => u32::try_from(
+                        builder.metadata_string_map.count()
+                            + builder.metadata_map.count()
+                            + unwrapped_metadata.index as usize,
+                    )
+                    .unwrap(),
+                }
+            }
+        }
+    }
+
+    /// Upstream (local to `toBitcode`): `FunctionAdapter.getOffsetValueIndex`.
+    fn get_offset_value_index(&self, value: Value) -> u32 {
+        self.offset().wrapping_sub(self.get_value_index(value))
+    }
+
+    /// Upstream (local to `toBitcode`): `FunctionAdapter.getOffsetValueSignedIndex`.
+    fn get_offset_value_signed_index(&self, value: Value) -> i32 {
+        let signed_offset = i32::try_from(self.offset()).unwrap();
+        let signed_value = i32::try_from(self.get_value_index(value)).unwrap();
+        signed_offset - signed_value
+    }
+
+    /// Upstream (local to `toBitcode`): `FunctionAdapter.getOffsetConstantIndex`.
+    /// Upstream's body reads `adapter.constant_adapter`, a field
+    /// `FunctionAdapter` does not have; Zig never compiles it because no
+    /// function block record has a `Constant` field. This is the evident
+    /// intent: the constant adapter inside `metadata_adapter`.
+    fn get_offset_constant_index(&self, constant: Constant) -> u32 {
+        self.offset()
+            - self
+                .metadata_adapter
+                .constant_adapter
+                .get_constant_index(constant)
+    }
+
+    /// Upstream (local to `toBitcode`): `FunctionAdapter.offset`.
+    fn offset(&self) -> u32 {
+        self.instruction_index.value_index(self.func) + self.first_instr()
+    }
+
+    /// Upstream (local to `toBitcode`): `FunctionAdapter.firstInstr`.
+    fn first_instr(&self) -> u32 {
+        self.metadata_adapter.constant_adapter.num_constants()
+    }
+}
+
+/// Upstream (local to `toBitcode`): `FunctionAdapter.get`.
+impl Adapter for FunctionAdapter<'_> {
+    fn value(&self, value: Value) -> u32 {
+        self.get_offset_value_index(value)
+    }
+    fn constant(&self, constant: Constant) -> u32 {
+        self.get_offset_constant_index(constant)
+    }
+    fn function_attributes(&self, function_attributes: FunctionAttributes) -> u32 {
+        match function_attributes {
+            FunctionAttributes::NONE => 0,
+            _ => {
+                let builder = self.metadata_adapter.constant_adapter.builder;
+                u32::try_from(
+                    1 + builder
+                        .function_attributes_set
+                        .get_index_of(&function_attributes)
+                        .unwrap(),
+                )
+                .unwrap()
+            }
+        }
+    }
+}
+
+/// LLVM's signed VBR rotation (`emitSignedInt64`), written upstream as
+/// `@bitCast(if (val >= 0) val << 1 | 0 else -%val << 1 | 1)`.
+fn rotate_signed(val: i64) -> u64 {
+    (if val >= 0 {
+        val << 1
+    } else {
+        val.wrapping_neg() << 1 | 1
+    }) as u64
+}
+
+/// A `std.math.big.int.Const` view: little-endian magnitude limbs and a sign.
+#[derive(Clone, Copy)]
+struct BigIntConst<'a> {
+    limbs: &'a [u64],
+    positive: bool,
+}
+
+impl BigIntConst<'_> {
+    /// `eqlZero`.
+    fn eql_zero(self) -> bool {
+        self.limbs.iter().all(|&limb| limb == 0)
+    }
+
+    /// The number of significant bits of the magnitude (`bitCountAbs`).
+    fn bit_count_abs(self) -> usize {
+        match self.limbs.iter().rposition(|&limb| limb != 0) {
+            Some(i) => i * 64 + (64 - self.limbs[i].leading_zeros() as usize),
+            None => 0,
+        }
+    }
+
+    /// Whether the magnitude is a power of two.
+    fn is_power_of_two_abs(self) -> bool {
+        self.limbs.iter().map(|limb| limb.count_ones()).sum::<u32>() == 1
+    }
+
+    /// `fitsInTwosComp`.
+    fn fits_in_twos_comp(self, signed: bool, bit_count: usize) -> bool {
+        if self.eql_zero() {
+            return true;
+        }
+        if !signed && !self.positive {
+            return false;
+        }
+        let abs_bits = self.bit_count_abs();
+        if !signed {
+            abs_bits <= bit_count
+        } else if self.positive {
+            abs_bits < bit_count
+        } else {
+            abs_bits < bit_count || (abs_bits == bit_count && self.is_power_of_two_abs())
+        }
+    }
+
+    /// The magnitude's low 64 bits.
+    fn low_limb(self) -> u64 {
+        self.limbs.first().copied().unwrap_or(0)
+    }
+
+    /// `toInt(i64)`.
+    fn to_i64(self) -> Option<i64> {
+        if self.eql_zero() {
+            return Some(0);
+        }
+        if !self.fits_in_twos_comp(true, 64) {
+            return None;
+        }
+        let magnitude = self.low_limb();
+        Some(if self.positive {
+            magnitude as i64
+        } else {
+            (magnitude as i64).wrapping_neg()
+        })
+    }
+
+    /// `toInt(u64)`.
+    fn to_u64(self) -> Option<u64> {
+        if self.eql_zero() {
+            return Some(0);
+        }
+        if !self.fits_in_twos_comp(false, 64) {
+            return None;
+        }
+        Some(self.low_limb())
+    }
+
+    /// `toInt(u63)`.
+    fn to_u63(self) -> Option<u64> {
+        if self.eql_zero() {
+            return Some(0);
+        }
+        if !self.fits_in_twos_comp(false, 63) {
+            return None;
+        }
+        Some(self.low_limb())
+    }
+
+    /// `writeTwosComplement` into `out.len()` little-endian 64-bit limbs.
+    /// Asserts that the value fits, like upstream.
+    fn write_twos_complement(self, out: &mut [u64]) {
+        assert!(self.fits_in_twos_comp(!self.positive, out.len() * 64));
+        let mut carry = true;
+        for (limb_index, out_limb) in out.iter_mut().enumerate() {
+            let mut limb = self.limbs.get(limb_index).copied().unwrap_or(0);
+            if !self.positive {
+                let (sum, overflow) = (!limb).overflowing_add(carry as u64);
+                limb = sum;
+                carry = overflow;
+            }
+            *out_limb = limb;
+        }
+    }
+}
+
+/// The width of `ops[index]`, which must be an `array_fixed` op
+/// (`ops[index].array_fixed`).
+const fn array_fixed_width(ops: &[AbbrevOp], index: usize) -> u16 {
+    match ops[index] {
+        AbbrevOp::ArrayFixed(width) => width,
+        _ => panic!("not an array_fixed op"),
+    }
 }
 
 impl Builder {
@@ -21,7 +419,3115 @@ impl Builder {
     /// Upstream writes through `bitcode` directly while a block is open; in
     /// Rust that is `block.bitcode`, since the block writer borrows the
     /// `BitcodeWriter`.
+    // zig: Builder.zig:14607 toBitcode
     pub fn to_bitcode(&mut self, producer: Producer<'_>) -> Vec<u32> {
-        todo!("port: Builder.zig:14607 toBitcode")
+        let mut bitcode = BitcodeWriter::init([
+            crate::bitcode_writer::log2_int_ceil(self.type_items.len()) as u16,
+            crate::bitcode_writer::log2_int_ceil(1 + self.function_attributes_set.len()) as u16,
+        ]);
+
+        // Write LLVM IR magic
+        bitcode.write_bits(ir::MAGIC as u64, 32);
+
+        let mut record: Vec<u64> = Vec::new();
+
+        // IDENTIFICATION_BLOCK
+        {
+            let mut identification_block = bitcode.enter_top_block::<IdentificationBlock>();
+
+            let mut producer_str = producer.name.to_vec();
+            producer_str.extend_from_slice(
+                format!(
+                    " {}.{}.{}",
+                    producer.version.major, producer.version.minor, producer.version.patch
+                )
+                .as_bytes(),
+            );
+
+            identification_block.write_abbrev(&IdentificationBlockVersion {
+                string: &producer_str,
+            });
+            identification_block.write_abbrev(&IdentificationBlockEpoch { epoch: 0 });
+
+            identification_block.end();
+        }
+
+        // MODULE_BLOCK
+        {
+            let mut module_block = bitcode.enter_top_block::<ModuleBlock>();
+
+            module_block.write_abbrev(&ModuleBlockVersion {});
+
+            if let Some(triple) = self.target_triple.slice(self) {
+                module_block.write_abbrev(&ModuleBlockString {
+                    code: 2,
+                    string: triple,
+                });
+            }
+
+            if let Some(data_layout) = self.data_layout.string_repr.slice(self) {
+                module_block.write_abbrev(&ModuleBlockString {
+                    code: 3,
+                    string: data_layout,
+                });
+            }
+
+            if let Some(source_filename) = self.source_filename.slice(self) {
+                module_block.write_abbrev(&ModuleBlockString {
+                    code: 16,
+                    string: source_filename,
+                });
+            }
+
+            if !self.module_asm.is_empty() {
+                module_block.write_abbrev(&ModuleBlockString {
+                    code: 4,
+                    string: &self.module_asm,
+                });
+            }
+
+            // TYPE_BLOCK
+            {
+                let mut type_block = module_block.enter_sub_block::<ModuleBlockTypeBlock>(true);
+
+                type_block.write_abbrev(&ModuleBlockTypeBlockNumEntry {
+                    num: u32::try_from(self.type_items.len()).unwrap(),
+                });
+
+                for (i, &item) in self.type_items.iter().enumerate() {
+                    let ty = Type(u32::try_from(i).unwrap());
+
+                    match item.tag {
+                        TypeTag::Simple => type_block.write_abbrev(&ModuleBlockTypeBlockSimple {
+                            code: ModuleBlockTypeBlockCode::from_raw(
+                                u8::try_from(item.data).unwrap(),
+                            ),
+                        }),
+                        TypeTag::Integer => type_block
+                            .write_abbrev(&ModuleBlockTypeBlockInteger { width: item.data }),
+                        kind @ (TypeTag::Structure | TypeTag::PackedStructure) => {
+                            let is_packed = match kind {
+                                TypeTag::Structure => false,
+                                TypeTag::PackedStructure => true,
+                                _ => unreachable!(),
+                            };
+                            let mut extra = self.type_extra_data_trail::<TypeStructure>(item.data);
+                            let types = extra.trail.next::<Type>(extra.data.fields_len, self);
+                            type_block.write_abbrev(&ModuleBlockTypeBlockStructAnon {
+                                is_packed,
+                                types: &types,
+                            });
+                        }
+                        TypeTag::NamedStructure => {
+                            let extra = self.type_extra_data::<TypeNamedStructure>(item.data);
+                            type_block.write_abbrev(&ModuleBlockTypeBlockStructName {
+                                string: extra.id.slice(self).unwrap(),
+                            });
+
+                            match extra.body {
+                                Type::NONE => {
+                                    type_block.write_abbrev(&ModuleBlockTypeBlockOpaque {})
+                                }
+                                _ => {
+                                    let real_struct = self.type_items[extra.body.0 as usize];
+                                    let is_packed = match real_struct.tag {
+                                        TypeTag::Structure => false,
+                                        TypeTag::PackedStructure => true,
+                                        _ => unreachable!(),
+                                    };
+
+                                    let mut real_extra = self
+                                        .type_extra_data_trail::<TypeStructure>(real_struct.data);
+                                    let types = real_extra
+                                        .trail
+                                        .next::<Type>(real_extra.data.fields_len, self);
+                                    type_block.write_abbrev(&ModuleBlockTypeBlockStructNamed {
+                                        is_packed,
+                                        types: &types,
+                                    });
+                                }
+                            }
+                        }
+                        TypeTag::Array | TypeTag::SmallArray => {
+                            type_block.write_abbrev(&ModuleBlockTypeBlockArray {
+                                len: ty.aggregate_len(self) as u64,
+                                child: ty.child_type(self),
+                            })
+                        }
+                        TypeTag::Vector | TypeTag::ScalableVector => {
+                            type_block.write_abbrev(&ModuleBlockTypeBlockVector {
+                                len: ty.aggregate_len(self) as u64,
+                                child: ty.child_type(self),
+                            })
+                        }
+                        TypeTag::Pointer => type_block.write_abbrev(&ModuleBlockTypeBlockPointer {
+                            addr_space: ty.pointer_addr_space(self),
+                        }),
+                        TypeTag::Target => {
+                            let mut extra = self.type_extra_data_trail::<TypeTarget>(item.data);
+                            type_block.write_abbrev(&ModuleBlockTypeBlockStructName {
+                                string: extra.data.name.slice(self).unwrap(),
+                            });
+
+                            let types = extra.trail.next::<Type>(extra.data.types_len, self);
+                            let ints = extra.trail.next::<u32>(extra.data.ints_len, self);
+
+                            type_block.write_abbrev(&ModuleBlockTypeBlockTarget {
+                                num_types: extra.data.types_len,
+                                types: &types,
+                                ints: &ints,
+                            });
+                        }
+                        kind @ (TypeTag::Function | TypeTag::VarargFunction) => {
+                            let is_vararg = match kind {
+                                TypeTag::Function => false,
+                                TypeTag::VarargFunction => true,
+                                _ => unreachable!(),
+                            };
+                            let mut extra = self.type_extra_data_trail::<TypeFunction>(item.data);
+                            let param_types = extra.trail.next::<Type>(extra.data.params_len, self);
+                            type_block.write_abbrev(&ModuleBlockTypeBlockFunction {
+                                is_vararg,
+                                return_type: extra.data.ret,
+                                param_types: &param_types,
+                            });
+                        }
+                    }
+                }
+
+                type_block.end();
+            }
+
+            // `attributes_set`: (attributes, index) pairs, in group id order.
+            let mut attributes_set: IndexSet<(Attributes, u32)> = IndexSet::new();
+
+            // PARAMATTR_GROUP_BLOCK
+            {
+                let mut paramattr_group_block =
+                    module_block.enter_sub_block::<ModuleBlockParamattrGroupBlock>(true);
+
+                for &func_attributes in self.function_attributes_set.keys() {
+                    for (i, attributes) in func_attributes.slice(self).into_iter().enumerate() {
+                        let attributes_slice = attributes.slice(self);
+                        if attributes_slice.is_empty() {
+                            continue;
+                        }
+
+                        let (attr_gop_index, inserted) =
+                            attributes_set.insert_full((attributes, u32::try_from(i).unwrap()));
+
+                        if !inserted {
+                            continue;
+                        }
+
+                        record.clear();
+                        record.reserve(2);
+
+                        record.push(attr_gop_index as u64);
+                        record.push(match i {
+                            0 => 0xffffffff,
+                            _ => i as u64 - 1,
+                        });
+
+                        for attr_index in attributes_slice {
+                            let kind = attr_index.get_kind(self);
+                            match attr_index.to_attribute(self) {
+                                Attribute::Zeroext
+                                | Attribute::Signext
+                                | Attribute::Noext
+                                | Attribute::Inreg
+                                | Attribute::Noalias
+                                | Attribute::Nocapture
+                                | Attribute::Nofree
+                                | Attribute::Nest
+                                | Attribute::Returned
+                                | Attribute::Nonnull
+                                | Attribute::Swiftself
+                                | Attribute::Swiftasync
+                                | Attribute::Swifterror
+                                | Attribute::Immarg
+                                | Attribute::Noundef
+                                | Attribute::Allocalign
+                                | Attribute::Allocptr
+                                | Attribute::Readnone
+                                | Attribute::Readonly
+                                | Attribute::Writeonly
+                                | Attribute::Writable
+                                | Attribute::DeadOnUnwind
+                                | Attribute::Alwaysinline
+                                | Attribute::Builtin
+                                | Attribute::Cold
+                                | Attribute::Convergent
+                                | Attribute::DisableSanitizerInstrumentation
+                                | Attribute::FnRetThunkExtern
+                                | Attribute::Hot
+                                | Attribute::Inlinehint
+                                | Attribute::Jumptable
+                                | Attribute::Minsize
+                                | Attribute::Naked
+                                | Attribute::Nobuiltin
+                                | Attribute::Nocallback
+                                | Attribute::Nodivergencesource
+                                | Attribute::Noduplicate
+                                | Attribute::Noimplicitfloat
+                                | Attribute::Noinline
+                                | Attribute::Nomerge
+                                | Attribute::Nonlazybind
+                                | Attribute::Noprofile
+                                | Attribute::Skipprofile
+                                | Attribute::Noredzone
+                                | Attribute::Noreturn
+                                | Attribute::Norecurse
+                                | Attribute::Willreturn
+                                | Attribute::Nosync
+                                | Attribute::Nounwind
+                                | Attribute::NosanitizeBounds
+                                | Attribute::NosanitizeCoverage
+                                | Attribute::NullPointerIsValid
+                                | Attribute::Optdebug
+                                | Attribute::Optforfuzzing
+                                | Attribute::Optnone
+                                | Attribute::Optsize
+                                | Attribute::ReturnsTwice
+                                | Attribute::Safestack
+                                | Attribute::SanitizeAddress
+                                | Attribute::SanitizeMemory
+                                | Attribute::SanitizeThread
+                                | Attribute::SanitizeHwaddress
+                                | Attribute::SanitizeMemtag
+                                | Attribute::SanitizeRealtime
+                                | Attribute::SanitizeRealtimeBlocking
+                                | Attribute::SanitizeAllocToken
+                                | Attribute::SpeculativeLoadHardening
+                                | Attribute::Speculatable
+                                | Attribute::Ssp
+                                | Attribute::Sspstrong
+                                | Attribute::Sspreq
+                                | Attribute::Strictfp
+                                | Attribute::DenormalFpenv
+                                | Attribute::NocfCheck
+                                | Attribute::Shadowcallstack
+                                | Attribute::Mustprogress
+                                | Attribute::Nooutline
+                                | Attribute::Nocreateundeforpoison => {
+                                    record.reserve(2);
+                                    record.push(0);
+                                    record.push(kind.0 as u64);
+                                }
+                                Attribute::Byval(ty)
+                                | Attribute::Byref(ty)
+                                | Attribute::Preallocated(ty)
+                                | Attribute::Inalloca(ty)
+                                | Attribute::Sret(ty)
+                                | Attribute::Elementtype(ty) => {
+                                    record.reserve(3);
+                                    record.push(6);
+                                    record.push(kind.0 as u64);
+                                    record.push(ty.0 as u64);
+                                }
+                                Attribute::Align(alignment) | Attribute::Alignstack(alignment) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record
+                                        .push(alignment.resolve(self).to_byte_units().unwrap_or(0));
+                                }
+                                Attribute::Captures(captures) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record.push(captures.to_bits() as u64);
+                                }
+                                Attribute::Dereferenceable(size)
+                                | Attribute::DereferenceableOrNull(size) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record.push(size as u64);
+                                }
+                                Attribute::Nofpclass(fpclass) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record.push(fpclass.to_bits() as u64);
+                                }
+                                Attribute::Initializes(_) => panic!("TODO"),
+                                Attribute::DeadOnReturn(_) => panic!("TODO"),
+                                Attribute::Range(_) => panic!("TODO"),
+                                Attribute::Allockind(allockind) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record.push(allockind.to_bits() as u64);
+                                }
+
+                                Attribute::Allocsize(allocsize) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record.push(allocsize.to_llvm().to_bits());
+                                }
+                                Attribute::Memory(memory) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record.push(memory.to_bits() as u64);
+                                }
+                                Attribute::Uwtable(uwtable) => {
+                                    if uwtable != AttributeUwTable::None {
+                                        record.reserve(3);
+                                        record.push(1);
+                                        record.push(kind.0 as u64);
+                                        record.push(uwtable as u64);
+                                    }
+                                }
+                                Attribute::VscaleRange(vscale_range) => {
+                                    record.reserve(3);
+                                    record.push(1);
+                                    record.push(kind.0 as u64);
+                                    record.push(vscale_range.to_llvm().to_bits());
+                                }
+                                Attribute::String(string_attr) => {
+                                    let string_attr_kind_slice =
+                                        string_attr.kind.slice(self).unwrap();
+                                    let string_attr_value_slice =
+                                        if string_attr.value != String::NONE {
+                                            Some(string_attr.value.slice(self).unwrap())
+                                        } else {
+                                            None
+                                        };
+
+                                    record.reserve(
+                                        2 + string_attr_kind_slice.len()
+                                            + match string_attr_value_slice {
+                                                Some(slice) => slice.len() + 1,
+                                                None => 0,
+                                            },
+                                    );
+                                    record.push(if string_attr.value == String::NONE {
+                                        3
+                                    } else {
+                                        4
+                                    });
+                                    for &c in string_attr.kind.slice(self).unwrap() {
+                                        record.push(c as u64);
+                                    }
+                                    record.push(0);
+                                    if let Some(slice) = string_attr_value_slice {
+                                        for &c in slice {
+                                            record.push(c as u64);
+                                        }
+                                        record.push(0);
+                                    }
+                                }
+                                Attribute::None(never) => match never {},
+                            }
+                        }
+
+                        paramattr_group_block.write_unabbrev(3, &record);
+                    }
+                }
+
+                paramattr_group_block.end();
+            }
+
+            // PARAMATTR_BLOCK
+            {
+                let mut paramattr_block =
+                    module_block.enter_sub_block::<ModuleBlockParamattrBlock>(true);
+
+                for &func_attributes in self.function_attributes_set.keys() {
+                    let func_attributes_slice = func_attributes.slice(self);
+                    record.clear();
+                    record.reserve(func_attributes_slice.len());
+                    for (i, &attributes) in func_attributes_slice.iter().enumerate() {
+                        let attributes_slice = attributes.slice(self);
+                        if attributes_slice.is_empty() {
+                            continue;
+                        }
+
+                        let group_index = attributes_set
+                            .get_index_of(&(attributes, u32::try_from(i).unwrap()))
+                            .unwrap();
+                        record.push(group_index as u64);
+                    }
+
+                    paramattr_block.write_abbrev(&ModuleBlockParamattrBlockEntry {
+                        group_indices: &record,
+                    });
+                }
+
+                paramattr_block.end();
+            }
+
+            let mut globals: IndexSet<GlobalIndex> = IndexSet::new();
+            globals.reserve(self.variables.len() + self.functions.len() + self.aliases.len());
+
+            for (variable_i, variable) in self.variables.iter().enumerate() {
+                // Skip the variable if its global has been repurposed for something else.
+                match variable.global.ptr_const(self).kind {
+                    GlobalKind::Variable(v) => {
+                        if v.0 as usize != variable_i {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
+
+                globals.insert(variable.global);
+            }
+
+            for (function_i, function) in self.functions.iter().enumerate() {
+                // Skip the function if its global has been repurposed for something else.
+                match function.global.ptr_const(self).kind {
+                    GlobalKind::Function(f) => {
+                        if f.0 as usize != function_i {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
+
+                globals.insert(function.global);
+            }
+
+            for (alias_i, alias) in self.aliases.iter().enumerate() {
+                // Skip the alias if its global has been repurposed for something else.
+                match alias.global.ptr_const(self).kind {
+                    GlobalKind::Alias(a) => {
+                        if a.0 as usize != alias_i {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
+
+                globals.insert(alias.global);
+            }
+
+            // Globals
+            {
+                let mut section_map: IndexSet<String> = IndexSet::new();
+                section_map.reserve(globals.len());
+
+                for (variable_i, variable) in self.variables.iter().enumerate() {
+                    // Skip the variable if its global has been repurposed for something else.
+                    match variable.global.ptr_const(self).kind {
+                        GlobalKind::Variable(v) => {
+                            if v.0 as usize != variable_i {
+                                continue;
+                            }
+                        }
+                        _ => continue,
+                    }
+
+                    let section = 'blk: {
+                        if variable.section == String::NONE {
+                            break 'blk 0;
+                        }
+                        let (gop_index, inserted) = section_map.insert_full(variable.section);
+                        if inserted {
+                            module_block.write_abbrev(&ModuleBlockString {
+                                code: 5,
+                                string: variable.section.slice(self).unwrap(),
+                            });
+                        }
+                        gop_index + 1
+                    };
+
+                    let constant_adapter = ConstantAdapter {
+                        builder: self,
+                        globals: &globals,
+                    };
+                    let initid = if variable.init == Constant::NO_INIT {
+                        0
+                    } else {
+                        constant_adapter.get_constant_index(variable.init) + 1
+                    };
+
+                    let strtab = variable.global.strtab(self);
+
+                    let global = variable.global.ptr_const(self);
+                    module_block.write_abbrev(&ModuleBlockVariable {
+                        strtab_offset: strtab.offset as usize,
+                        strtab_size: strtab.size as usize,
+                        type_index: global.type_,
+                        is_const: ModuleBlockVariableAddrSpaceAndIsConst {
+                            is_const: match variable.mutability {
+                                Mutability::Global => false,
+                                Mutability::Constant => true,
+                            },
+                            one: 1,
+                            addr_space: global.addr_space,
+                        },
+                        initid,
+                        linkage: global.linkage,
+                        alignment: variable.alignment.to_llvm(),
+                        section,
+                        visibility: global.visibility,
+                        thread_local: variable.thread_local,
+                        unnamed_addr: global.unnamed_addr,
+                        externally_initialized: global.externally_initialized,
+                        dllstorageclass: global.dll_storage_class,
+                        preemption: global.preemption,
+                    });
+                }
+
+                for (func_i, func) in self.functions.iter().enumerate() {
+                    // Skip the function if its global has been repurposed for something else.
+                    match func.global.ptr_const(self).kind {
+                        GlobalKind::Function(f) => {
+                            if f.0 as usize != func_i {
+                                continue;
+                            }
+                        }
+                        _ => continue,
+                    }
+
+                    let section = 'blk: {
+                        if func.section == String::NONE {
+                            break 'blk 0;
+                        }
+                        let (gop_index, inserted) = section_map.insert_full(func.section);
+                        if inserted {
+                            module_block.write_abbrev(&ModuleBlockString {
+                                code: 5,
+                                string: func.section.slice(self).unwrap(),
+                            });
+                        }
+                        gop_index + 1
+                    };
+
+                    let paramattr_index =
+                        match self.function_attributes_set.get_index_of(&func.attributes) {
+                            Some(index) => index + 1,
+                            None => 0,
+                        };
+
+                    let strtab = func.global.strtab(self);
+
+                    let global = func.global.ptr_const(self);
+                    module_block.write_abbrev(&ModuleBlockFunction {
+                        strtab_offset: strtab.offset as usize,
+                        strtab_size: strtab.size as usize,
+                        type_index: global.type_,
+                        call_conv: func.call_conv,
+                        is_proto: func.instructions.is_empty(),
+                        linkage: global.linkage,
+                        paramattr: paramattr_index,
+                        alignment: func.alignment.to_llvm(),
+                        section,
+                        visibility: global.visibility,
+                        unnamed_addr: global.unnamed_addr,
+                        dllstorageclass: global.dll_storage_class,
+                        preemption: global.preemption,
+                        addr_space: global.addr_space,
+                    });
+                }
+
+                for alias_i in 0..self.aliases.len() {
+                    let alias = self.aliases[alias_i];
+                    // Skip the alias if its global has been repurposed for something else.
+                    match alias.global.ptr_const(self).kind {
+                        GlobalKind::Alias(a) => {
+                            if a.0 as usize != alias_i {
+                                continue;
+                            }
+                        }
+                        _ => continue,
+                    }
+
+                    let strtab = alias.global.strtab(self);
+
+                    // LLVM requires the types to match
+                    let aliasee_addr_space = alias.aliasee.type_of(self).pointer_addr_space(self);
+                    let global = alias.global.ptr_const(self);
+                    assert!(global.addr_space == aliasee_addr_space);
+
+                    let constant_adapter = ConstantAdapter {
+                        builder: self,
+                        globals: &globals,
+                    };
+                    module_block.write_abbrev(&ModuleBlockAlias {
+                        strtab_offset: strtab.offset as usize,
+                        strtab_size: strtab.size as usize,
+                        type_index: global.type_,
+                        addr_space: global.addr_space,
+                        aliasee: constant_adapter.get_constant_index(alias.aliasee),
+                        linkage: global.linkage,
+                        visibility: global.visibility,
+                        thread_local: alias.thread_local,
+                        unnamed_addr: global.unnamed_addr,
+                        dllstorageclass: global.dll_storage_class,
+                        preemption: global.preemption,
+                    });
+                }
+            }
+
+            // CONSTANTS_BLOCK
+            {
+                let mut constants_block =
+                    module_block.enter_sub_block::<ModuleBlockConstantsBlock>(true);
+
+                let mut current_type = Type::NONE;
+                for index in 0..self.constant_items.len() {
+                    record.clear();
+                    let constant = Constant(u32::try_from(index).unwrap());
+                    let constant_type = constant.type_of(self);
+                    if constant_type != current_type {
+                        constants_block.write_abbrev(&ModuleBlockConstantsBlockSetType {
+                            type_id: constant_type,
+                        });
+                        current_type = constant_type;
+                    }
+                    let ConstantItem { tag, data } = self.constant_items[index];
+                    match tag {
+                        ConstantTag::Null | ConstantTag::Zeroinitializer | ConstantTag::None => {
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockNull {})
+                        }
+                        ConstantTag::Undef => {
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockUndef {})
+                        }
+                        ConstantTag::Poison => {
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockPoison {})
+                        }
+                        ConstantTag::PositiveInteger | ConstantTag::NegativeInteger => {
+                            let extra =
+                                ConstantInteger::from_bits(self.constant_limbs[data as usize]);
+                            let limbs_start = data as usize + ConstantInteger::LIMBS;
+                            let bigint = BigIntConst {
+                                limbs: &self.constant_limbs
+                                    [limbs_start..limbs_start + extra.limbs_len as usize],
+                                positive: match tag {
+                                    ConstantTag::PositiveInteger => true,
+                                    ConstantTag::NegativeInteger => false,
+                                    _ => unreachable!(),
+                                },
+                            };
+                            let bit_count = extra.type_.scalar_bits(self);
+                            let val: i64 = if bit_count <= 64 {
+                                bigint.to_i64().unwrap()
+                            } else if let Some(val) = bigint.to_u63() {
+                                val as i64
+                            } else {
+                                let limbs_len = bit_count.div_ceil(64) as usize;
+                                record.resize(limbs_len, 0);
+                                bigint.write_twos_complement(&mut record);
+                                for limb in record.iter_mut() {
+                                    *limb = rotate_signed(*limb as i64);
+                                }
+                                constants_block.write_unabbrev(5, &record);
+                                continue;
+                            };
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockInteger {
+                                value: rotate_signed(val),
+                            });
+                        }
+                        ConstantTag::Half | ConstantTag::Bfloat => constants_block
+                            .write_abbrev(&ModuleBlockConstantsBlockHalf { value: data as u16 }),
+                        ConstantTag::Float => constants_block
+                            .write_abbrev(&ModuleBlockConstantsBlockFloat { value: data }),
+                        ConstantTag::Double => {
+                            let extra = self.constant_extra_data::<ConstantDouble>(data);
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockDouble {
+                                value: (extra.hi as u64) << 32 | extra.lo as u64,
+                            });
+                        }
+                        ConstantTag::X86Fp80 => {
+                            let extra = self.constant_extra_data::<ConstantFp80>(data);
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockFp80 {
+                                hi: (extra.hi as u64) << 48
+                                    | (extra.lo_hi as u64) << 16
+                                    | (extra.lo_lo >> 16) as u64,
+                                lo: extra.lo_lo as u16,
+                            });
+                        }
+                        ConstantTag::Fp128 | ConstantTag::PpcFp128 => {
+                            let extra = self.constant_extra_data::<ConstantFp128>(data);
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockFp128 {
+                                lo: (extra.lo_hi as u64) << 32 | extra.lo_lo as u64,
+                                hi: (extra.hi_hi as u64) << 32 | extra.hi_lo as u64,
+                            });
+                        }
+                        ConstantTag::Array
+                        | ConstantTag::Vector
+                        | ConstantTag::Structure
+                        | ConstantTag::PackedStructure => {
+                            let mut extra =
+                                self.constant_extra_data_trail::<ConstantAggregate>(data);
+                            let len = u32::try_from(extra.data.type_.aggregate_len(self)).unwrap();
+                            let values = extra.trail.next::<Constant>(len, self);
+
+                            let constant_adapter = ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            };
+                            constants_block.write_abbrev_adapted(
+                                &ModuleBlockConstantsBlockAggregate { values: &values },
+                                &constant_adapter,
+                            );
+                        }
+                        ConstantTag::Splat => {
+                            let extra = self.constant_extra_data::<ConstantSplat>(data);
+                            let vector_len = extra.type_.vector_len(self);
+                            let constant_adapter = ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            };
+                            let c = constant_adapter.get_constant_index(extra.value);
+
+                            constants_block.bitcode.write_bits(
+                                BlockWriter::<ModuleBlockConstantsBlock>::abbrev_id::<
+                                    ModuleBlockConstantsBlockAggregate<'_>,
+                                >() as u64,
+                                BlockWriter::<ModuleBlockConstantsBlock>::ABBREV_LEN as u16,
+                            );
+                            constants_block.bitcode.write_vbr(vector_len as u64, 6);
+                            for _ in 0..vector_len {
+                                constants_block.bitcode.write_bits(
+                                    c as u64,
+                                    const {
+                                        array_fixed_width(
+                                            ModuleBlockConstantsBlockAggregate::OPS,
+                                            1,
+                                        )
+                                    },
+                                );
+                            }
+                        }
+                        ConstantTag::String => {
+                            let str = String(data);
+                            if str == String::NONE {
+                                constants_block.write_abbrev(&ModuleBlockConstantsBlockNull {});
+                            } else {
+                                let slice = str.slice(self).unwrap();
+                                if !slice.is_empty() && slice[slice.len() - 1] == 0 {
+                                    constants_block.write_abbrev(
+                                        &ModuleBlockConstantsBlockCString {
+                                            string: &slice[0..slice.len() - 1],
+                                        },
+                                    )
+                                } else {
+                                    constants_block.write_abbrev(&ModuleBlockConstantsBlockString {
+                                        string: slice,
+                                    })
+                                }
+                            }
+                        }
+                        ConstantTag::Bitcast
+                        | ConstantTag::Inttoptr
+                        | ConstantTag::Ptrtoint
+                        | ConstantTag::Addrspacecast
+                        | ConstantTag::Trunc => {
+                            let extra = self.constant_extra_data::<ConstantCast>(data);
+                            let constant_adapter = ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            };
+                            constants_block.write_abbrev_adapted(
+                                &ModuleBlockConstantsBlockCast {
+                                    type_index: extra.type_,
+                                    val: extra.val,
+                                    opcode: tag.to_cast_opcode(),
+                                },
+                                &constant_adapter,
+                            );
+                        }
+                        ConstantTag::Add
+                        | ConstantTag::AddNsw
+                        | ConstantTag::AddNuw
+                        | ConstantTag::Sub
+                        | ConstantTag::SubNsw
+                        | ConstantTag::SubNuw
+                        | ConstantTag::Shl
+                        | ConstantTag::Xor => {
+                            let extra = self.constant_extra_data::<ConstantBinary>(data);
+                            let constant_adapter = ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            };
+                            constants_block.write_abbrev_adapted(
+                                &ModuleBlockConstantsBlockBinary {
+                                    opcode: tag.to_binary_opcode(),
+                                    lhs: extra.lhs,
+                                    rhs: extra.rhs,
+                                },
+                                &constant_adapter,
+                            );
+                        }
+                        ConstantTag::Getelementptr | ConstantTag::GetelementptrInbounds => {
+                            let mut extra =
+                                self.constant_extra_data_trail::<ConstantGetElementPtr>(data);
+                            let indices = extra
+                                .trail
+                                .next::<Constant>(extra.data.info.indices_len as u32, self);
+                            record.reserve(1 + 2 + 2 * indices.len());
+
+                            record.push(extra.data.type_.0 as u64);
+
+                            let base_type = extra.data.base.type_of(self);
+                            record.push(base_type.0 as u64);
+                            record.push(
+                                ConstantAdapter {
+                                    builder: self,
+                                    globals: &globals,
+                                }
+                                .get_constant_index(extra.data.base)
+                                    as u64,
+                            );
+
+                            for &i in &indices {
+                                let i_type = i.type_of(self);
+                                record.push(i_type.0 as u64);
+                                record.push(
+                                    ConstantAdapter {
+                                        builder: self,
+                                        globals: &globals,
+                                    }
+                                    .get_constant_index(i)
+                                        as u64,
+                                );
+                            }
+
+                            constants_block.write_unabbrev(
+                                match tag {
+                                    ConstantTag::Getelementptr => 12,
+                                    ConstantTag::GetelementptrInbounds => 20,
+                                    _ => unreachable!(),
+                                },
+                                &record,
+                            );
+                        }
+                        ConstantTag::Asm
+                        | ConstantTag::AsmSideeffect
+                        | ConstantTag::AsmAlignstack
+                        | ConstantTag::AsmSideeffectAlignstack
+                        | ConstantTag::AsmInteldialect
+                        | ConstantTag::AsmSideeffectInteldialect
+                        | ConstantTag::AsmAlignstackInteldialect
+                        | ConstantTag::AsmSideeffectAlignstackInteldialect
+                        | ConstantTag::AsmUnwind
+                        | ConstantTag::AsmSideeffectUnwind
+                        | ConstantTag::AsmAlignstackUnwind
+                        | ConstantTag::AsmSideeffectAlignstackUnwind
+                        | ConstantTag::AsmInteldialectUnwind
+                        | ConstantTag::AsmSideeffectInteldialectUnwind
+                        | ConstantTag::AsmAlignstackInteldialectUnwind
+                        | ConstantTag::AsmSideeffectAlignstackInteldialectUnwind => {
+                            let extra = self.constant_extra_data::<ConstantAssembly>(data);
+
+                            let assembly_slice = extra.assembly.slice(self).unwrap();
+                            let constraints_slice = extra.constraints.slice(self).unwrap();
+
+                            record.reserve(4 + assembly_slice.len() + constraints_slice.len());
+
+                            record.push(extra.type_.0 as u64);
+                            record.push(match tag {
+                                ConstantTag::Asm => 0,
+                                ConstantTag::AsmSideeffect => 0b0001,
+                                ConstantTag::AsmSideeffectAlignstack => 0b0011,
+                                ConstantTag::AsmSideeffectInteldialect => 0b0101,
+                                ConstantTag::AsmSideeffectAlignstackInteldialect => 0b0111,
+                                ConstantTag::AsmSideeffectUnwind => 0b1001,
+                                ConstantTag::AsmSideeffectAlignstackUnwind => 0b1011,
+                                ConstantTag::AsmSideeffectInteldialectUnwind => 0b1101,
+                                ConstantTag::AsmSideeffectAlignstackInteldialectUnwind => 0b1111,
+                                ConstantTag::AsmAlignstack => 0b0010,
+                                ConstantTag::AsmInteldialect => 0b0100,
+                                ConstantTag::AsmAlignstackInteldialect => 0b0110,
+                                ConstantTag::AsmUnwind => 0b1000,
+                                ConstantTag::AsmAlignstackUnwind => 0b1010,
+                                ConstantTag::AsmInteldialectUnwind => 0b1100,
+                                ConstantTag::AsmAlignstackInteldialectUnwind => 0b1110,
+                                _ => unreachable!(),
+                            });
+
+                            record.push(assembly_slice.len() as u64);
+                            for &c in assembly_slice {
+                                record.push(c as u64);
+                            }
+
+                            record.push(constraints_slice.len() as u64);
+                            for &c in constraints_slice {
+                                record.push(c as u64);
+                            }
+
+                            constants_block.write_unabbrev(30, &record);
+                        }
+                        ConstantTag::Blockaddress => {
+                            let extra = self.constant_extra_data::<ConstantBlockAddress>(data);
+                            let constant_adapter = ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            };
+                            constants_block.write_abbrev(&ModuleBlockConstantsBlockBlockAddress {
+                                type_id: extra.function.type_of(self),
+                                function: constant_adapter
+                                    .get_constant_index(extra.function.to_const(self)),
+                                block: extra.block.0,
+                            });
+                        }
+                        ConstantTag::DsoLocalEquivalent | ConstantTag::NoCfi => {
+                            let function = FunctionIndex(data);
+                            let constant_adapter = ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            };
+                            constants_block.write_abbrev(
+                                &ModuleBlockConstantsBlockDsoLocalEquivalentOrNoCfi {
+                                    code: match tag {
+                                        ConstantTag::DsoLocalEquivalent => {
+                                            ModuleBlockConstantsBlockCode::DsoLocalEquivalent
+                                        }
+                                        ConstantTag::NoCfi => {
+                                            ModuleBlockConstantsBlockCode::NoCfiValue
+                                        }
+                                        _ => unreachable!(),
+                                    },
+                                    type_id: function.type_of(self),
+                                    function: constant_adapter
+                                        .get_constant_index(function.to_const(self)),
+                                },
+                            );
+                        }
+                    }
+                }
+
+                constants_block.end();
+            }
+
+            // METADATA_KIND_BLOCK
+            {
+                let mut metadata_kind_block =
+                    module_block.enter_sub_block::<ModuleBlockMetadataKindBlock>(true);
+
+                for &field in FixedMetadataKind::ALL {
+                    let field_name = field.name();
+                    // don't include `dbg` in stripped functions
+                    if !(self.strip && field_name == "dbg") {
+                        metadata_kind_block.write_abbrev(&ModuleBlockMetadataKindBlockKind {
+                            id: field as u32,
+                            name: field_name.as_bytes(),
+                        });
+                    }
+                }
+
+                metadata_kind_block.end();
+            }
+
+            // METADATA_BLOCK
+            {
+                let mut metadata_block =
+                    module_block.enter_sub_block::<ModuleBlockMetadataBlock>(true);
+
+                type MetadataBlockWriter<'w> = BlockWriter<'w, ModuleBlockMetadataBlock>;
+
+                // Emit all Metadata.Strings
+                let strings_len = u32::try_from(self.metadata_string_map.count()).unwrap();
+                if strings_len > 0 {
+                    let string_bytes_offset = {
+                        let mut string_bytes_bit_offset: u32 = 0;
+                        for (start, end) in self.metadata_string_indices[0..strings_len as usize]
+                            .iter()
+                            .zip(&self.metadata_string_indices[1..])
+                        {
+                            string_bytes_bit_offset +=
+                                BitcodeWriter::bits_vbr((end - start) as u64, 6) as u32;
+                        }
+                        let aligned = string_bytes_bit_offset.next_multiple_of(32);
+                        // `@divExact`
+                        assert!(aligned.is_multiple_of(8));
+                        aligned / 8
+                    };
+                    let string_bytes_len = u32::try_from(self.metadata_string_bytes.len())
+                        .unwrap()
+                        .next_multiple_of(4);
+
+                    metadata_block.bitcode.write_bits(
+                        MetadataBlockWriter::abbrev_id::<ModuleBlockMetadataBlockStrings<'_>>()
+                            as u64,
+                        MetadataBlockWriter::ABBREV_LEN as u16,
+                    );
+
+                    metadata_block.bitcode.write_vbr(strings_len as u64, 6);
+                    metadata_block
+                        .bitcode
+                        .write_vbr(string_bytes_offset as u64, 6);
+
+                    metadata_block
+                        .bitcode
+                        .write_vbr((string_bytes_offset + string_bytes_len) as u64, 6);
+
+                    metadata_block.bitcode.align_to_32();
+
+                    for (start, end) in self.metadata_string_indices[0..strings_len as usize]
+                        .iter()
+                        .zip(&self.metadata_string_indices[1..])
+                    {
+                        metadata_block.bitcode.write_vbr((end - start) as u64, 6);
+                    }
+
+                    metadata_block
+                        .bitcode
+                        .write_blob(&self.metadata_string_bytes);
+                }
+
+                for item_index in 0..self.metadata_items.len() {
+                    let MetadataItem { tag, data } = self.metadata_items[item_index];
+                    record.clear();
+                    if tag == MetadataTag::Constant {
+                        let constant = Constant(data);
+                        let ty = constant.type_of(self);
+                        let metadata_adapter = MetadataAdapter {
+                            constant_adapter: ConstantAdapter {
+                                builder: self,
+                                globals: &globals,
+                            },
+                        };
+                        metadata_block.write_abbrev_adapted(
+                            &ModuleBlockMetadataBlockConstant { ty, constant },
+                            &metadata_adapter,
+                        );
+                        continue;
+                    }
+                    let metadata_adapter = MetadataAdapter {
+                        constant_adapter: ConstantAdapter {
+                            builder: self,
+                            globals: &globals,
+                        },
+                    };
+                    match tag {
+                        MetadataTag::File => {
+                            let extra = self.metadata_extra_data::<MetadataFile>(data);
+
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockFile {
+                                    filename: extra.filename,
+                                    directory: extra.directory,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        kind @ (MetadataTag::CompileUnit | MetadataTag::CompileUnitOptimized) => {
+                            let extra = self.metadata_extra_data::<MetadataCompileUnit>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockCompileUnit {
+                                    file: extra.file,
+                                    producer: extra.producer,
+                                    is_optimized: match kind {
+                                        MetadataTag::CompileUnit => false,
+                                        MetadataTag::CompileUnitOptimized => true,
+                                        _ => unreachable!(),
+                                    },
+                                    enums: extra.enums,
+                                    globals: extra.globals,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        kind @ (MetadataTag::Subprogram
+                        | MetadataTag::SubprogramLocal
+                        | MetadataTag::SubprogramDefinition
+                        | MetadataTag::SubprogramLocalDefinition
+                        | MetadataTag::SubprogramOptimized
+                        | MetadataTag::SubprogramOptimizedLocal
+                        | MetadataTag::SubprogramOptimizedDefinition
+                        | MetadataTag::SubprogramOptimizedLocalDefinition) => {
+                            let extra = self.metadata_extra_data::<MetadataSubprogram>(data);
+
+                            let sp_flags_bits = kind as u32 - MetadataTag::Subprogram as u32;
+                            assert!(sp_flags_bits < 1 << 3);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockSubprogram {
+                                    scope: extra.file,
+                                    name: extra.name,
+                                    linkage_name: extra.linkage_name,
+                                    file: extra.file,
+                                    line: extra.line,
+                                    ty: extra.ty,
+                                    scope_line: extra.scope_line,
+                                    sp_flags: MetadataSubprogramDISPFlags::from_bits(
+                                        sp_flags_bits << 2,
+                                    ),
+                                    flags: extra.di_flags,
+                                    compile_unit: extra.compile_unit,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::LexicalBlock => {
+                            let extra = self.metadata_extra_data::<MetadataLexicalBlock>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockLexicalBlock {
+                                    scope: extra.scope,
+                                    file: extra.file,
+                                    line: extra.line,
+                                    column: extra.column,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::Location => {
+                            let extra = self.metadata_extra_data::<MetadataLocation>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockLocation {
+                                    line: extra.line,
+                                    column: extra.column,
+                                    scope: extra.scope,
+                                    inlined_at: extra.inlined_at,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        kind @ (MetadataTag::BasicBoolType
+                        | MetadataTag::BasicUnsignedType
+                        | MetadataTag::BasicSignedType
+                        | MetadataTag::BasicFloatType) => {
+                            let extra = self.metadata_extra_data::<MetadataBasicType>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockBasicType {
+                                    name: extra.name,
+                                    size_in_bits: extra.bit_size(),
+                                    encoding: match kind {
+                                        MetadataTag::BasicBoolType => dw_ate::BOOLEAN,
+                                        MetadataTag::BasicUnsignedType => dw_ate::UNSIGNED,
+                                        MetadataTag::BasicSignedType => dw_ate::SIGNED,
+                                        MetadataTag::BasicFloatType => dw_ate::FLOAT,
+                                        _ => unreachable!(),
+                                    },
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        kind @ (MetadataTag::CompositeStructType
+                        | MetadataTag::CompositeUnionType
+                        | MetadataTag::CompositeEnumerationType
+                        | MetadataTag::CompositeArrayType
+                        | MetadataTag::CompositeVectorType) => {
+                            let extra = self.metadata_extra_data::<MetadataCompositeType>(data);
+
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockCompositeType {
+                                    tag: match kind {
+                                        MetadataTag::CompositeStructType => dw_tag::STRUCTURE_TYPE,
+                                        MetadataTag::CompositeUnionType => dw_tag::UNION_TYPE,
+                                        MetadataTag::CompositeEnumerationType => {
+                                            dw_tag::ENUMERATION_TYPE
+                                        }
+                                        MetadataTag::CompositeArrayType
+                                        | MetadataTag::CompositeVectorType => dw_tag::ARRAY_TYPE,
+                                        _ => unreachable!(),
+                                    },
+                                    name: extra.name,
+                                    file: extra.file,
+                                    line: extra.line,
+                                    scope: extra.scope,
+                                    underlying_type: extra.underlying_type,
+                                    size_in_bits: extra.bit_size(),
+                                    align_in_bits: extra.bit_align(),
+                                    flags: if kind == MetadataTag::CompositeVectorType {
+                                        MetadataDIFlags {
+                                            vector: true,
+                                            ..Default::default()
+                                        }
+                                    } else {
+                                        MetadataDIFlags::default()
+                                    },
+                                    elements: extra.fields_tuple,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        kind @ (MetadataTag::DerivedPointerType
+                        | MetadataTag::DerivedMemberType
+                        | MetadataTag::DerivedTypedefType) => {
+                            let extra = self.metadata_extra_data::<MetadataDerivedType>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockDerivedType {
+                                    tag: match kind {
+                                        MetadataTag::DerivedPointerType => dw_tag::POINTER_TYPE,
+                                        MetadataTag::DerivedMemberType => dw_tag::MEMBER,
+                                        MetadataTag::DerivedTypedefType => dw_tag::TYPEDEF,
+                                        _ => unreachable!(),
+                                    },
+                                    name: extra.name,
+                                    file: extra.file,
+                                    line: extra.line,
+                                    scope: extra.scope,
+                                    underlying_type: extra.underlying_type,
+                                    size_in_bits: extra.bit_size(),
+                                    align_in_bits: extra.bit_align(),
+                                    offset_in_bits: extra.bit_offset(),
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::SubroutineType => {
+                            let extra = self.metadata_extra_data::<MetadataSubroutineType>(data);
+
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockSubroutineType {
+                                    types: extra.types_tuple,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        kind @ (MetadataTag::EnumeratorUnsigned
+                        | MetadataTag::EnumeratorSignedPositive
+                        | MetadataTag::EnumeratorSignedNegative) => {
+                            let extra = self.metadata_extra_data::<MetadataEnumerator>(data);
+                            let limbs_start = extra.limbs_index as usize;
+                            let bigint = BigIntConst {
+                                limbs: &self.metadata_limbs
+                                    [limbs_start..limbs_start + extra.limbs_len as usize],
+                                positive: match kind {
+                                    MetadataTag::EnumeratorUnsigned
+                                    | MetadataTag::EnumeratorSignedPositive => true,
+                                    MetadataTag::EnumeratorSignedNegative => false,
+                                    _ => unreachable!(),
+                                },
+                            };
+                            let flags = ModuleBlockMetadataBlockEnumeratorFlags {
+                                distinct: false,
+                                unsigned: match kind {
+                                    MetadataTag::EnumeratorUnsigned => true,
+                                    MetadataTag::EnumeratorSignedPositive
+                                    | MetadataTag::EnumeratorSignedNegative => false,
+                                    _ => unreachable!(),
+                                },
+                                bigint: true,
+                            };
+                            let val: i64 = if let Some(val) = bigint.to_i64() {
+                                val
+                            } else if let Some(val) = bigint.to_u64() {
+                                val as i64
+                            } else {
+                                let limbs_len = extra.bit_width.div_ceil(64) as usize;
+                                record.reserve(3 + limbs_len);
+                                record.push(flags.to_bits() as u64);
+                                record.push(extra.bit_width as u64);
+                                record.push(
+                                    metadata_adapter
+                                        .get_optional_metadata_index(extra.name.to_metadata())
+                                        as u64,
+                                );
+                                let limbs_offset = record.len();
+                                record.resize(limbs_offset + limbs_len, 0);
+                                let limbs = &mut record[limbs_offset..];
+                                bigint.write_twos_complement(limbs);
+                                for limb in limbs.iter_mut() {
+                                    *limb = rotate_signed(*limb as i64);
+                                }
+                                metadata_block.write_unabbrev(
+                                    ModuleBlockMetadataBlockCode::Enumerator as u32,
+                                    &record,
+                                );
+                                continue;
+                            };
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockEnumerator {
+                                    flags,
+                                    bit_width: extra.bit_width,
+                                    name: extra.name,
+                                    value: rotate_signed(val),
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::Subrange => {
+                            let extra = self.metadata_extra_data::<MetadataSubrange>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockSubrange {
+                                    count: extra.count,
+                                    lower_bound: extra.lower_bound,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::Expression => {
+                            let mut extra =
+                                self.metadata_extra_data_trail::<MetadataExpression>(data);
+                            let elements = extra.trail.next::<u32>(extra.data.elements_len, self);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockExpression {
+                                    elements: &elements,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::Tuple => {
+                            let mut extra = self.metadata_extra_data_trail::<MetadataTuple>(data);
+                            let elements = extra
+                                .trail
+                                .next::<MetadataOptional>(extra.data.elements_len, self);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockNode {
+                                    elements: &elements,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::LocalVar => {
+                            let extra = self.metadata_extra_data::<MetadataLocalVar>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockLocalVar {
+                                    scope: extra.scope,
+                                    name: extra.name,
+                                    file: extra.file,
+                                    line: extra.line,
+                                    ty: extra.ty,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::Parameter => {
+                            let extra = self.metadata_extra_data::<MetadataParameter>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockParameter {
+                                    scope: extra.scope,
+                                    name: extra.name,
+                                    file: extra.file,
+                                    line: extra.line,
+                                    ty: extra.ty,
+                                    arg: extra.arg_no,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        kind @ (MetadataTag::GlobalVar | MetadataTag::GlobalVarLocal) => {
+                            let extra = self.metadata_extra_data::<MetadataGlobalVar>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockGlobalVar {
+                                    scope: extra.scope,
+                                    name: extra.name,
+                                    linkage_name: extra.linkage_name,
+                                    file: extra.file,
+                                    line: extra.line,
+                                    ty: extra.ty,
+                                    local: kind == MetadataTag::GlobalVarLocal,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        MetadataTag::GlobalVarExpression => {
+                            let extra =
+                                self.metadata_extra_data::<MetadataGlobalVarExpression>(data);
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockGlobalVarExpression {
+                                    variable: extra.variable,
+                                    expression: extra.expression,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                        // Written above, before the adapter borrows the builder:
+                        // `typeOf` needs `&mut Builder`.
+                        MetadataTag::Constant => unreachable!(),
+                    }
+                }
+
+                let metadata_adapter = MetadataAdapter {
+                    constant_adapter: ConstantAdapter {
+                        builder: self,
+                        globals: &globals,
+                    },
+                };
+
+                // Write named metadata
+                for (name, operands) in &self.metadata_named {
+                    metadata_block.write_abbrev(&ModuleBlockMetadataBlockName {
+                        name: name.slice(self).unwrap(),
+                    });
+                    let start = operands.index as usize;
+                    let elements: Vec<Metadata> = self.metadata_extra
+                        [start..start + operands.len as usize]
+                        .iter()
+                        .map(|&word| Metadata::from_bits(word))
+                        .collect();
+                    metadata_block.write_abbrev_adapted(
+                        &ModuleBlockMetadataBlockNamedNode {
+                            elements: &elements,
+                        },
+                        &metadata_adapter,
+                    );
+                }
+
+                // Write global attached metadata
+                {
+                    for &global_index in &globals {
+                        let global = global_index.ptr_const(self);
+                        if let Some(dbg) = global.dbg.unwrap() {
+                            if let GlobalKind::Function(f) = global.kind
+                                && !f.ptr_const(self).instructions.is_empty()
+                            {
+                                continue;
+                            }
+
+                            metadata_block.write_abbrev_adapted(
+                                &ModuleBlockMetadataBlockGlobalDeclAttachment {
+                                    value: global_index.to_const(),
+                                    kind: FixedMetadataKind::Dbg,
+                                    metadata: dbg,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+                    }
+                }
+
+                metadata_block.end();
+            }
+
+            // OPERAND_BUNDLE_TAGS_BLOCK
+            {
+                let mut operand_bundle_tags_block =
+                    module_block.enter_sub_block::<ModuleBlockOperandBundleTagsBlock>(true);
+
+                operand_bundle_tags_block.write_abbrev(
+                    &ModuleBlockOperandBundleTagsBlockOperandBundleTag { tag: b"cold" },
+                );
+
+                operand_bundle_tags_block.end();
+            }
+
+            // Block info
+            {
+                use crate::bitcode_writer::Block;
+
+                let mut block_info_block = module_block.enter_sub_block::<ir::BlockInfoBlock>(true);
+
+                block_info_block.write_unabbrev(
+                    ir::BlockInfoBlock::SET_BLOCK_ID,
+                    &[ModuleBlockFunctionBlock::ID as u64],
+                );
+                for abbrev in ModuleBlockFunctionBlock::ABBREVS {
+                    block_info_block.define_abbrev(abbrev);
+                }
+
+                block_info_block.write_unabbrev(
+                    ir::BlockInfoBlock::SET_BLOCK_ID,
+                    &[ModuleBlockFunctionBlockValueSymtabBlock::ID as u64],
+                );
+                for abbrev in ModuleBlockFunctionBlockValueSymtabBlock::ABBREVS {
+                    block_info_block.define_abbrev(abbrev);
+                }
+
+                block_info_block.write_unabbrev(
+                    ir::BlockInfoBlock::SET_BLOCK_ID,
+                    &[ModuleBlockFunctionBlockMetadataBlock::ID as u64],
+                );
+                for abbrev in ModuleBlockFunctionBlockMetadataBlock::ABBREVS {
+                    block_info_block.define_abbrev(abbrev);
+                }
+
+                block_info_block.write_unabbrev(
+                    ir::BlockInfoBlock::SET_BLOCK_ID,
+                    &[ModuleBlockFunctionBlockMetadataAttachmentBlock::ID as u64],
+                );
+                for abbrev in ModuleBlockFunctionBlockMetadataAttachmentBlock::ABBREVS {
+                    block_info_block.define_abbrev(abbrev);
+                }
+
+                block_info_block.end();
+            }
+
+            // FUNCTION_BLOCKS
+            {
+                for func_index in 0..self.functions.len() {
+                    let function_index = FunctionIndex(u32::try_from(func_index).unwrap());
+
+                    // Skip the function if its global has been repurposed for something else.
+                    match self.functions[func_index].global.ptr_const(self).kind {
+                        GlobalKind::Function(f) => {
+                            if f.0 as usize != func_index {
+                                continue;
+                            }
+                        }
+                        _ => continue,
+                    }
+
+                    if self.functions[func_index].instructions.is_empty() {
+                        continue;
+                    }
+
+                    // Upstream iterates over copies of the `Function` structs
+                    // (sharing their slices); a clone lets the loop call
+                    // `typeOf`, which takes `&mut Builder`.
+                    let func = self.functions[func_index].clone();
+
+                    let mut function_block =
+                        module_block.enter_sub_block::<ModuleBlockFunctionBlock>(false);
+
+                    function_block.write_abbrev(&ModuleBlockFunctionBlockDeclareBlocks {
+                        num_blocks: func.blocks.len(),
+                    });
+
+                    // Emit function level metadata block
+                    if !func.strip && !func.debug_values.is_empty() {
+                        let mut metadata_block =
+                            function_block
+                                .enter_sub_block::<ModuleBlockFunctionBlockMetadataBlock>(false);
+
+                        for &value in &func.debug_values {
+                            let ty = value.type_of(function_index, self);
+                            let adapter = FunctionAdapter {
+                                metadata_adapter: MetadataAdapter {
+                                    constant_adapter: ConstantAdapter {
+                                        builder: self,
+                                        globals: &globals,
+                                    },
+                                },
+                                func: &func,
+                                instruction_index: FunctionInstructionIndex(0),
+                            };
+                            metadata_block.write_abbrev(
+                                &ModuleBlockFunctionBlockMetadataBlockValue {
+                                    ty,
+                                    value: Value(adapter.get_value_index(value.to_value())),
+                                },
+                            );
+                        }
+
+                        metadata_block.end();
+                    }
+
+                    let mut has_location = false;
+
+                    let mut block_incoming_len: u32 = 0;
+                    for (instr_index, &FunctionInstruction { tag, data }) in
+                        func.instructions.iter().enumerate()
+                    {
+                        let instruction_index =
+                            FunctionInstructionIndex(u32::try_from(instr_index).unwrap());
+                        record.clear();
+
+                        // The operand types upstream computes with `typeOf`
+                        // inside the switch below. `typeOf` takes
+                        // `&mut Builder`, so they are computed before the
+                        // adapter borrows the builder.
+                        let operand_type = match tag {
+                            FunctionInstructionTag::Alloca
+                            | FunctionInstructionTag::AllocaInalloca => {
+                                let extra = func.extra_data::<FunctionInstructionAlloca>(data);
+                                extra.len.type_of(function_index, self)
+                            }
+                            FunctionInstructionTag::Indirectbr => {
+                                let extra = func.extra_data::<FunctionInstructionIndirectBr>(data);
+                                extra.addr.type_of(function_index, self)
+                            }
+                            FunctionInstructionTag::Switch => {
+                                let extra = func.extra_data::<FunctionInstructionSwitch>(data);
+                                extra.val.type_of(function_index, self)
+                            }
+                            FunctionInstructionTag::VaArg => {
+                                let extra = func.extra_data::<FunctionInstructionVaArg>(data);
+                                extra.list.type_of(function_index, self)
+                            }
+                            _ => Type::NONE,
+                        };
+
+                        let adapter = FunctionAdapter {
+                            metadata_adapter: MetadataAdapter {
+                                constant_adapter: ConstantAdapter {
+                                    builder: self,
+                                    globals: &globals,
+                                },
+                            },
+                            func: &func,
+                            instruction_index,
+                        };
+
+                        use FunctionInstructionTag as T;
+                        match tag {
+                            T::Arg => continue,
+                            T::Block => {
+                                block_incoming_len = data;
+                                continue;
+                            }
+                            T::Unreachable => {
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockUnreachable {})
+                            }
+                            kind @ (T::Call | T::MusttailCall | T::NotailCall | T::TailCall) => {
+                                let mut extra =
+                                    func.extra_data_trail::<FunctionInstructionCall>(data);
+
+                                if extra.data.info.has_op_bundle_cold {
+                                    function_block.write_abbrev(
+                                        &ModuleBlockFunctionBlockColdOperandBundle {},
+                                    );
+                                }
+
+                                let call_conv = extra.data.info.call_conv;
+                                let args = extra.trail.next::<Value>(extra.data.args_len, &func);
+                                let (tail, must_tail, no_tail) = match kind {
+                                    T::Call => (false, false, false),
+                                    T::TailCall => (true, false, false),
+                                    T::MusttailCall => (false, true, false),
+                                    T::NotailCall => (false, false, true),
+                                    _ => unreachable!(),
+                                };
+                                function_block.write_abbrev_adapted(
+                                    &ModuleBlockFunctionBlockCall {
+                                        attributes: extra.data.attributes,
+                                        call_type: ModuleBlockFunctionBlockCallCallType {
+                                            tail,
+                                            call_conv,
+                                            reserved: 0,
+                                            must_tail,
+                                            explicit_type: true,
+                                            no_tail,
+                                        },
+                                        type_id: extra.data.ty,
+                                        callee: extra.data.callee,
+                                        args: &args,
+                                    },
+                                    &adapter,
+                                );
+                            }
+                            kind @ (T::CallFast
+                            | T::MusttailCallFast
+                            | T::NotailCallFast
+                            | T::TailCallFast) => {
+                                let mut extra =
+                                    func.extra_data_trail::<FunctionInstructionCall>(data);
+
+                                if extra.data.info.has_op_bundle_cold {
+                                    function_block.write_abbrev(
+                                        &ModuleBlockFunctionBlockColdOperandBundle {},
+                                    );
+                                }
+
+                                let call_conv = extra.data.info.call_conv;
+                                let args = extra.trail.next::<Value>(extra.data.args_len, &func);
+                                let (tail, must_tail, no_tail) = match kind {
+                                    T::CallFast => (false, false, false),
+                                    T::TailCallFast => (true, false, false),
+                                    T::MusttailCallFast => (false, true, false),
+                                    T::NotailCallFast => (false, false, true),
+                                    _ => unreachable!(),
+                                };
+                                function_block.write_abbrev_adapted(
+                                    &ModuleBlockFunctionBlockCallFast {
+                                        attributes: extra.data.attributes,
+                                        call_type: ModuleBlockFunctionBlockCallFastCallType {
+                                            tail,
+                                            call_conv,
+                                            reserved: 0,
+                                            must_tail,
+                                            explicit_type: true,
+                                            no_tail,
+                                            fast: true,
+                                        },
+                                        fast_math: FastMath::FAST,
+                                        type_id: extra.data.ty,
+                                        callee: extra.data.callee,
+                                        args: &args,
+                                    },
+                                    &adapter,
+                                );
+                            }
+                            kind @ (T::Add
+                            | T::And
+                            | T::Fadd
+                            | T::Fdiv
+                            | T::Fmul
+                            | T::Mul
+                            | T::Frem
+                            | T::Fsub
+                            | T::Sdiv
+                            | T::Sub
+                            | T::Udiv
+                            | T::Xor
+                            | T::Shl
+                            | T::Lshr
+                            | T::Or
+                            | T::Urem
+                            | T::Srem
+                            | T::Ashr) => {
+                                let extra = func.extra_data::<FunctionInstructionBinary>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockBinary {
+                                    opcode: kind.to_binary_opcode(),
+                                    lhs: adapter.get_offset_value_index(extra.lhs),
+                                    rhs: adapter.get_offset_value_index(extra.rhs),
+                                });
+                            }
+                            kind @ (T::SdivExact | T::UdivExact | T::LshrExact | T::AshrExact) => {
+                                let extra = func.extra_data::<FunctionInstructionBinary>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockBinaryExact {
+                                    opcode: kind.to_binary_opcode(),
+                                    lhs: adapter.get_offset_value_index(extra.lhs),
+                                    rhs: adapter.get_offset_value_index(extra.rhs),
+                                });
+                            }
+                            kind @ (T::AddNsw
+                            | T::AddNuw
+                            | T::AddNuwNsw
+                            | T::MulNsw
+                            | T::MulNuw
+                            | T::MulNuwNsw
+                            | T::SubNsw
+                            | T::SubNuw
+                            | T::SubNuwNsw
+                            | T::ShlNsw
+                            | T::ShlNuw
+                            | T::ShlNuwNsw) => {
+                                let extra = func.extra_data::<FunctionInstructionBinary>(data);
+                                function_block.write_abbrev(
+                                    &ModuleBlockFunctionBlockBinaryNoWrap {
+                                        opcode: kind.to_binary_opcode(),
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                        flags: match kind {
+                                            T::AddNsw | T::MulNsw | T::SubNsw | T::ShlNsw => {
+                                                ModuleBlockFunctionBlockBinaryNoWrapFlags {
+                                                    no_unsigned_wrap: false,
+                                                    no_signed_wrap: true,
+                                                }
+                                            }
+                                            T::AddNuw | T::MulNuw | T::SubNuw | T::ShlNuw => {
+                                                ModuleBlockFunctionBlockBinaryNoWrapFlags {
+                                                    no_unsigned_wrap: true,
+                                                    no_signed_wrap: false,
+                                                }
+                                            }
+                                            T::AddNuwNsw
+                                            | T::MulNuwNsw
+                                            | T::SubNuwNsw
+                                            | T::ShlNuwNsw => {
+                                                ModuleBlockFunctionBlockBinaryNoWrapFlags {
+                                                    no_unsigned_wrap: true,
+                                                    no_signed_wrap: true,
+                                                }
+                                            }
+                                            _ => unreachable!(),
+                                        },
+                                    },
+                                );
+                            }
+                            kind @ (T::FaddFast
+                            | T::FdivFast
+                            | T::FmulFast
+                            | T::FremFast
+                            | T::FsubFast) => {
+                                let extra = func.extra_data::<FunctionInstructionBinary>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockBinaryFast {
+                                    opcode: kind.to_binary_opcode(),
+                                    lhs: adapter.get_offset_value_index(extra.lhs),
+                                    rhs: adapter.get_offset_value_index(extra.rhs),
+                                    fast_math: FastMath::FAST,
+                                });
+                            }
+                            kind @ (T::Alloca | T::AllocaInalloca) => {
+                                let extra = func.extra_data::<FunctionInstructionAlloca>(data);
+                                let alignment = extra.info.alignment.to_llvm();
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockAlloca {
+                                    inst_type: extra.type_,
+                                    len_type: operand_type,
+                                    len_value: adapter.get_value_index(extra.len),
+                                    flags: ModuleBlockFunctionBlockAllocaFlags {
+                                        align_lower: alignment & 0x1f,
+                                        inalloca: kind == T::AllocaInalloca,
+                                        explicit_type: true,
+                                        swift_error: false,
+                                        // Upstream: `@truncate(alignment << 5)` on
+                                        // the `u6` alignment, which keeps only
+                                        // the low three (always zero) bits.
+                                        align_upper: ((alignment << 5) & 0x3f) & 0x7,
+                                    },
+                                });
+                            }
+                            kind @ (T::Bitcast
+                            | T::Inttoptr
+                            | T::Ptrtoint
+                            | T::Fptosi
+                            | T::Fptoui
+                            | T::Sitofp
+                            | T::Uitofp
+                            | T::Addrspacecast
+                            | T::Fptrunc
+                            | T::Trunc
+                            | T::Fpext
+                            | T::Sext
+                            | T::Zext) => {
+                                let extra = func.extra_data::<FunctionInstructionCast>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockCast {
+                                    val: adapter.get_offset_value_index(extra.val),
+                                    type_index: extra.type_,
+                                    opcode: kind.to_cast_opcode(),
+                                });
+                            }
+                            kind @ (T::TruncNuw | T::TruncNsw | T::TruncNuwNsw) => {
+                                let extra = func.extra_data::<FunctionInstructionCast>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockTruncNoWrap {
+                                    val: adapter.get_offset_value_index(extra.val),
+                                    type_index: extra.type_,
+                                    flags: ModuleBlockFunctionBlockTruncNoWrapFlags {
+                                        no_unsigned_wrap: kind == T::TruncNuw
+                                            || kind == T::TruncNuwNsw,
+                                        no_signed_wrap: kind == T::TruncNsw
+                                            || kind == T::TruncNuwNsw,
+                                    },
+                                });
+                            }
+                            kind @ (T::FcmpFalse
+                            | T::FcmpOeq
+                            | T::FcmpOge
+                            | T::FcmpOgt
+                            | T::FcmpOle
+                            | T::FcmpOlt
+                            | T::FcmpOne
+                            | T::FcmpOrd
+                            | T::FcmpTrue
+                            | T::FcmpUeq
+                            | T::FcmpUge
+                            | T::FcmpUgt
+                            | T::FcmpUle
+                            | T::FcmpUlt
+                            | T::FcmpUne
+                            | T::FcmpUno
+                            | T::IcmpEq
+                            | T::IcmpNe
+                            | T::IcmpSge
+                            | T::IcmpSgt
+                            | T::IcmpSle
+                            | T::IcmpSlt
+                            | T::IcmpUge
+                            | T::IcmpUgt
+                            | T::IcmpUle
+                            | T::IcmpUlt) => {
+                                let extra = func.extra_data::<FunctionInstructionBinary>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockCmp {
+                                    lhs: adapter.get_offset_value_index(extra.lhs),
+                                    rhs: adapter.get_offset_value_index(extra.rhs),
+                                    pred: kind.to_cmp_predicate(),
+                                });
+                            }
+                            kind @ (T::FcmpFastFalse
+                            | T::FcmpFastOeq
+                            | T::FcmpFastOge
+                            | T::FcmpFastOgt
+                            | T::FcmpFastOle
+                            | T::FcmpFastOlt
+                            | T::FcmpFastOne
+                            | T::FcmpFastOrd
+                            | T::FcmpFastTrue
+                            | T::FcmpFastUeq
+                            | T::FcmpFastUge
+                            | T::FcmpFastUgt
+                            | T::FcmpFastUle
+                            | T::FcmpFastUlt
+                            | T::FcmpFastUne
+                            | T::FcmpFastUno) => {
+                                let extra = func.extra_data::<FunctionInstructionBinary>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockCmpFast {
+                                    lhs: adapter.get_offset_value_index(extra.lhs),
+                                    rhs: adapter.get_offset_value_index(extra.rhs),
+                                    pred: kind.to_cmp_predicate(),
+                                    fast_math: FastMath::FAST,
+                                });
+                            }
+                            T::Fneg => function_block.write_abbrev(&ModuleBlockFunctionBlockFNeg {
+                                val: adapter.get_offset_value_index(Value(data)),
+                            }),
+                            T::FnegFast => {
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockFNegFast {
+                                    val: adapter.get_offset_value_index(Value(data)),
+                                    fast_math: FastMath::FAST,
+                                })
+                            }
+                            T::Extractvalue => {
+                                let mut extra =
+                                    func.extra_data_trail::<FunctionInstructionExtractValue>(data);
+                                let indices =
+                                    extra.trail.next::<u32>(extra.data.indices_len, &func);
+                                function_block.write_abbrev(
+                                    &ModuleBlockFunctionBlockExtractValue {
+                                        val: adapter.get_offset_value_index(extra.data.val),
+                                        indices: &indices,
+                                    },
+                                );
+                            }
+                            T::Extractelement => {
+                                let extra =
+                                    func.extra_data::<FunctionInstructionExtractElement>(data);
+                                function_block.write_abbrev(
+                                    &ModuleBlockFunctionBlockExtractElement {
+                                        val: adapter.get_offset_value_index(extra.val),
+                                        index: adapter.get_offset_value_index(extra.index),
+                                    },
+                                );
+                            }
+                            T::Indirectbr => {
+                                let mut extra = func
+                                    .extra_data_trail::<FunctionInstructionIndirectBr>(
+                                        func.instructions[instr_index].data,
+                                    );
+                                let targets = extra
+                                    .trail
+                                    .next::<FunctionBlockIndex>(extra.data.targets_len, &func);
+                                function_block.write_abbrev_adapted(
+                                    &ModuleBlockFunctionBlockIndirectBr {
+                                        ty: operand_type,
+                                        addr: extra.data.addr,
+                                        targets: &targets,
+                                    },
+                                    &adapter,
+                                );
+                            }
+                            T::Insertelement => {
+                                let extra =
+                                    func.extra_data::<FunctionInstructionInsertElement>(data);
+                                function_block.write_abbrev(
+                                    &ModuleBlockFunctionBlockInsertElement {
+                                        val: adapter.get_offset_value_index(extra.val),
+                                        elem: adapter.get_offset_value_index(extra.elem),
+                                        index: adapter.get_offset_value_index(extra.index),
+                                    },
+                                );
+                            }
+                            T::Insertvalue => {
+                                let mut extra = func
+                                    .extra_data_trail::<FunctionInstructionInsertValue>(
+                                        func.instructions[instr_index].data,
+                                    );
+                                let indices =
+                                    extra.trail.next::<u32>(extra.data.indices_len, &func);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockInsertValue {
+                                    val: adapter.get_offset_value_index(extra.data.val),
+                                    elem: adapter.get_offset_value_index(extra.data.elem),
+                                    indices: &indices,
+                                });
+                            }
+                            T::Select => {
+                                let extra = func.extra_data::<FunctionInstructionSelect>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockSelect {
+                                    lhs: adapter.get_offset_value_index(extra.lhs),
+                                    rhs: adapter.get_offset_value_index(extra.rhs),
+                                    cond: adapter.get_offset_value_index(extra.cond),
+                                });
+                            }
+                            T::SelectFast => {
+                                let extra = func.extra_data::<FunctionInstructionSelect>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockSelectFast {
+                                    lhs: adapter.get_offset_value_index(extra.lhs),
+                                    rhs: adapter.get_offset_value_index(extra.rhs),
+                                    cond: adapter.get_offset_value_index(extra.cond),
+                                    fast_math: FastMath::FAST,
+                                });
+                            }
+                            T::Shufflevector => {
+                                let extra =
+                                    func.extra_data::<FunctionInstructionShuffleVector>(data);
+                                function_block.write_abbrev(
+                                    &ModuleBlockFunctionBlockShuffleVector {
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                        mask: adapter.get_offset_value_index(extra.mask),
+                                    },
+                                );
+                            }
+                            kind @ (T::Getelementptr | T::GetelementptrInbounds) => {
+                                let mut extra =
+                                    func.extra_data_trail::<FunctionInstructionGetElementPtr>(data);
+                                let indices =
+                                    extra.trail.next::<Value>(extra.data.indices_len, &func);
+                                function_block.write_abbrev_adapted(
+                                    &ModuleBlockFunctionBlockGetElementPtr {
+                                        is_inbounds: kind == T::GetelementptrInbounds,
+                                        type_index: extra.data.type_,
+                                        base: extra.data.base,
+                                        indices: &indices,
+                                    },
+                                    &adapter,
+                                );
+                            }
+                            T::Load => {
+                                let extra = func.extra_data::<FunctionInstructionLoad>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockLoad {
+                                    ptr: adapter.get_offset_value_index(extra.ptr),
+                                    ty: extra.type_,
+                                    alignment: extra.info.alignment.to_llvm(),
+                                    is_volatile: extra.info.access_kind
+                                        == MemoryAccessKind::Volatile,
+                                });
+                            }
+                            T::LoadAtomic => {
+                                let extra = func.extra_data::<FunctionInstructionLoad>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockLoadAtomic {
+                                    ptr: adapter.get_offset_value_index(extra.ptr),
+                                    ty: extra.type_,
+                                    alignment: extra.info.alignment.to_llvm(),
+                                    is_volatile: extra.info.access_kind
+                                        == MemoryAccessKind::Volatile,
+                                    success_ordering: extra.info.success_ordering,
+                                    sync_scope: extra.info.sync_scope,
+                                });
+                            }
+                            T::Store => {
+                                let extra = func.extra_data::<FunctionInstructionStore>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockStore {
+                                    ptr: adapter.get_offset_value_index(extra.ptr),
+                                    val: adapter.get_offset_value_index(extra.val),
+                                    alignment: extra.info.alignment.to_llvm(),
+                                    is_volatile: extra.info.access_kind
+                                        == MemoryAccessKind::Volatile,
+                                });
+                            }
+                            T::StoreAtomic => {
+                                let extra = func.extra_data::<FunctionInstructionStore>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockStoreAtomic {
+                                    ptr: adapter.get_offset_value_index(extra.ptr),
+                                    val: adapter.get_offset_value_index(extra.val),
+                                    alignment: extra.info.alignment.to_llvm(),
+                                    is_volatile: extra.info.access_kind
+                                        == MemoryAccessKind::Volatile,
+                                    success_ordering: extra.info.success_ordering,
+                                    sync_scope: extra.info.sync_scope,
+                                });
+                            }
+                            T::Br => {
+                                function_block.write_abbrev(
+                                    &ModuleBlockFunctionBlockBrUnconditional { block: data },
+                                );
+                            }
+                            T::BrCond => {
+                                let extra = func.extra_data::<FunctionInstructionBrCond>(data);
+                                function_block.write_abbrev(
+                                    &ModuleBlockFunctionBlockBrConditional {
+                                        then_block: extra.then.0,
+                                        else_block: extra.else_.0,
+                                        condition: adapter.get_offset_value_index(extra.cond),
+                                    },
+                                );
+                            }
+                            T::Switch => {
+                                let mut extra =
+                                    func.extra_data_trail::<FunctionInstructionSwitch>(data);
+
+                                record.reserve(3 + extra.data.cases_len as usize * 2);
+
+                                // Conditional type
+                                record.push(operand_type.0 as u64);
+
+                                // Conditional
+                                record.push(adapter.get_offset_value_index(extra.data.val) as u64);
+
+                                // Default block
+                                record.push(extra.data.default.0 as u64);
+
+                                let vals =
+                                    extra.trail.next::<Constant>(extra.data.cases_len, &func);
+                                let blocks = extra
+                                    .trail
+                                    .next::<FunctionBlockIndex>(extra.data.cases_len, &func);
+                                for (&val, &block) in vals.iter().zip(&blocks) {
+                                    record.push(
+                                        adapter
+                                            .metadata_adapter
+                                            .constant_adapter
+                                            .get_constant_index(val)
+                                            as u64,
+                                    );
+                                    record.push(block.0 as u64);
+                                }
+
+                                function_block.write_unabbrev(12, &record);
+                            }
+                            T::VaArg => {
+                                let extra = func.extra_data::<FunctionInstructionVaArg>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockVaArg {
+                                    list_type: operand_type,
+                                    list: adapter.get_offset_value_index(extra.list),
+                                    type_: extra.type_,
+                                });
+                            }
+                            kind @ (T::Phi | T::PhiFast) => {
+                                let mut extra =
+                                    func.extra_data_trail::<FunctionInstructionPhi>(data);
+                                let vals = extra.trail.next::<Value>(block_incoming_len, &func);
+                                let blocks = extra
+                                    .trail
+                                    .next::<FunctionBlockIndex>(block_incoming_len, &func);
+
+                                record.reserve(
+                                    1 + block_incoming_len as usize * 2
+                                        + (kind == T::PhiFast) as usize,
+                                );
+
+                                record.push(extra.data.type_.0 as u64);
+
+                                for (&val, &block) in vals.iter().zip(&blocks) {
+                                    let offset_value = adapter.get_offset_value_signed_index(val);
+                                    let abs_value = offset_value.unsigned_abs();
+                                    let signed_vbr = if offset_value > 0 {
+                                        abs_value << 1
+                                    } else {
+                                        (abs_value << 1) | 1
+                                    };
+                                    record.push(signed_vbr as u64);
+                                    record.push(block.0 as u64);
+                                }
+
+                                if kind == T::PhiFast {
+                                    record.push(FastMath::NONE.to_bits() as u64);
+                                }
+
+                                function_block.write_unabbrev(16, &record);
+                            }
+                            T::Ret => function_block.write_abbrev(&ModuleBlockFunctionBlockRet {
+                                val: adapter.get_offset_value_index(Value(data)),
+                            }),
+                            T::RetVoid => {
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockRetVoid {})
+                            }
+                            T::Atomicrmw => {
+                                let extra = func.extra_data::<FunctionInstructionAtomicRmw>(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockAtomicRmw {
+                                    ptr: adapter.get_offset_value_index(extra.ptr),
+                                    val: adapter.get_offset_value_index(extra.val),
+                                    operation: extra.info.atomic_rmw_operation,
+                                    is_volatile: extra.info.access_kind
+                                        == MemoryAccessKind::Volatile,
+                                    success_ordering: extra.info.success_ordering,
+                                    sync_scope: extra.info.sync_scope,
+                                    alignment: extra.info.alignment.to_llvm(),
+                                });
+                            }
+                            kind @ (T::Cmpxchg | T::CmpxchgWeak) => {
+                                let extra = func.extra_data::<FunctionInstructionCmpXchg>(data);
+
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockCmpXchg {
+                                    ptr: adapter.get_offset_value_index(extra.ptr),
+                                    cmp: adapter.get_offset_value_index(extra.cmp),
+                                    new: adapter.get_offset_value_index(extra.new),
+                                    is_volatile: extra.info.access_kind
+                                        == MemoryAccessKind::Volatile,
+                                    success_ordering: extra.info.success_ordering,
+                                    sync_scope: extra.info.sync_scope,
+                                    failure_ordering: extra.info.failure_ordering,
+                                    is_weak: kind == T::CmpxchgWeak,
+                                    alignment: extra.info.alignment.to_llvm(),
+                                });
+                            }
+                            T::Fence => {
+                                let info = MemoryAccessInfo::from_bits(data);
+                                function_block.write_abbrev(&ModuleBlockFunctionBlockFence {
+                                    ordering: info.success_ordering,
+                                    sync_scope: info.sync_scope,
+                                });
+                            }
+                        }
+
+                        if !func.strip {
+                            if let Some(&debug_location) =
+                                func.debug_locations.get(&adapter.instruction_index)
+                            {
+                                match debug_location {
+                                    DebugLocation::NoLocation => has_location = false,
+                                    DebugLocation::Location(location) => {
+                                        function_block.write_abbrev_adapted(
+                                            &ModuleBlockFunctionBlockDebugLoc {
+                                                line: location.line,
+                                                column: location.column,
+                                                scope: location.scope,
+                                                inlined_at: location.inlined_at,
+                                            },
+                                            &adapter.metadata_adapter,
+                                        );
+                                        has_location = true;
+                                    }
+                                }
+                            } else if has_location {
+                                function_block
+                                    .write_abbrev(&ModuleBlockFunctionBlockDebugLocAgain {});
+                            }
+                        }
+                    }
+
+                    let metadata_adapter = MetadataAdapter {
+                        constant_adapter: ConstantAdapter {
+                            builder: self,
+                            globals: &globals,
+                        },
+                    };
+
+                    // VALUE_SYMTAB
+                    if !func.strip {
+                        let mut value_symtab_block =
+                            function_block
+                                .enter_sub_block::<ModuleBlockFunctionBlockValueSymtabBlock>(false);
+
+                        for (block_index, block) in func.blocks.iter().enumerate() {
+                            let name = block.instruction.name(&func);
+
+                            if name == String::NONE || name == String::EMPTY {
+                                continue;
+                            }
+
+                            value_symtab_block.write_abbrev(
+                                &ModuleBlockFunctionBlockValueSymtabBlockBlockEntry {
+                                    value_id: u32::try_from(block_index).unwrap(),
+                                    string: name.slice(self).unwrap(),
+                                },
+                            );
+                        }
+
+                        // TODO: Emit non block entries if the builder ever starts assigning names to non blocks
+
+                        value_symtab_block.end();
+                    }
+
+                    // METADATA_ATTACHMENT_BLOCK
+                    {
+                        let mut metadata_attach_block =
+                            function_block
+                                .enter_sub_block::<ModuleBlockFunctionBlockMetadataAttachmentBlock>(
+                                    false,
+                                );
+
+                        if let Some(dbg) = func.global.ptr_const(self).dbg.unwrap() {
+                            metadata_attach_block.write_abbrev_adapted(
+                                &ModuleBlockFunctionBlockMetadataAttachmentBlockAttachmentGlobalSingle {
+                                    kind: FixedMetadataKind::Dbg,
+                                    metadata: dbg,
+                                },
+                                &metadata_adapter,
+                            );
+                        }
+
+                        let mut instr_index: u32 = 0;
+                        for &FunctionInstruction {
+                            tag: instr_tag,
+                            data,
+                        } in &func.instructions
+                        {
+                            match instr_tag {
+                                FunctionInstructionTag::Arg | FunctionInstructionTag::Block => {} // not an actual instruction
+                                FunctionInstructionTag::BrCond | FunctionInstructionTag::Switch => {
+                                    let weights = match instr_tag {
+                                        FunctionInstructionTag::BrCond => {
+                                            func.extra_data::<FunctionInstructionBrCond>(data)
+                                                .weights
+                                        }
+                                        FunctionInstructionTag::Switch => {
+                                            func.extra_data::<FunctionInstructionSwitch>(data)
+                                                .weights
+                                        }
+                                        _ => unreachable!(),
+                                    };
+                                    match weights {
+                                        FunctionInstructionBrCondWeights::NONE => {}
+                                        FunctionInstructionBrCondWeights::UNPREDICTABLE => {
+                                            metadata_attach_block.write_abbrev_adapted(
+                                                &ModuleBlockFunctionBlockMetadataAttachmentBlockAttachmentInstructionSingle {
+                                                    inst: instr_index,
+                                                    kind: FixedMetadataKind::Unpredictable,
+                                                    metadata: Metadata::EMPTY_TUPLE,
+                                                },
+                                                &metadata_adapter,
+                                            )
+                                        }
+                                        _ => metadata_attach_block.write_abbrev_adapted(
+                                            &ModuleBlockFunctionBlockMetadataAttachmentBlockAttachmentInstructionSingle {
+                                                inst: instr_index,
+                                                kind: FixedMetadataKind::Prof,
+                                                metadata: weights.to_metadata(),
+                                            },
+                                            &metadata_adapter,
+                                        ),
+                                    }
+                                    instr_index += 1;
+                                }
+                                _ => {
+                                    instr_index += 1;
+                                }
+                            }
+                        }
+
+                        metadata_attach_block.end();
+                    }
+
+                    function_block.end();
+                }
+            }
+
+            module_block.end();
+        }
+
+        // STRTAB_BLOCK
+        {
+            let mut strtab_block = bitcode.enter_top_block::<StrtabBlock>();
+
+            strtab_block.write_abbrev(&StrtabBlockBlob {
+                blob: &self.strtab_string_bytes,
+            });
+
+            strtab_block.end();
+        }
+
+        bitcode.to_owned_slice()
+    }
+}
+
+/// A differential check against Zig: loads builder states dumped by a Zig
+/// harness (each `<case>.dump` next to the `<case>.bc` that Zig 0.17.1's
+/// `toBitcode` wrote for it), runs `to_bitcode` on them and compares.
+#[cfg(test)]
+mod upstream_dump {
+    use super::*;
+
+    use std::collections::HashMap;
+
+    use crate::intern::InternMap;
+
+    pub(super) const PRODUCER: Producer<'static> = Producer {
+        name: b"gleam-llvm-ir-oracle",
+        version: SemanticVersion {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        },
+    };
+
+    struct DumpFunction {
+        header: Vec<u64>,
+        lines: HashMap<std::string::String, Vec<u64>>,
+    }
+
+    fn parse(text: &str) -> (HashMap<std::string::String, Vec<u64>>, Vec<DumpFunction>) {
+        let mut lines = HashMap::new();
+        let mut functions: Vec<DumpFunction> = Vec::new();
+        for line in text.lines() {
+            let mut parts = line.split(' ');
+            let name = parts.next().unwrap().to_owned();
+            let values: Vec<u64> = parts.map(|v| v.parse().unwrap()).collect();
+            if name == "function" {
+                functions.push(DumpFunction {
+                    header: values,
+                    lines: HashMap::new(),
+                });
+            } else if let Some(function) = functions.last_mut() {
+                assert!(function.lines.insert(name, values).is_none());
+            } else {
+                assert!(lines.insert(name, values).is_none());
+            }
+        }
+        (lines, functions)
+    }
+
+    fn table(indices: &[u64], bytes: &[u64]) -> Vec<Vec<u8>> {
+        indices
+            .windows(2)
+            .map(|w| {
+                bytes[w[0] as usize..w[1] as usize]
+                    .iter()
+                    .map(|&b| b as u8)
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn u32s(values: &[u64]) -> Vec<u32> {
+        values.iter().map(|&v| u32::try_from(v).unwrap()).collect()
+    }
+
+    fn intern_map(count: u64) -> InternMap {
+        let mut map = InternMap::new();
+        for _ in 0..count {
+            map.add_one_unindexed_assume_capacity();
+        }
+        map
+    }
+
+    /// Rebuilds the builder: strings, strtab strings and types are replayed
+    /// through the builder API (so the interning maps stay consistent for the
+    /// `typeOf` calls `toBitcode` makes); everything else is copied.
+    pub(super) fn load(text: &str) -> Builder {
+        let (d, functions) = parse(text);
+        let get = |name: &str| d.get(name).unwrap_or_else(|| panic!("missing {name}"));
+        let one = |name: &str| get(name)[0];
+
+        let strings = table(get("string_indices"), get("string_bytes"));
+        let source_filename = String(one("source_filename") as u32);
+        let name = match source_filename.to_index() {
+            Some(index) => strings[index].clone(),
+            None => Vec::new(),
+        };
+        let target = Target::x86_64_linux_gnu();
+        let mut b = Builder::init(Options {
+            strip: one("strip") != 0,
+            name: &name,
+            target: &target,
+        });
+
+        // Cases built for other targets intern a different triple and data
+        // layout first, so the string table is rebuilt from scratch (as `init`
+        // starts it).
+        b.string_map = InternMap::new();
+        b.string_indices = vec![0];
+        b.string_bytes = Vec::new();
+        for (index, bytes) in strings.iter().enumerate() {
+            let string = b.string(bytes);
+            assert_eq!(string.to_index(), Some(index), "string {index}");
+        }
+        b.source_filename = source_filename;
+        b.target_triple = String(one("target_triple") as u32);
+        b.data_layout.string_repr = String(one("data_layout") as u32);
+        let strtab = table(get("strtab_string_indices"), get("strtab_string_bytes"));
+        for (index, bytes) in strtab.iter().enumerate() {
+            let string = b.strtab_string(bytes);
+            assert_eq!(string.to_index(), Some(index), "strtab string {index}");
+        }
+
+        let type_items: Vec<TypeItem> = get("type_items")
+            .iter()
+            .map(|&v| TypeItem::from_bits(v as u32))
+            .collect();
+        let type_extra = u32s(get("type_extra"));
+        let mut bodies = Vec::new();
+        for (index, item) in type_items.iter().enumerate().skip(b.type_items.len()) {
+            let extra = type_extra.get(item.data as usize..).unwrap_or(&[]);
+            let ty = match item.tag {
+                TypeTag::Integer => b.int_type(item.data),
+                TypeTag::Pointer => b.ptr_type(AddrSpace(item.data)),
+                TypeTag::Vector | TypeTag::ScalableVector => b.vector_type(
+                    match item.tag {
+                        TypeTag::Vector => TypeVectorKind::Normal,
+                        _ => TypeVectorKind::Scalable,
+                    },
+                    extra[0],
+                    Type(extra[1]),
+                ),
+                TypeTag::SmallArray => b.array_type(extra[0] as u64, Type(extra[1])),
+                TypeTag::Array => {
+                    b.array_type((extra[1] as u64) << 32 | extra[0] as u64, Type(extra[2]))
+                }
+                TypeTag::Structure | TypeTag::PackedStructure => {
+                    let fields: Vec<Type> = extra[1..1 + extra[0] as usize]
+                        .iter()
+                        .map(|&t| Type(t))
+                        .collect();
+                    b.struct_type(
+                        match item.tag {
+                            TypeTag::Structure => TypeStructureKind::Normal,
+                            _ => TypeStructureKind::Packed,
+                        },
+                        &fields,
+                    )
+                }
+                TypeTag::Function | TypeTag::VarargFunction => {
+                    let params: Vec<Type> = extra[2..2 + extra[1] as usize]
+                        .iter()
+                        .map(|&t| Type(t))
+                        .collect();
+                    b.fn_type(
+                        Type(extra[0]),
+                        &params,
+                        match item.tag {
+                            TypeTag::Function => TypeFunctionKind::Normal,
+                            _ => TypeFunctionKind::Vararg,
+                        },
+                    )
+                }
+                TypeTag::NamedStructure => {
+                    let ty = b.opaque_type(String(extra[0]));
+                    if extra[1] != Type::NONE.0 {
+                        bodies.push((ty, Type(extra[1])));
+                    }
+                    ty
+                }
+                TypeTag::Simple | TypeTag::Target => panic!("cannot replay {:?}", item.tag),
+            };
+            assert_eq!(ty, Type(index as u32), "type {index}");
+        }
+        for (named, body) in bodies {
+            b.named_type_set_body(named, body);
+        }
+        assert_eq!(b.type_items, type_items);
+        assert_eq!(b.type_extra, type_extra);
+
+        b.module_asm = get("module_asm").iter().map(|&v| v as u8).collect();
+
+        b.attributes = get("attributes")
+            .chunks(2)
+            .map(|kv| {
+                (
+                    AttributeStorage {
+                        kind: AttributeKind(kv[0] as u32),
+                        value: kv[1] as u32,
+                    },
+                    (),
+                )
+            })
+            .collect();
+        b.attributes_indices = u32s(get("attributes_indices"));
+        b.attributes_extra = u32s(get("attributes_extra"));
+        b.function_attributes_set = get("function_attributes_set")
+            .iter()
+            .map(|&v| (FunctionAttributes(v as u32), ()))
+            .collect();
+
+        b.constant_items = get("constant_tags")
+            .iter()
+            .zip(get("constant_datas"))
+            .map(|(&tag, &data)| ConstantItem {
+                tag: ConstantTag::from_raw(tag as u8),
+                data: data as u32,
+            })
+            .collect();
+        b.constant_extra = u32s(get("constant_extra"));
+        b.constant_limbs = get("constant_limbs").clone();
+        b.alignment_forward_references = get("alignment_forward_references")
+            .iter()
+            .map(|&v| Alignment(v as u8))
+            .collect();
+
+        b.metadata_map = intern_map(one("metadata_map_count"));
+        b.metadata_items = get("metadata_tags")
+            .iter()
+            .zip(get("metadata_datas"))
+            .map(|(&tag, &data)| MetadataItem {
+                tag: MetadataTag::from_raw(tag as u8),
+                data: data as u32,
+            })
+            .collect();
+        b.metadata_extra = u32s(get("metadata_extra"));
+        b.metadata_limbs = get("metadata_limbs").clone();
+        b.metadata_forward_references = get("metadata_forward_references")
+            .iter()
+            .map(|&v| MetadataOptional::from_bits(v as u32))
+            .collect();
+        b.metadata_named = get("metadata_named")
+            .chunks(3)
+            .map(|v| {
+                (
+                    String(v[0] as u32),
+                    MetadataNamedValue {
+                        len: v[1] as u32,
+                        index: v[2] as u32,
+                    },
+                )
+            })
+            .collect();
+        b.metadata_string_map = intern_map(one("metadata_string_map_count"));
+        b.metadata_string_indices = u32s(get("metadata_string_indices"));
+        b.metadata_string_bytes = get("metadata_string_bytes")
+            .iter()
+            .map(|&v| v as u8)
+            .collect();
+
+        b.globals = get("globals")
+            .chunks(13)
+            .map(|g| {
+                let global = Global {
+                    linkage: Linkage::from_raw(g[1] as u8),
+                    preemption: Preemption::from_raw(g[2] as u8),
+                    visibility: Visibility::from_raw(g[3] as u8),
+                    dll_storage_class: DllStorageClass::from_raw(g[4] as u8),
+                    unnamed_addr: UnnamedAddr::from_raw(g[5] as u8),
+                    addr_space: AddrSpace(g[6] as u32),
+                    externally_initialized: ExternallyInitialized::from_raw(g[7] as u8),
+                    type_: Type(g[8] as u32),
+                    partition: String(g[9] as u32),
+                    dbg: MetadataOptional::from_bits(g[10] as u32),
+                    kind: match g[11] {
+                        0 => GlobalKind::Alias(AliasIndex(g[12] as u32)),
+                        1 => GlobalKind::Variable(VariableIndex(g[12] as u32)),
+                        2 => GlobalKind::Function(FunctionIndex(g[12] as u32)),
+                        _ => GlobalKind::Replaced(GlobalIndex(g[12] as u32)),
+                    },
+                };
+                (StrtabString(g[0] as u32), global)
+            })
+            .collect();
+        b.variables = get("variables")
+            .chunks(6)
+            .map(|v| Variable {
+                global: GlobalIndex(v[0] as u32),
+                thread_local: ThreadLocal::from_raw(v[1] as u8),
+                mutability: Mutability::from_raw(v[2] as u8),
+                init: Constant(v[3] as u32),
+                section: String(v[4] as u32),
+                alignment: Alignment(v[5] as u8),
+            })
+            .collect();
+        b.aliases = get("aliases")
+            .chunks(3)
+            .map(|a| Alias {
+                global: GlobalIndex(a[0] as u32),
+                thread_local: ThreadLocal::from_raw(a[1] as u8),
+                aliasee: Constant(a[2] as u32),
+            })
+            .collect();
+        b.functions = functions
+            .iter()
+            .map(|f| {
+                let h = &f.header;
+                let get = |name: &str| f.lines.get(name).unwrap();
+                let mut function = Function::new(GlobalIndex(h[0] as u32), h[5] != 0);
+                function.call_conv = CallConv(h[1] as u16);
+                function.attributes = FunctionAttributes(h[2] as u32);
+                function.section = String(h[3] as u32);
+                function.alignment = Alignment(h[4] as u8);
+                function.blocks = get("blocks")
+                    .iter()
+                    .map(|&i| FunctionBlock {
+                        instruction: FunctionInstructionIndex(i as u32),
+                    })
+                    .collect();
+                function.instructions = get("instruction_tags")
+                    .iter()
+                    .zip(get("instruction_datas"))
+                    .map(|(&tag, &data)| FunctionInstruction {
+                        tag: FunctionInstructionTag::from_raw(tag as u8),
+                        data: data as u32,
+                    })
+                    .collect();
+                function.names = get("names").iter().map(|&n| String(n as u32)).collect();
+                function.value_indices = u32s(get("value_indices"));
+                function.debug_locations = get("debug_locations")
+                    .chunks(6)
+                    .map(|l| {
+                        let location = match l[1] {
+                            0 => DebugLocation::NoLocation,
+                            _ => DebugLocation::Location(DebugLocationLocation {
+                                line: l[2] as u32,
+                                column: l[3] as u32,
+                                scope: MetadataOptional::from_bits(l[4] as u32),
+                                inlined_at: MetadataOptional::from_bits(l[5] as u32),
+                            }),
+                        };
+                        (FunctionInstructionIndex(l[0] as u32), location)
+                    })
+                    .collect();
+                function.debug_values = get("debug_values")
+                    .iter()
+                    .map(|&i| FunctionInstructionIndex(i as u32))
+                    .collect();
+                function.extra = u32s(get("extra"));
+                function
+            })
+            .collect();
+        b
+    }
+
+    /// Runs every case listed in `$TOBITCODE_DIFF_DIR/cases.txt`.
+    #[test]
+    #[ignore = "needs TOBITCODE_DIFF_DIR (Zig harness output) and phase 2 stubs"]
+    fn upstream_dumps() {
+        let dir = std::env::var("TOBITCODE_DIFF_DIR").unwrap();
+        let cases = std::fs::read_to_string(format!("{dir}/cases.txt")).unwrap();
+        let mut failures = Vec::new();
+        let mut count = 0;
+        for case in cases.lines() {
+            count += 1;
+            let dump = std::fs::read_to_string(format!("{dir}/{case}.dump")).unwrap();
+            let golden = std::fs::read(format!("{dir}/{case}.bc")).unwrap();
+            let result = std::panic::catch_unwind(|| {
+                let mut b = load(&dump);
+                BitcodeWriter::to_le_bytes(&b.to_bitcode(PRODUCER))
+            });
+            match result {
+                Ok(bytes) if bytes == golden => {}
+                Ok(bytes) => {
+                    let index = bytes
+                        .chunks(4)
+                        .zip(golden.chunks(4))
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(bytes.len().min(golden.len()) / 4);
+                    std::fs::write(format!("{dir}/{case}.rust.bc"), &bytes).unwrap();
+                    failures.push(format!("{case}: first differing word {index}"));
+                }
+                Err(_) => failures.push(format!("{case}: panicked")),
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of {count} cases failed:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use num_bigint::BigInt;
+
+    /// The producer the goldens in `tests/golden_upstream/` were written with.
+    const PRODUCER: Producer<'static> = Producer {
+        name: b"gleam-llvm-ir-test",
+        version: SemanticVersion {
+            major: 1,
+            minor: 2,
+            patch: 3,
+        },
+    };
+
+    fn init(name: &[u8], strip: bool) -> Builder {
+        let target = Target::x86_64_linux_gnu();
+        Builder::init(Options {
+            strip,
+            name,
+            target: &target,
+        })
+    }
+
+    /// Compares the words with a golden file's little-endian bytes, reporting
+    /// the first differing word.
+    fn assert_golden(words: &[u32], golden: &[u8]) {
+        assert!(golden.len().is_multiple_of(4));
+        let expected: Vec<u32> = golden
+            .chunks(4)
+            .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
+            .collect();
+        if let Some(index) = words.iter().zip(&expected).position(|(a, b)| a != b) {
+            panic!(
+                "word {index} differs: got {:#010x}, expected {:#010x}",
+                words[index], expected[index]
+            );
+        }
+        assert_eq!(words.len(), expected.len(), "word count differs");
+    }
+
+    #[test]
+    fn rotate_signed_matches_llvm_emit_signed_int64() {
+        assert_eq!(rotate_signed(0), 0);
+        assert_eq!(rotate_signed(1), 2);
+        assert_eq!(rotate_signed(-1), 3);
+        assert_eq!(rotate_signed(-5), 11);
+        assert_eq!(rotate_signed(i64::MAX), u64::MAX - 1);
+        // `-%minInt(i64) << 1` shifts the sign bit out, leaving just the flag.
+        assert_eq!(rotate_signed(i64::MIN), 1);
+    }
+
+    #[test]
+    fn big_int_const_conversions() {
+        let positive = |limbs: &'static [u64]| BigIntConst {
+            limbs,
+            positive: true,
+        };
+        let negative = |limbs: &'static [u64]| BigIntConst {
+            limbs,
+            positive: false,
+        };
+
+        assert_eq!(positive(&[]).to_i64(), Some(0));
+        assert_eq!(negative(&[0]).to_i64(), Some(0));
+        assert_eq!(negative(&[0]).to_u63(), Some(0));
+        assert_eq!(positive(&[5]).to_i64(), Some(5));
+        assert_eq!(negative(&[5]).to_i64(), Some(-5));
+        assert_eq!(positive(&[1 << 63]).to_i64(), None);
+        assert_eq!(negative(&[1 << 63]).to_i64(), Some(i64::MIN));
+        assert_eq!(negative(&[(1 << 63) + 1]).to_i64(), None);
+        assert_eq!(positive(&[u64::MAX]).to_u64(), Some(u64::MAX));
+        assert_eq!(negative(&[1]).to_u64(), None);
+        assert_eq!(positive(&[0, 1]).to_u64(), None);
+        assert_eq!(positive(&[u64::MAX, 0]).to_u64(), Some(u64::MAX));
+        assert_eq!(positive(&[(1 << 63) - 1]).to_u63(), Some((1 << 63) - 1));
+        assert_eq!(positive(&[1 << 63]).to_u63(), None);
+        assert_eq!(negative(&[1]).to_u63(), None);
+
+        let mut out = [0u64; 2];
+        positive(&[7]).write_twos_complement(&mut out);
+        assert_eq!(out, [7, 0]);
+        negative(&[7]).write_twos_complement(&mut out);
+        assert_eq!(out, [-7i64 as u64, u64::MAX]);
+        negative(&[0, 1 << 63]).write_twos_complement(&mut out);
+        assert_eq!(out, [0, 1 << 63]);
+        negative(&[0]).write_twos_complement(&mut out);
+        assert_eq!(out, [0, 0]);
+
+        assert!(negative(&[0, 1 << 63]).fits_in_twos_comp(true, 128));
+        assert!(!negative(&[1, 1 << 63]).fits_in_twos_comp(true, 128));
+        assert!(!positive(&[0, 1 << 63]).fits_in_twos_comp(true, 128));
+        assert!(positive(&[0, 1 << 63]).fits_in_twos_comp(false, 128));
+    }
+
+    #[test]
+    fn array_fixed_width_reads_aggregate_op() {
+        assert_eq!(
+            array_fixed_width(ModuleBlockConstantsBlockAggregate::OPS, 1),
+            32
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Constant::type_of (phase 2)"]
+    fn bc_empty() {
+        let mut b = init(b"bc_empty", true);
+        let words = b.to_bitcode(PRODUCER);
+        assert_golden(
+            &words,
+            include_bytes!("../../tests/golden_upstream/bc_empty.bc"),
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Constant::type_of (phase 2)"]
+    fn bc_empty_no_strip() {
+        let mut b = init(b"", false);
+        let words = b.to_bitcode(PRODUCER);
+        assert_golden(
+            &words,
+            include_bytes!("../../tests/golden_upstream/bc_empty_no_strip.bc"),
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Constant::type_of (phase 2)"]
+    fn bc_empty_header_words() {
+        let mut b = init(b"bc_empty", true);
+        let words = b.to_bitcode(PRODUCER);
+        assert_eq!(words[0], ir::MAGIC);
+        // IDENTIFICATION_BLOCK: ENTER_SUBBLOCK (abbrev id 1, width 2), block
+        // id 13 (vbr8), abbrev width 3 (vbr4), aligned, then the length word.
+        assert_eq!(words[1], 1 | 13 << 2 | 3 << 10);
+        let len = words[2] as usize;
+        // END_BLOCK (abbrev id 0) ends the block on a word boundary; MODULE
+        // follows with id 8 and abbrev width 4.
+        assert_eq!(words[3 + len], 1 | 8 << 2 | 4 << 10);
+        // STRTAB (id 23, abbrev width 3) is the last block, holding an empty
+        // blob: [length][abbrev 4, vbr6 length 0, aligned][END_BLOCK].
+        let strtab = words.len() - 4;
+        assert_eq!(words[strtab], 1 | 23 << 2 | 3 << 10);
+        assert_eq!(words[strtab + 1], 2);
+    }
+
+    #[test]
+    #[ignore = "needs Constant::type_of (phase 2)"]
+    fn bc_types() {
+        let mut b = init(b"bc_types", true);
+        b.int_type(7);
+        b.int_type(256);
+        b.array_type(4, Type::I32);
+        b.array_type(1 << 33, Type::I8);
+        b.vector_type(TypeVectorKind::Normal, 4, Type::FLOAT);
+        b.vector_type(TypeVectorKind::Scalable, 2, Type::I64);
+        b.struct_type(TypeStructureKind::Normal, &[Type::I32, Type::PTR]);
+        b.struct_type(TypeStructureKind::Packed, &[Type::I8, Type::I16]);
+        b.fn_type(Type::I32, &[Type::I32, Type::PTR], TypeFunctionKind::Normal);
+        b.fn_type(Type::VOID, &[Type::PTR], TypeFunctionKind::Vararg);
+        b.ptr_type(AddrSpace(3));
+        b.module_asm.extend_from_slice(b"nop\n");
+        let words = b.to_bitcode(PRODUCER);
+        assert_golden(
+            &words,
+            include_bytes!("../../tests/golden_upstream/bc_types.bc"),
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Constant::type_of, Type::scalar_bits (phase 2)"]
+    fn bc_constants() {
+        let mut b = init(b"bc_constants", true);
+        b.int_const(Type::I8, -5);
+        b.int_const(Type::I32, 42);
+        b.int_const(Type::I64, i64::MIN);
+        b.int_const(Type::I64, i64::MAX);
+        b.int_const(Type::I16, -12345);
+        let i7 = b.int_type(7);
+        b.int_const(i7, 63);
+        b.big_int_const(Type::I128, &BigInt::from(i128::MAX));
+        b.big_int_const(Type::I128, &BigInt::from(i128::MIN));
+        b.big_int_const(Type::I128, &BigInt::from(1u128 << 70));
+        b.big_int_const(Type::I128, &BigInt::from(5));
+        b.big_int_const(Type::I128, &BigInt::from(-7));
+        let i256 = b.int_type(256);
+        let value =
+            -BigInt::parse_bytes(b"0123456789abcdeffedcba98765432100f1e2d3c4b5a6978", 16).unwrap();
+        b.big_int_const(i256, &value);
+        let i1024 = b.int_type(1024);
+        b.big_int_const(i1024, &(BigInt::from(1) << 1000));
+        b.half_const(0x3c00);
+        b.bfloat_const(1.5);
+        b.float_const(0.1);
+        b.double_const(-0.1);
+        b.fp128_const(0x4000_9234_5678_9abc_def0_1234_5678_9abc);
+        b.x86_fp80_const(0x4000_c90f_daa2_2168_c235);
+        b.ppc_fp128_const([1.0, 2f64.powi(-60)]);
+        b.null_const(Type::PTR);
+        b.undef_const(Type::I32);
+        b.poison_const(Type::I64);
+        let s = b.string(b"hi");
+        b.string_const(s);
+        let s = b.string(b"nul\0");
+        b.string_const(s);
+        let s = b.string(b"");
+        b.string_const(s);
+        let c = b.int_const(Type::I64, 4096);
+        b.cast_const(ConstantTag::Inttoptr, c, Type::PTR);
+        b.cast_const(ConstantTag::Trunc, c, Type::I32);
+        let one = b.int_const(Type::I64, 1);
+        b.bin_const(ConstantTag::Add, c, one);
+        let two = b.int_const(Type::I64, 2);
+        b.bin_const(ConstantTag::SubNsw, c, two);
+        b.bin_const(ConstantTag::Xor, c, c);
+        let void_fn = b.fn_type(Type::VOID, &[], TypeFunctionKind::Normal);
+        let (nop, memory) = (b.string(b"nop"), b.string(b"~{memory}"));
+        b.asm_const(
+            void_fn,
+            ConstantAssemblyInfo {
+                sideeffect: true,
+                alignstack: false,
+                inteldialect: false,
+                unwind: false,
+            },
+            nop,
+            memory,
+        );
+        let i32_fn = b.fn_type(Type::I32, &[Type::I32], TypeFunctionKind::Normal);
+        let (mov, constraints) = (b.string(b"mov $0, $1"), b.string(b"=r,r"));
+        b.asm_const(
+            i32_fn,
+            ConstantAssemblyInfo {
+                sideeffect: false,
+                alignstack: true,
+                inteldialect: true,
+                unwind: false,
+            },
+            mov,
+            constraints,
+        );
+        let words = b.to_bitcode(PRODUCER);
+        assert_golden(
+            &words,
+            include_bytes!("../../tests/golden_upstream/bc_constants.bc"),
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Constant::type_of, Builder::add_global_assume_capacity, \
+                Builder::add_function_assume_capacity (phase 2)"]
+    fn bc_globals() {
+        let mut b = init(b"bc_globals", false);
+        let one = b.int_const(Type::I32, 1);
+
+        let name = b.strtab_string(b"a");
+        let a = b.add_variable(name, Type::I32, AddrSpace::DEFAULT);
+        a.set_initializer(one, &mut b);
+
+        let name = b.strtab_string(b"s");
+        let s = b.add_variable(name, Type::I64, AddrSpace::DEFAULT);
+        let minus_three = b.int_const(Type::I64, -3);
+        s.set_initializer(minus_three, &mut b);
+        let section = b.string(b".data.s");
+        s.set_section(section, &mut b);
+        s.set_alignment(Alignment::from_byte_units(16), &mut b);
+        s.set_mutability(Mutability::Constant, &mut b);
+        let global = s.ptr_const(&b).global;
+        global.set_linkage(Linkage::Internal, &mut b);
+        global.set_unnamed_addr(UnnamedAddr::UnnamedAddr, &mut b);
+
+        let name = b.strtab_string(b"t");
+        let t = b.add_variable(name, Type::I8, AddrSpace::DEFAULT);
+        t.set_thread_local(ThreadLocal::Generaldynamic, &mut b);
+        let section = b.string(b".data.s");
+        t.set_section(section, &mut b);
+        let global = t.ptr_const(&b).global;
+        global.set_visibility(Visibility::Hidden, &mut b);
+
+        let name = b.strtab_string(b"p");
+        let p = b.add_variable(name, Type::PTR, AddrSpace::DEFAULT);
+        let a_const = a.to_const(&b);
+        p.set_initializer(a_const, &mut b);
+
+        let name = b.strtab_string(b"ext");
+        let ext = b.add_variable(name, Type::I32, AddrSpace(1));
+        let global = ext.ptr_const(&b).global;
+        global.set_dll_storage_class(DllStorageClass::Dllimport, &mut b);
+
+        let fn_ty = b.fn_type(Type::I32, &[Type::I32, Type::PTR], TypeFunctionKind::Normal);
+        let name = b.strtab_string(b"f");
+        let f = b.add_function(fn_ty, name, AddrSpace::DEFAULT);
+        let frame_pointer = (b.string(b"frame-pointer"), b.string(b"all"));
+        let no_value = b.string(b"no-value");
+        let mut fn_attrs = [
+            b.attr(Attribute::Nounwind),
+            b.attr(Attribute::Uwtable(AttributeUwTable::Async)),
+            b.attr(Attribute::Memory(AttributeMemory::all(
+                AttributeMemoryEffect::Read,
+            ))),
+            b.attr(Attribute::String(AttributeString {
+                kind: frame_pointer.0,
+                value: frame_pointer.1,
+            })),
+            b.attr(Attribute::String(AttributeString {
+                kind: no_value,
+                value: String::NONE,
+            })),
+        ];
+        let mut ret_attrs = [b.attr(Attribute::Noundef), b.attr(Attribute::Signext)];
+        let mut p0_attrs = [b.attr(Attribute::Zeroext)];
+        let mut p1_attrs = [
+            b.attr(Attribute::Align(AlignmentLazy::wrap(
+                Alignment::from_byte_units(8),
+            ))),
+            b.attr(Attribute::Dereferenceable(16)),
+            b.attr(Attribute::Nonnull),
+            b.attr(Attribute::Byval(Type::I32)),
+        ];
+        let attributes = [
+            b.attrs(&mut fn_attrs),
+            b.attrs(&mut ret_attrs),
+            b.attrs(&mut p0_attrs),
+            b.attrs(&mut p1_attrs),
+        ];
+        let fa = b.fn_attrs(&attributes);
+        f.set_attributes(fa, &mut b);
+        f.set_call_conv(CallConv::FASTCC, &mut b);
+        let section = b.string(b".text.f");
+        f.set_section(section, &mut b);
+        f.set_alignment(Alignment::from_byte_units(4), &mut b);
+
+        let g_ty = b.fn_type(Type::VOID, &[], TypeFunctionKind::Vararg);
+        let name = b.strtab_string(b"g");
+        let g = b.add_function(g_ty, name, AddrSpace::DEFAULT);
+        let mut g_attrs = [b.attr(Attribute::Nounwind)];
+        let g_fn_attrs = b.attrs(&mut g_attrs);
+        let g_attributes = b.fn_attrs(&[g_fn_attrs]);
+        g.set_attributes(g_attributes, &mut b);
+        g.set_linkage(Linkage::ExternWeak, &mut b);
+
+        let name = b.strtab_string(b"a_alias");
+        let a_const = a.to_const(&b);
+        b.add_alias(name, Type::I32, AddrSpace::DEFAULT, a_const);
+        let name = b.strtab_string(b"f_alias");
+        let f_const = f.to_const(&b);
+        b.add_alias(name, fn_ty, AddrSpace::DEFAULT, f_const);
+
+        let words = b.to_bitcode(PRODUCER);
+        assert_golden(
+            &words,
+            include_bytes!("../../tests/golden_upstream/bc_globals.bc"),
+        );
+    }
+
+    #[test]
+    #[ignore = "needs Constant::type_of, Builder::metadata_constant_assume_capacity (phase 2)"]
+    fn bc_metadata() {
+        let mut b = init(b"bc_metadata", false);
+        let s = b.metadata_string(b"hello").to_metadata();
+        let t1 = b.metadata_tuple(&[s]);
+        let t2 = b.metadata_tuple(&[s, t1]);
+        let name = b.string(b"my.named");
+        b.add_named_metadata(name, &[t1, t2, Metadata::EMPTY_TUPLE]);
+        let name = b.string(b"empty.named");
+        b.add_named_metadata(name, &[]);
+        let two = b.int_const(Type::I32, 2);
+        let two = b.metadata_constant(two);
+        let key = b.metadata_string(b"Debug Info Version").to_metadata();
+        let three = b.int_const(Type::I32, 3);
+        let three = b.metadata_constant(three);
+        let flag = b.metadata_tuple(&[two, key, three]);
+        let name = b.string(b"llvm.module.flags");
+        b.add_named_metadata(name, &[flag]);
+        let words = b.to_bitcode(PRODUCER);
+        assert_golden(
+            &words,
+            include_bytes!("../../tests/golden_upstream/bc_metadata.bc"),
+        );
     }
 }
