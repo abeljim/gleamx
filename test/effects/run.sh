@@ -5,7 +5,7 @@
 # Runs the effects example on both targets. The Erlang output must match
 # expected_output.txt exactly; the JavaScript output is printed for review.
 set -eu
-GLEAM="${GLEAM:-gleam}"
+GLEAM="${GLEAM:-gleamx}"
 cd "$(dirname "$0")"
 rm -rf build
 "$GLEAM" run --target erlang --no-print-progress | tr -d '\r' | diff expected_output.txt -

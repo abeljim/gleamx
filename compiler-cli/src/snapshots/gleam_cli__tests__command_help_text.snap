@@ -2,9 +2,9 @@
 source: compiler-cli/src/lib.rs
 expression: help
 ---
-gleam x.y.z
+gleamx x.y.z
 
-Usage: gleam <COMMAND>
+Usage: gleamx <COMMAND>
 
 Commands:
   add              Add new dependencies

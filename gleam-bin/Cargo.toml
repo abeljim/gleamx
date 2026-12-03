@@ -8,6 +8,11 @@ authors = ["Louis Pilfold <louis@lpil.uk>"]
 edition = "2024"
 license = "Apache-2.0"
 
+# Installed as `gleamx` so it can sit alongside the upstream `gleam`.
+[[bin]]
+name = "gleamx"
+path = "src/main.rs"
+
 [dependencies]
 gleam-cli = { path = "../compiler-cli" }
 

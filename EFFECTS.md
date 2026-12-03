@@ -17,6 +17,24 @@ of an effect row is written with `..` as in list patterns.
 Existing Gleam code keeps compiling. A function that performs no effects has the
 empty effect row and is printed exactly as it is in Gleam.
 
+## Installing
+
+The compiler is installed as `gleamx`, so it can sit alongside the upstream
+`gleam`. It needs a recent stable Rust (1.95 is too old; 1.100 works), plus
+Erlang/OTP and Node.js to run programs on each target.
+
+```sh
+git clone --branch effects https://github.com/abeljim/gleamx.git
+cd gleamx
+cargo install --path gleam-bin --locked   # installs ~/.cargo/bin/gleamx
+gleamx --version
+```
+
+Use it exactly like `gleam`: `gleamx new`, `gleamx run`, `gleamx test`,
+`gleamx format`. To use the ported standard library and packages, depend on
+them by path; [gleamx_playground](https://github.com/abeljim/gleamx_playground)
+shows the layout.
+
 ## Language
 
 ### Declaring an effect
