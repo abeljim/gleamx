@@ -1116,6 +1116,18 @@ impl std::fmt::Write for MetadataStringBytesWriter<'_> {
     }
 }
 
+/// Zig's view of a big integer (`std.math.big.int.Const`) as
+/// `debugEnumeratorAssumeCapacity` stores it: the sign (`positive`) and the
+/// little-endian 64-bit magnitude limbs, normalized (no high zero limbs), with
+/// zero as the single limb `[0]` and always positive.
+fn metadata_zig_big_int_parts(value: &num_bigint::BigInt) -> (bool, Vec<u64>) {
+    let (sign, mut limbs) = value.to_u64_digits();
+    if limbs.is_empty() {
+        limbs.push(0);
+    }
+    (sign != num_bigint::Sign::Minus, limbs)
+}
+
 impl Builder {
     // zig: Builder.zig:13323 ensureUnusedMetadataCapacity
     pub(crate) fn ensure_unused_metadata_capacity<Extra: ExtraData>(
@@ -1269,6 +1281,7 @@ impl Builder {
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13496 debugSubprogram
     pub fn debug_subprogram(
         &mut self,
         file: Option<Metadata>,
@@ -1280,7 +1293,17 @@ impl Builder {
         options: MetadataSubprogramOptions,
         compile_unit: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:13496 debugSubprogram")
+        self.ensure_unused_metadata_capacity::<MetadataSubprogram>(1, 0);
+        self.debug_subprogram_assume_capacity(
+            file,
+            name,
+            linkage_name,
+            line,
+            scope_line,
+            ty,
+            options,
+            compile_unit,
+        )
     }
 
     // zig: Builder.zig:13520 debugLexicalBlock
@@ -1350,6 +1373,7 @@ impl Builder {
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13583 debugStructType
     pub fn debug_struct_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1361,10 +1385,21 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:13583 debugStructType")
+        self.ensure_unused_metadata_capacity::<MetadataCompositeType>(1, 0);
+        self.debug_struct_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13607 debugUnionType
     pub fn debug_union_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1376,10 +1411,21 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:13607 debugUnionType")
+        self.ensure_unused_metadata_capacity::<MetadataCompositeType>(1, 0);
+        self.debug_union_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13631 debugEnumerationType
     pub fn debug_enumeration_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1391,10 +1437,21 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:13631 debugEnumerationType")
+        self.ensure_unused_metadata_capacity::<MetadataCompositeType>(1, 0);
+        self.debug_enumeration_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13655 debugArrayType
     pub fn debug_array_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1406,10 +1463,21 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:13655 debugArrayType")
+        self.ensure_unused_metadata_capacity::<MetadataCompositeType>(1, 0);
+        self.debug_array_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13679 debugVectorType
     pub fn debug_vector_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1421,10 +1489,21 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:13679 debugVectorType")
+        self.ensure_unused_metadata_capacity::<MetadataCompositeType>(1, 0);
+        self.debug_vector_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13703 debugPointerType
     pub fn debug_pointer_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1436,10 +1515,21 @@ impl Builder {
         align_in_bits: u64,
         offset_in_bits: u64,
     ) -> Metadata {
-        todo!("port: Builder.zig:13703 debugPointerType")
+        self.ensure_unused_metadata_capacity::<MetadataDerivedType>(1, 0);
+        self.debug_pointer_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            offset_in_bits,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13727 debugMemberType
     pub fn debug_member_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1451,10 +1541,21 @@ impl Builder {
         align_in_bits: u64,
         offset_in_bits: u64,
     ) -> Metadata {
-        todo!("port: Builder.zig:13727 debugMemberType")
+        self.ensure_unused_metadata_capacity::<MetadataDerivedType>(1, 0);
+        self.debug_member_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            offset_in_bits,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13751 debugTypedefType
     pub fn debug_typedef_type(
         &mut self,
         name: Option<MetadataString>,
@@ -1466,7 +1567,17 @@ impl Builder {
         align_in_bits: u64,
         offset_in_bits: u64,
     ) -> Metadata {
-        todo!("port: Builder.zig:13751 debugTypedefType")
+        self.ensure_unused_metadata_capacity::<MetadataDerivedType>(1, 0);
+        self.debug_typedef_type_assume_capacity(
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            offset_in_bits,
+        )
     }
 
     // zig: Builder.zig:13775 debugSubroutineType
@@ -1553,6 +1664,7 @@ impl Builder {
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13844 debugGlobalVar
     pub fn debug_global_var(
         &mut self,
         name: Option<MetadataString>,
@@ -1564,7 +1676,17 @@ impl Builder {
         variable: VariableIndex,
         options: MetadataGlobalVarOptions,
     ) -> Metadata {
-        todo!("port: Builder.zig:13844 debugGlobalVar")
+        self.ensure_unused_metadata_capacity::<MetadataGlobalVar>(1, 0);
+        self.debug_global_var_assume_capacity(
+            name,
+            linkage_name,
+            file,
+            scope,
+            line,
+            ty,
+            variable,
+            options,
+        )
     }
 
     // zig: Builder.zig:13868 debugGlobalVarExpression
@@ -1675,6 +1797,7 @@ impl Builder {
         )
     }
 
+    // zig: Builder.zig:13963 debugCompileUnitAssumeCapacity
     pub fn debug_compile_unit_assume_capacity(
         &mut self,
         file: Option<Metadata>,
@@ -1683,10 +1806,24 @@ impl Builder {
         globals: Option<Metadata>,
         options: MetadataCompileUnitOptions,
     ) -> Metadata {
-        todo!("port: Builder.zig:13963 debugCompileUnitAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_distinct_assume_capacity(
+            if options.optimized {
+                MetadataTag::CompileUnitOptimized
+            } else {
+                MetadataTag::CompileUnit
+            },
+            MetadataCompileUnit {
+                file: MetadataOptional::wrap(file),
+                producer: MetadataStringOptional::wrap(producer),
+                enums: MetadataOptional::wrap(enums),
+                globals: MetadataOptional::wrap(globals),
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:13983 debugSubprogramAssumeCapacity
     pub(crate) fn debug_subprogram_assume_capacity(
         &mut self,
         file: Option<Metadata>,
@@ -1698,7 +1835,25 @@ impl Builder {
         options: MetadataSubprogramOptions,
         compile_unit: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:13983 debugSubprogramAssumeCapacity")
+        assert!(!self.strip);
+        // `@as(u3, @truncate(sp_flags >> 2))`: the `LocalToUnit`, `Definition` and
+        // `Optimized` bits select one of the eight subprogram tags.
+        let tag = MetadataTag::from_raw(
+            MetadataTag::Subprogram as u8 + ((options.sp_flags.to_bits() >> 2) & 0b111) as u8,
+        );
+        self.metadata_distinct_assume_capacity(
+            tag,
+            MetadataSubprogram {
+                file: MetadataOptional::wrap(file),
+                name: MetadataStringOptional::wrap(name),
+                linkage_name: MetadataStringOptional::wrap(linkage_name),
+                line,
+                scope_line,
+                ty: MetadataOptional::wrap(ty),
+                di_flags: options.di_flags,
+                compile_unit: MetadataOptional::wrap(compile_unit),
+            },
+        )
     }
 
     // zig: Builder.zig:14009 debugLexicalBlockAssumeCapacity
@@ -1822,6 +1977,7 @@ impl Builder {
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14084 debugStructTypeAssumeCapacity
     pub(crate) fn debug_struct_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1833,10 +1989,22 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:14084 debugStructTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.debug_composite_type_assume_capacity(
+            MetadataTag::CompositeStructType,
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14109 debugUnionTypeAssumeCapacity
     pub(crate) fn debug_union_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1848,10 +2016,22 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:14109 debugUnionTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.debug_composite_type_assume_capacity(
+            MetadataTag::CompositeUnionType,
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14134 debugEnumerationTypeAssumeCapacity
     pub(crate) fn debug_enumeration_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1863,10 +2043,22 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:14134 debugEnumerationTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.debug_composite_type_assume_capacity(
+            MetadataTag::CompositeEnumerationType,
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14159 debugArrayTypeAssumeCapacity
     pub(crate) fn debug_array_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1878,10 +2070,22 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:14159 debugArrayTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.debug_composite_type_assume_capacity(
+            MetadataTag::CompositeArrayType,
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14184 debugVectorTypeAssumeCapacity
     pub(crate) fn debug_vector_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1893,10 +2097,22 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:14184 debugVectorTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.debug_composite_type_assume_capacity(
+            MetadataTag::CompositeVectorType,
+            name,
+            file,
+            scope,
+            line,
+            underlying_type,
+            size_in_bits,
+            align_in_bits,
+            fields_tuple,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14209 debugCompositeTypeAssumeCapacity
     pub(crate) fn debug_composite_type_assume_capacity(
         &mut self,
         tag: MetadataTag,
@@ -1909,10 +2125,26 @@ impl Builder {
         align_in_bits: u64,
         fields_tuple: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:14209 debugCompositeTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_simple_assume_capacity(
+            tag,
+            MetadataCompositeType {
+                name: MetadataStringOptional::wrap(name),
+                file: MetadataOptional::wrap(file),
+                scope: MetadataOptional::wrap(scope),
+                line,
+                underlying_type: MetadataOptional::wrap(underlying_type),
+                size_in_bits_lo: size_in_bits as u32,
+                size_in_bits_hi: (size_in_bits >> 32) as u32,
+                align_in_bits_lo: align_in_bits as u32,
+                align_in_bits_hi: (align_in_bits >> 32) as u32,
+                fields_tuple: MetadataOptional::wrap(fields_tuple),
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14236 debugPointerTypeAssumeCapacity
     pub(crate) fn debug_pointer_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1924,10 +2156,27 @@ impl Builder {
         align_in_bits: u64,
         offset_in_bits: u64,
     ) -> Metadata {
-        todo!("port: Builder.zig:14236 debugPointerTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_simple_assume_capacity(
+            MetadataTag::DerivedPointerType,
+            MetadataDerivedType {
+                name: MetadataStringOptional::wrap(name),
+                file: MetadataOptional::wrap(file),
+                scope: MetadataOptional::wrap(scope),
+                line,
+                underlying_type: MetadataOptional::wrap(underlying_type),
+                size_in_bits_lo: size_in_bits as u32,
+                size_in_bits_hi: (size_in_bits >> 32) as u32,
+                align_in_bits_lo: align_in_bits as u32,
+                align_in_bits_hi: (align_in_bits >> 32) as u32,
+                offset_in_bits_lo: offset_in_bits as u32,
+                offset_in_bits_hi: (offset_in_bits >> 32) as u32,
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14263 debugMemberTypeAssumeCapacity
     pub(crate) fn debug_member_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1939,10 +2188,27 @@ impl Builder {
         align_in_bits: u64,
         offset_in_bits: u64,
     ) -> Metadata {
-        todo!("port: Builder.zig:14263 debugMemberTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_simple_assume_capacity(
+            MetadataTag::DerivedMemberType,
+            MetadataDerivedType {
+                name: MetadataStringOptional::wrap(name),
+                file: MetadataOptional::wrap(file),
+                scope: MetadataOptional::wrap(scope),
+                line,
+                underlying_type: MetadataOptional::wrap(underlying_type),
+                size_in_bits_lo: size_in_bits as u32,
+                size_in_bits_hi: (size_in_bits >> 32) as u32,
+                align_in_bits_lo: align_in_bits as u32,
+                align_in_bits_hi: (align_in_bits >> 32) as u32,
+                offset_in_bits_lo: offset_in_bits as u32,
+                offset_in_bits_hi: (offset_in_bits >> 32) as u32,
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14290 debugTypedefTypeAssumeCapacity
     pub(crate) fn debug_typedef_type_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1954,7 +2220,23 @@ impl Builder {
         align_in_bits: u64,
         offset_in_bits: u64,
     ) -> Metadata {
-        todo!("port: Builder.zig:14290 debugTypedefTypeAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_simple_assume_capacity(
+            MetadataTag::DerivedTypedefType,
+            MetadataDerivedType {
+                name: MetadataStringOptional::wrap(name),
+                file: MetadataOptional::wrap(file),
+                scope: MetadataOptional::wrap(scope),
+                line,
+                underlying_type: MetadataOptional::wrap(underlying_type),
+                size_in_bits_lo: size_in_bits as u32,
+                size_in_bits_hi: (size_in_bits >> 32) as u32,
+                align_in_bits_lo: align_in_bits as u32,
+                align_in_bits_hi: (align_in_bits >> 32) as u32,
+                offset_in_bits_lo: offset_in_bits as u32,
+                offset_in_bits_hi: (offset_in_bits >> 32) as u32,
+            },
+        )
     }
 
     // zig: Builder.zig:14317 debugSubroutineTypeAssumeCapacity
@@ -1971,6 +2253,7 @@ impl Builder {
         )
     }
 
+    // zig: Builder.zig:14324 debugEnumeratorAssumeCapacity
     pub(crate) fn debug_enumerator_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -1978,7 +2261,54 @@ impl Builder {
         bit_width: u32,
         value: &num_bigint::BigInt,
     ) -> Metadata {
-        todo!("port: Builder.zig:14324 debugEnumeratorAssumeCapacity")
+        assert!(!self.strip);
+        // `std.math.big.int.Const`: sign plus normalized little-endian limbs.
+        let (positive, limbs) = metadata_zig_big_int_parts(value);
+
+        let tag = if unsigned {
+            MetadataTag::EnumeratorUnsigned
+        } else if positive {
+            MetadataTag::EnumeratorSignedPositive
+        } else {
+            MetadataTag::EnumeratorSignedNegative
+        };
+
+        assert!(tag != MetadataTag::EnumeratorUnsigned || positive);
+
+        let name = MetadataStringOptional::wrap(name);
+        let hash = crate::intern::hash_of(&(tag, name, bit_width, limbs.as_slice()));
+        let found = self.metadata_map.get_index_adapted(hash, |rhs_index| {
+            if tag != self.metadata_items[rhs_index].tag {
+                return false;
+            }
+            let rhs_data = self.metadata_items[rhs_index].data;
+            let rhs_extra = self.metadata_extra_data::<MetadataEnumerator>(rhs_data);
+            let rhs_limbs = &self.metadata_limbs[rhs_extra.limbs_index as usize..]
+                [..rhs_extra.limbs_len as usize];
+            // `lhs_key.value.eql(rhs_value)`, where `rhs_value` borrows the sign of
+            // `lhs_key.value`: the magnitudes must match.
+            name == rhs_extra.name && bit_width == rhs_extra.bit_width && limbs == rhs_limbs
+        });
+        let index = match found {
+            Some(index) => index,
+            None => {
+                let index = self.metadata_map.put_new_assume_capacity(hash);
+                assert!(index == self.metadata_items.len());
+                let data = self.add_metadata_extra_assume_capacity(MetadataEnumerator {
+                    name,
+                    bit_width,
+                    limbs_index: u32::try_from(self.metadata_limbs.len()).unwrap(),
+                    limbs_len: u32::try_from(limbs.len()).unwrap(),
+                });
+                self.metadata_items.push(MetadataItem { tag, data });
+                self.metadata_limbs.extend_from_slice(&limbs);
+                index
+            }
+        };
+        Metadata {
+            index: u32::try_from(index).unwrap(),
+            kind: MetadataKind::Node,
+        }
     }
 
     // zig: Builder.zig:14397 debugSubrangeAssumeCapacity
@@ -1997,8 +2327,39 @@ impl Builder {
         )
     }
 
+    // zig: Builder.zig:14405 debugExpressionAssumeCapacity
     pub(crate) fn debug_expression_assume_capacity(&mut self, elements: &[u32]) -> Metadata {
-        todo!("port: Builder.zig:14405 debugExpressionAssumeCapacity")
+        assert!(!self.strip);
+        let hash = crate::intern::hash_of(&(MetadataTag::Expression, elements));
+        let found = self.metadata_map.get_index_adapted(hash, |rhs_index| {
+            if MetadataTag::Expression != self.metadata_items[rhs_index].tag {
+                return false;
+            }
+            let rhs_data = self.metadata_items[rhs_index].data;
+            let mut rhs_extra = self.metadata_extra_data_trail::<MetadataExpression>(rhs_data);
+            let rhs_elements: Vec<u32> = rhs_extra.trail.next(rhs_extra.data.elements_len, self);
+            elements == rhs_elements.as_slice()
+        });
+        let index = match found {
+            Some(index) => index,
+            None => {
+                let index = self.metadata_map.put_new_assume_capacity(hash);
+                assert!(index == self.metadata_items.len());
+                let data = self.add_metadata_extra_assume_capacity(MetadataExpression {
+                    elements_len: u32::try_from(elements.len()).unwrap(),
+                });
+                self.metadata_items.push(MetadataItem {
+                    tag: MetadataTag::Expression,
+                    data,
+                });
+                self.metadata_extra.extend_from_slice(elements);
+                index
+            }
+        };
+        Metadata {
+            index: u32::try_from(index).unwrap(),
+            kind: MetadataKind::Node,
+        }
     }
 
     // zig: Builder.zig:14451 metadataTupleOptionalsAssumeCapacity
@@ -2040,6 +2401,7 @@ impl Builder {
         }
     }
 
+    // zig: Builder.zig:14494 debugLocalVarAssumeCapacity
     pub(crate) fn debug_local_var_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -2048,9 +2410,20 @@ impl Builder {
         line: u32,
         ty: Option<Metadata>,
     ) -> Metadata {
-        todo!("port: Builder.zig:14494 debugLocalVarAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_simple_assume_capacity(
+            MetadataTag::LocalVar,
+            MetadataLocalVar {
+                name: MetadataStringOptional::wrap(name),
+                file: MetadataOptional::wrap(file),
+                scope: MetadataOptional::wrap(scope),
+                line,
+                ty: MetadataOptional::wrap(ty),
+            },
+        )
     }
 
+    // zig: Builder.zig:14512 debugParameterAssumeCapacity
     pub(crate) fn debug_parameter_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -2060,10 +2433,22 @@ impl Builder {
         ty: Option<Metadata>,
         arg_no: u32,
     ) -> Metadata {
-        todo!("port: Builder.zig:14512 debugParameterAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_simple_assume_capacity(
+            MetadataTag::Parameter,
+            MetadataParameter {
+                name: MetadataStringOptional::wrap(name),
+                file: MetadataOptional::wrap(file),
+                scope: MetadataOptional::wrap(scope),
+                line,
+                ty: MetadataOptional::wrap(ty),
+                arg_no,
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
+    // zig: Builder.zig:14532 debugGlobalVarAssumeCapacity
     pub(crate) fn debug_global_var_assume_capacity(
         &mut self,
         name: Option<MetadataString>,
@@ -2075,7 +2460,23 @@ impl Builder {
         variable: VariableIndex,
         options: MetadataGlobalVarOptions,
     ) -> Metadata {
-        todo!("port: Builder.zig:14532 debugGlobalVarAssumeCapacity")
+        assert!(!self.strip);
+        self.metadata_distinct_assume_capacity(
+            if options.local {
+                MetadataTag::GlobalVarLocal
+            } else {
+                MetadataTag::GlobalVar
+            },
+            MetadataGlobalVar {
+                name: MetadataStringOptional::wrap(name),
+                linkage_name: MetadataStringOptional::wrap(linkage_name),
+                file: MetadataOptional::wrap(file),
+                scope: MetadataOptional::wrap(scope),
+                line,
+                ty: MetadataOptional::wrap(ty),
+                variable,
+            },
+        )
     }
 
     // zig: Builder.zig:14558 debugGlobalVarExpressionAssumeCapacity
@@ -2094,8 +2495,32 @@ impl Builder {
         )
     }
 
+    // zig: Builder.zig:14570 metadataConstantAssumeCapacity
     pub(crate) fn metadata_constant_assume_capacity(&mut self, constant: Constant) -> Metadata {
-        todo!("port: Builder.zig:14570 metadataConstantAssumeCapacity")
+        let hash = crate::intern::hash_of(&(MetadataTag::Constant, constant));
+        let found = self.metadata_map.get_index_adapted(hash, |rhs_index| {
+            if MetadataTag::Constant != self.metadata_items[rhs_index].tag {
+                return false;
+            }
+            let rhs_data = Constant(self.metadata_items[rhs_index].data);
+            rhs_data == constant
+        });
+        let index = match found {
+            Some(index) => index,
+            None => {
+                let index = self.metadata_map.put_new_assume_capacity(hash);
+                assert!(index == self.metadata_items.len());
+                self.metadata_items.push(MetadataItem {
+                    tag: MetadataTag::Constant,
+                    data: constant.0,
+                });
+                index
+            }
+        };
+        Metadata {
+            index: u32::try_from(index).unwrap(),
+            kind: MetadataKind::Node,
+        }
     }
 }
 
@@ -2354,5 +2779,797 @@ mod tests {
             crate::intern::extra_data_trail::<MetadataSubprogram>(&extra, 0).data,
             subprogram
         );
+    }
+
+    use num_bigint::BigInt;
+
+    fn builder(strip: bool) -> Builder {
+        let target = Target::x86_64_linux_gnu();
+        Builder::init(Options {
+            strip,
+            name: b"probe",
+            target: &target,
+        })
+    }
+
+    fn node(index: u32) -> Metadata {
+        Metadata {
+            index,
+            kind: MetadataKind::Node,
+        }
+    }
+
+    fn item(b: &Builder, metadata: Metadata) -> MetadataItem {
+        assert_eq!(metadata.kind, MetadataKind::Node);
+        b.metadata_items[metadata.index as usize]
+    }
+
+    /// The tables as `scripts/zig-probes/metadata_debug_nodes.zig` prints them.
+    fn dump(b: &Builder) -> std::string::String {
+        use std::fmt::Write as _;
+        let mut out = std::string::String::new();
+        writeln!(out, "map {}", b.metadata_map.count()).unwrap();
+        for (index, item) in b.metadata_items.iter().enumerate() {
+            writeln!(out, "item {index} {} {}", item.tag.name(), item.data).unwrap();
+        }
+        out.push_str("extra");
+        for word in &b.metadata_extra {
+            write!(out, " {word}").unwrap();
+        }
+        out.push_str("\nlimbs");
+        for limb in &b.metadata_limbs {
+            write!(out, " {limb}").unwrap();
+        }
+        out.push_str("\nforward");
+        for fwd_ref in &b.metadata_forward_references {
+            write!(out, " {}", fwd_ref.to_bits()).unwrap();
+        }
+        out.push('\n');
+        out
+    }
+
+    /// Output of `scripts/zig-probes/metadata_debug_nodes.zig` under Zig 0.17.1.
+    const ZIG_DEBUG_NODES: &str = "\
+map 41
+item 0 tuple 0
+item 1 file 1
+item 2 compile_unit optimized 3
+item 3 compile_unit optimized 7
+item 4 compile_unit 11
+item 5 basic_unsigned_type 15
+item 6 composite_struct_type 18
+item 7 composite_union_type 28
+item 8 composite_enumeration_type 38
+item 9 composite_array_type 48
+item 10 composite_vector_type 58
+item 11 derived_pointer_type 68
+item 12 derived_member_type 79
+item 13 derived_typedef_type 90
+item 14 tuple 101
+item 15 tuple 103
+item 16 subroutine_type 105
+item 17 subprogram 106
+item 18 subprogram 114
+item 19 subprogram local 122
+item 20 subprogram optimized definition 130
+item 21 subprogram optimized local definition 138
+item 22 enumerator_unsigned 146
+item 23 enumerator_signed_positive 150
+item 24 enumerator_signed_positive 154
+item 25 enumerator_signed_negative 158
+item 26 enumerator_signed_positive 162
+item 27 enumerator_signed_positive 166
+item 28 enumerator_unsigned 170
+item 29 enumerator_signed_negative 174
+item 30 expression 178
+item 31 expression 179
+item 32 expression 182
+item 33 local_var 184
+item 34 parameter 189
+item 35 parameter 195
+item 36 global_var 201
+item 37 global_var 208
+item 38 global_var local 215
+item 39 constant 5
+item 40 constant 1
+extra 0 0 1 536870913 2 536870912 536870912 536870913 2 536870912 536870912 2147483648 2147483648 2147483648 2147483648 3 32 0 4 536870913 536870914 3 2147483648 64 1 8 0 1073741824 4 536870913 536870914 3 2147483648 64 1 8 0 1073741824 8 536870913 536870914 5 536870917 32 0 32 0 536870912 2147483648 2147483648 2147483648 0 536870917 96 0 32 0 536870912 2147483648 2147483648 2147483648 0 536870917 128 0 128 0 536870912 2147483648 2147483648 2147483648 0 536870917 64 0 64 0 0 0 5 536870913 536870918 4 536870917 32 0 32 0 16 2 5 536870913 536870918 4 536870923 64 0 64 0 0 0 1 536870924 1 536870917 536870927 536870913 6 6 7 8 536870928 0 536870914 536870913 6 6 7 8 536870928 0 536870914 536870913 6 2147483648 7 8 536870928 256 536870914 2147483648 2147483648 2147483648 0 0 2147483648 1048579 2147483648 2147483648 2147483648 2147483648 0 0 2147483648 0 2147483648 5 8 0 1 5 8 1 1 5 8 2 1 5 8 3 1 5 16 4 1 2147483648 16 5 1 5 128 6 2 5 128 8 2 0 2 16 3 1 16 5 536870913 536870918 9 536870917 5 536870913 536870918 9 536870917 1 5 536870913 536870918 9 536870917 2 7 7 536870913 536870914 10 536870917 7 7 7 536870913 536870914 10 536870917 7 7 2147483648 2147483648 2147483648 10 2147483648 4294967295
+limbs 0 0 5 5 5 5 5 1 5 1
+forward 536870926
+";
+
+    /// Builds exactly what `scripts/zig-probes/metadata_debug_nodes.zig` builds
+    /// and compares the metadata tables with the Zig output.
+    #[test]
+    fn debug_nodes_match_zig() {
+        let mut b = builder(false);
+        let s_file = b.metadata_string(b"a.zig");
+        let s_dir = b.metadata_string(b"/tmp");
+        let s_zig = b.metadata_string(b"zig");
+        let s_u32 = b.metadata_string(b"u32");
+        let s_s = b.metadata_string(b"S");
+        let s_x = b.metadata_string(b"x");
+        let s_f = b.metadata_string(b"f");
+        let s_g = b.metadata_string(b"g");
+        let s_e = b.metadata_string(b"E");
+        let empty = Some(Metadata::EMPTY_TUPLE);
+
+        let file = b.debug_file(Some(s_file), Some(s_dir));
+        let optimized = MetadataCompileUnitOptions { optimized: true };
+        let cu = b.debug_compile_unit(Some(file), Some(s_zig), empty, empty, optimized);
+        let _ = b.debug_compile_unit(Some(file), Some(s_zig), empty, empty, optimized);
+        let _ = b.debug_compile_unit(
+            None,
+            None,
+            None,
+            None,
+            MetadataCompileUnitOptions { optimized: false },
+        );
+
+        let u32_ty = b.debug_unsigned_type(Some(s_u32), 32);
+        let fwd = b.debug_forward_reference();
+        let big: u64 = (1 << 32) | 64;
+        let (f, c) = (Some(file), Some(cu));
+        let st = b.debug_struct_type(Some(s_s), f, c, 3, None, big, 8, Some(fwd));
+        let _ = b.debug_struct_type(Some(s_s), f, c, 3, None, big, 8, Some(fwd));
+        let _ = b.debug_union_type(Some(s_s), f, c, 3, None, big, 8, Some(fwd));
+        let _ = b.debug_enumeration_type(Some(s_e), f, c, 5, Some(u32_ty), 32, 32, empty);
+        let _ = b.debug_array_type(None, None, None, 0, Some(u32_ty), 96, 32, empty);
+        let _ = b.debug_vector_type(None, None, None, 0, Some(u32_ty), 128, 128, empty);
+        let ptr = b.debug_pointer_type(None, None, None, 0, Some(u32_ty), 64, 64, 0);
+        let _ = b.debug_pointer_type(None, None, None, 0, Some(u32_ty), 64, 64, 0);
+        let member = b.debug_member_type(
+            Some(s_x),
+            f,
+            Some(st),
+            4,
+            Some(u32_ty),
+            32,
+            32,
+            (1 << 33) | 16,
+        );
+        let _ = b.debug_typedef_type(Some(s_x), f, Some(st), 4, Some(ptr), 64, 64, 0);
+        let fields = b.metadata_tuple(&[member]);
+        b.resolve_debug_forward_reference(fwd, fields);
+
+        let types = b.metadata_tuple(&[u32_ty]);
+        let sub_ty = Some(b.debug_subroutine_type(Some(types)));
+        let plain = MetadataSubprogramOptions {
+            di_flags: MetadataDIFlags::default(),
+            sp_flags: MetadataSubprogramDISPFlags::default(),
+        };
+        let _ = b.debug_subprogram(f, Some(s_f), Some(s_f), 7, 8, sub_ty, plain, c);
+        let _ = b.debug_subprogram(f, Some(s_f), Some(s_f), 7, 8, sub_ty, plain, c);
+        let local = MetadataSubprogramOptions {
+            di_flags: MetadataDIFlags {
+                prototyped: true,
+                ..MetadataDIFlags::default()
+            },
+            sp_flags: MetadataSubprogramDISPFlags {
+                local_to_unit: true,
+                ..MetadataSubprogramDISPFlags::default()
+            },
+        };
+        let _ = b.debug_subprogram(f, Some(s_f), None, 7, 8, sub_ty, local, c);
+        let definition = MetadataSubprogramOptions {
+            di_flags: MetadataDIFlags {
+                visibility: MetadataDIFlagsVisibility::Public,
+                no_return: true,
+                ..MetadataDIFlags::default()
+            },
+            sp_flags: MetadataSubprogramDISPFlags {
+                definition: true,
+                optimized: true,
+                ..MetadataSubprogramDISPFlags::default()
+            },
+        };
+        let _ = b.debug_subprogram(None, None, None, 0, 0, None, definition, None);
+        let everything = MetadataSubprogramOptions {
+            di_flags: MetadataDIFlags::default(),
+            sp_flags: MetadataSubprogramDISPFlags {
+                virtuality: MetadataSubprogramDISPFlagsVirtuality::PureVirtual,
+                local_to_unit: true,
+                definition: true,
+                optimized: true,
+                main_subprogram: true,
+                ..MetadataSubprogramDISPFlags::default()
+            },
+        };
+        let _ = b.debug_subprogram(None, None, None, 0, 0, None, everything, None);
+
+        let wide = BigInt::from((1u128 << 64) | 5);
+        let x = Some(s_x);
+        let _ = b.debug_enumerator(x, true, 8, &BigInt::from(0));
+        let _ = b.debug_enumerator(x, true, 8, &BigInt::from(0));
+        let _ = b.debug_enumerator(x, false, 8, &BigInt::from(0));
+        let _ = b.debug_enumerator(x, false, 8, &BigInt::from(5));
+        let _ = b.debug_enumerator(x, false, 8, &BigInt::from(-5));
+        let _ = b.debug_enumerator(x, false, 8, &BigInt::from(-5));
+        let _ = b.debug_enumerator(x, false, 16, &BigInt::from(5));
+        let _ = b.debug_enumerator(None, false, 16, &BigInt::from(5));
+        let _ = b.debug_enumerator(x, true, 128, &wide);
+        let _ = b.debug_enumerator(x, false, 128, &-wide.clone());
+        let _ = b.debug_enumerator(x, true, 128, &wide);
+
+        let _ = b.debug_expression(&[]);
+        let _ = b.debug_expression(&[0x10, 3]);
+        let _ = b.debug_expression(&[0x10, 3]);
+        let _ = b.debug_expression(&[0x10]);
+
+        let (s, u) = (Some(st), Some(u32_ty));
+        let _ = b.debug_local_var(x, f, s, 9, u);
+        let _ = b.debug_local_var(x, f, s, 9, u);
+        let _ = b.debug_parameter(x, f, s, 9, u, 1);
+        let _ = b.debug_parameter(x, f, s, 9, u, 1);
+        let _ = b.debug_parameter(x, f, s, 9, u, 2);
+
+        let g = Some(s_g);
+        let global = MetadataGlobalVarOptions { local: false };
+        let _ = b.debug_global_var(g, g, f, c, 10, u, VariableIndex(7), global);
+        let _ = b.debug_global_var(g, g, f, c, 10, u, VariableIndex(7), global);
+        let _ = b.debug_global_var(
+            g,
+            None,
+            None,
+            None,
+            10,
+            None,
+            VariableIndex::NONE,
+            MetadataGlobalVarOptions { local: true },
+        );
+
+        let c42 = b.int_const(Type::I32, 42);
+        let _ = b.metadata_constant(c42);
+        let _ = b.metadata_constant(c42);
+        let _ = b.metadata_constant(Constant::TRUE);
+
+        pretty_assertions::assert_eq!(dump(&b), ZIG_DEBUG_NODES);
+    }
+
+    #[test]
+    fn compile_unit_is_distinct() {
+        let mut b = builder(false);
+        let producer = b.metadata_string(b"zig");
+        let file = b.debug_file(None, None);
+        let options = MetadataCompileUnitOptions { optimized: false };
+        let cu = b.debug_compile_unit(Some(file), Some(producer), None, None, options);
+        let again = b.debug_compile_unit(Some(file), Some(producer), None, None, options);
+        assert_ne!(cu, again);
+        assert_eq!(b.metadata_map.count(), b.metadata_items.len());
+        let cu_item = item(&b, cu);
+        assert_eq!(cu_item.tag, MetadataTag::CompileUnit);
+        assert_eq!(
+            b.metadata_extra_data::<MetadataCompileUnit>(cu_item.data),
+            MetadataCompileUnit {
+                file: file.to_optional(),
+                producer: producer.to_optional(),
+                enums: MetadataOptional::NONE,
+                globals: MetadataOptional::NONE,
+            }
+        );
+        let optimized = b.debug_compile_unit(
+            None,
+            None,
+            Some(Metadata::EMPTY_TUPLE),
+            None,
+            MetadataCompileUnitOptions { optimized: true },
+        );
+        let optimized_item = item(&b, optimized);
+        assert_eq!(optimized_item.tag, MetadataTag::CompileUnitOptimized);
+        assert_eq!(
+            b.metadata_extra_data::<MetadataCompileUnit>(optimized_item.data)
+                .enums,
+            MetadataOptional::EMPTY_TUPLE
+        );
+    }
+
+    #[test]
+    fn subprogram_tag_comes_from_sp_flag_bits_2_to_4() {
+        let mut b = builder(false);
+        let expected = [
+            MetadataTag::Subprogram,
+            MetadataTag::SubprogramLocal,
+            MetadataTag::SubprogramDefinition,
+            MetadataTag::SubprogramLocalDefinition,
+            MetadataTag::SubprogramOptimized,
+            MetadataTag::SubprogramOptimizedLocal,
+            MetadataTag::SubprogramOptimizedDefinition,
+            MetadataTag::SubprogramOptimizedLocalDefinition,
+        ];
+        for (bits, &tag) in expected.iter().enumerate() {
+            let options = MetadataSubprogramOptions {
+                di_flags: MetadataDIFlags::default(),
+                sp_flags: MetadataSubprogramDISPFlags {
+                    local_to_unit: bits & 1 != 0,
+                    definition: bits & 2 != 0,
+                    optimized: bits & 4 != 0,
+                    // Bits outside 2..5 never reach the tag or the extra data.
+                    virtuality: MetadataSubprogramDISPFlagsVirtuality::Virtual,
+                    deleted: true,
+                    ..MetadataSubprogramDISPFlags::default()
+                },
+            };
+            let sp = b.debug_subprogram(None, None, None, 1, 2, None, options, None);
+            assert_eq!(item(&b, sp).tag, tag);
+        }
+    }
+
+    #[test]
+    fn subprogram_is_distinct_and_stores_fields() {
+        let mut b = builder(false);
+        let name = b.metadata_string(b"f");
+        let linkage_name = b.metadata_string(b"_f");
+        let file = b.debug_file(Some(name), None);
+        let ty = b.debug_subroutine_type(None);
+        let di_flags = MetadataDIFlags {
+            prototyped: true,
+            no_return: true,
+            ..MetadataDIFlags::default()
+        };
+        let options = MetadataSubprogramOptions {
+            di_flags,
+            sp_flags: MetadataSubprogramDISPFlags::default(),
+        };
+        let cu = node(0);
+        let sp = b.debug_subprogram(
+            Some(file),
+            Some(name),
+            Some(linkage_name),
+            3,
+            4,
+            Some(ty),
+            options,
+            Some(cu),
+        );
+        let again = b.debug_subprogram(
+            Some(file),
+            Some(name),
+            Some(linkage_name),
+            3,
+            4,
+            Some(ty),
+            options,
+            Some(cu),
+        );
+        assert_ne!(sp, again);
+        let expected = MetadataSubprogram {
+            file: file.to_optional(),
+            name: name.to_optional(),
+            linkage_name: linkage_name.to_optional(),
+            line: 3,
+            scope_line: 4,
+            ty: ty.to_optional(),
+            di_flags,
+            compile_unit: cu.to_optional(),
+        };
+        assert_eq!(sp.get_subprogram(&b), expected);
+        assert_eq!(again.get_subprogram(&b), expected);
+        let data = item(&b, sp).data as usize;
+        assert_eq!(b.metadata_extra[data + 6], di_flags.to_bits());
+    }
+
+    #[test]
+    fn composite_types_are_uniqued_per_tag() {
+        type Ctor = fn(
+            &mut Builder,
+            Option<MetadataString>,
+            Option<Metadata>,
+            Option<Metadata>,
+            u32,
+            Option<Metadata>,
+            u64,
+            u64,
+            Option<Metadata>,
+        ) -> Metadata;
+        let ctors: [(Ctor, MetadataTag); 5] = [
+            (Builder::debug_struct_type, MetadataTag::CompositeStructType),
+            (Builder::debug_union_type, MetadataTag::CompositeUnionType),
+            (
+                Builder::debug_enumeration_type,
+                MetadataTag::CompositeEnumerationType,
+            ),
+            (Builder::debug_array_type, MetadataTag::CompositeArrayType),
+            (Builder::debug_vector_type, MetadataTag::CompositeVectorType),
+        ];
+        let mut b = builder(false);
+        let name = b.metadata_string(b"T");
+        let file = b.debug_file(Some(name), None);
+        let size = 0x1_2345_6789_u64;
+        let align = 0x2_0000_0040_u64;
+        let mut seen = Vec::new();
+        for (ctor, tag) in ctors {
+            let args = (Some(name), Some(file), None, 9, Some(node(0)), size, align);
+            let ty = ctor(
+                &mut b,
+                args.0,
+                args.1,
+                args.2,
+                args.3,
+                args.4,
+                args.5,
+                args.6,
+                Some(Metadata::EMPTY_TUPLE),
+            );
+            let items = b.metadata_items.len();
+            let again = ctor(
+                &mut b,
+                args.0,
+                args.1,
+                args.2,
+                args.3,
+                args.4,
+                args.5,
+                args.6,
+                Some(Metadata::EMPTY_TUPLE),
+            );
+            assert_eq!(ty, again);
+            assert_eq!(b.metadata_items.len(), items);
+            let ty_item = item(&b, ty);
+            assert_eq!(ty_item.tag, tag);
+            let extra = b.metadata_extra_data::<MetadataCompositeType>(ty_item.data);
+            assert_eq!(
+                extra,
+                MetadataCompositeType {
+                    name: name.to_optional(),
+                    file: file.to_optional(),
+                    scope: MetadataOptional::NONE,
+                    line: 9,
+                    underlying_type: node(0).to_optional(),
+                    size_in_bits_lo: 0x2345_6789,
+                    size_in_bits_hi: 1,
+                    align_in_bits_lo: 0x40,
+                    align_in_bits_hi: 2,
+                    fields_tuple: MetadataOptional::EMPTY_TUPLE,
+                }
+            );
+            assert_eq!(extra.bit_size(), size);
+            assert_eq!(extra.bit_align(), align);
+            assert!(!seen.contains(&ty));
+            seen.push(ty);
+        }
+        // A different field makes a new node.
+        let other = b.debug_struct_type(Some(name), Some(file), None, 10, None, 0, 0, None);
+        assert!(!seen.contains(&other));
+    }
+
+    #[test]
+    fn derived_types_are_uniqued_per_tag() {
+        type Ctor = fn(
+            &mut Builder,
+            Option<MetadataString>,
+            Option<Metadata>,
+            Option<Metadata>,
+            u32,
+            Option<Metadata>,
+            u64,
+            u64,
+            u64,
+        ) -> Metadata;
+        let ctors: [(Ctor, MetadataTag); 3] = [
+            (Builder::debug_pointer_type, MetadataTag::DerivedPointerType),
+            (Builder::debug_member_type, MetadataTag::DerivedMemberType),
+            (Builder::debug_typedef_type, MetadataTag::DerivedTypedefType),
+        ];
+        let mut b = builder(false);
+        let name = b.metadata_string(b"p");
+        let base = b.debug_signed_type(Some(name), 32);
+        let (size, align, offset) = (64, 0x1_0000_0008_u64, 0xffff_ffff_0000_0001_u64);
+        let mut seen = Vec::new();
+        for (ctor, tag) in ctors {
+            let ty = ctor(
+                &mut b,
+                None,
+                None,
+                Some(base),
+                2,
+                Some(base),
+                size,
+                align,
+                offset,
+            );
+            let items = b.metadata_items.len();
+            let again = ctor(
+                &mut b,
+                None,
+                None,
+                Some(base),
+                2,
+                Some(base),
+                size,
+                align,
+                offset,
+            );
+            assert_eq!(ty, again);
+            assert_eq!(b.metadata_items.len(), items);
+            let ty_item = item(&b, ty);
+            assert_eq!(ty_item.tag, tag);
+            let extra = b.metadata_extra_data::<MetadataDerivedType>(ty_item.data);
+            assert_eq!(
+                extra,
+                MetadataDerivedType {
+                    name: MetadataStringOptional::NONE,
+                    file: MetadataOptional::NONE,
+                    scope: base.to_optional(),
+                    line: 2,
+                    underlying_type: base.to_optional(),
+                    size_in_bits_lo: 64,
+                    size_in_bits_hi: 0,
+                    align_in_bits_lo: 8,
+                    align_in_bits_hi: 1,
+                    offset_in_bits_lo: 1,
+                    offset_in_bits_hi: 0xffff_ffff,
+                }
+            );
+            assert_eq!(extra.bit_size(), size);
+            assert_eq!(extra.bit_align(), align);
+            assert_eq!(extra.bit_offset(), offset);
+            assert!(!seen.contains(&ty));
+            seen.push(ty);
+        }
+    }
+
+    #[test]
+    fn composite_type_keeps_forward_reference_unresolved() {
+        let mut b = builder(false);
+        let fwd = b.debug_forward_reference();
+        let st = b.debug_struct_type(None, None, None, 0, None, 0, 0, Some(fwd));
+        let member = b.debug_member_type(None, None, Some(st), 0, None, 0, 0, 0);
+        let fields = b.metadata_tuple(&[member]);
+        b.resolve_debug_forward_reference(fwd, fields);
+        let extra = b.metadata_extra_data::<MetadataCompositeType>(item(&b, st).data);
+        assert_eq!(extra.fields_tuple, fwd.to_optional());
+        assert_eq!(extra.fields_tuple.unwrap().unwrap().unwrap(&b), fields);
+        // Same forward reference, same node.
+        assert_eq!(
+            b.debug_struct_type(None, None, None, 0, None, 0, 0, Some(fwd)),
+            st
+        );
+    }
+
+    #[test]
+    fn enumerator_tags_limbs_and_dedup() {
+        let mut b = builder(false);
+        let name = b.metadata_string(b"e");
+        let wide: BigInt = BigInt::from(u128::MAX) + 1u8; // 2^128: three limbs.
+        let cases: [(bool, u32, BigInt, MetadataTag, &[u64]); 6] = [
+            (
+                true,
+                8,
+                BigInt::from(0),
+                MetadataTag::EnumeratorUnsigned,
+                &[0],
+            ),
+            (
+                false,
+                8,
+                BigInt::from(0),
+                MetadataTag::EnumeratorSignedPositive,
+                &[0],
+            ),
+            (
+                false,
+                64,
+                BigInt::from(i64::MIN),
+                MetadataTag::EnumeratorSignedNegative,
+                &[1 << 63],
+            ),
+            (
+                true,
+                64,
+                BigInt::from(u64::MAX),
+                MetadataTag::EnumeratorUnsigned,
+                &[u64::MAX],
+            ),
+            (
+                false,
+                129,
+                -wide.clone(),
+                MetadataTag::EnumeratorSignedNegative,
+                &[0, 0, 1],
+            ),
+            (
+                true,
+                129,
+                wide.clone(),
+                MetadataTag::EnumeratorUnsigned,
+                &[0, 0, 1],
+            ),
+        ];
+        let mut seen = Vec::new();
+        for (unsigned, bit_width, value, tag, limbs) in cases {
+            let limbs_index = b.metadata_limbs.len();
+            let e = b.debug_enumerator(Some(name), unsigned, bit_width, &value);
+            let e_item = item(&b, e);
+            assert_eq!(e_item.tag, tag);
+            let extra = b.metadata_extra_data::<MetadataEnumerator>(e_item.data);
+            assert_eq!(
+                extra,
+                MetadataEnumerator {
+                    name: name.to_optional(),
+                    bit_width,
+                    limbs_index: limbs_index as u32,
+                    limbs_len: limbs.len() as u32,
+                }
+            );
+            assert_eq!(&b.metadata_limbs[limbs_index..], limbs);
+            // Uniqued: the same key returns the same node and stores nothing.
+            let items = b.metadata_items.len();
+            assert_eq!(
+                b.debug_enumerator(Some(name), unsigned, bit_width, &value),
+                e
+            );
+            assert_eq!(b.metadata_items.len(), items);
+            assert_eq!(b.metadata_limbs.len(), limbs_index + limbs.len());
+            assert!(!seen.contains(&e));
+            seen.push(e);
+        }
+        // The name and the bit width are part of the key.
+        let five = BigInt::from(5);
+        let a = b.debug_enumerator(Some(name), false, 8, &five);
+        assert_ne!(b.debug_enumerator(None, false, 8, &five), a);
+        assert_ne!(b.debug_enumerator(Some(name), false, 9, &five), a);
+        // 5 and -5 share their limbs but not their tag.
+        let minus_five = b.debug_enumerator(Some(name), false, 8, &-five);
+        assert_ne!(minus_five, a);
+        assert_eq!(
+            item(&b, minus_five).tag,
+            MetadataTag::EnumeratorSignedNegative
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "!unsigned || positive")]
+    fn enumerator_unsigned_must_not_be_negative() {
+        let mut b = builder(false);
+        let _ = b.debug_enumerator(None, true, 8, &BigInt::from(-1));
+    }
+
+    #[test]
+    fn expression_elements_trail_and_dedup() {
+        let mut b = builder(false);
+        let empty = b.debug_expression(&[]);
+        let empty_item = item(&b, empty);
+        assert_eq!(empty_item.tag, MetadataTag::Expression);
+        assert_eq!(b.metadata_extra[empty_item.data as usize], 0);
+        assert_eq!(b.metadata_extra.len(), empty_item.data as usize + 1);
+
+        let elements = [0x10, 7, 0x22, 0x9f];
+        let expr = b.debug_expression(&elements);
+        let expr_item = item(&b, expr);
+        assert_eq!(expr_item.tag, MetadataTag::Expression);
+        let mut extra = b.metadata_extra_data_trail::<MetadataExpression>(expr_item.data);
+        assert_eq!(extra.data.elements_len, 4);
+        assert_eq!(
+            extra.trail.next::<u32>(extra.data.elements_len, &b),
+            elements
+        );
+        let extra_len = b.metadata_extra.len();
+        assert_eq!(b.debug_expression(&elements), expr);
+        assert_eq!(b.debug_expression(&[]), empty);
+        assert_eq!(b.metadata_extra.len(), extra_len);
+        assert_ne!(b.debug_expression(&elements[..3]), expr);
+        // An expression never matches a tuple with the same words.
+        let tuple = b.metadata_tuple(&[]);
+        assert_eq!(tuple, Metadata::EMPTY_TUPLE);
+        assert_ne!(tuple, empty);
+    }
+
+    #[test]
+    fn local_var_and_parameter_are_uniqued() {
+        let mut b = builder(false);
+        let name = b.metadata_string(b"v");
+        let file = b.debug_file(Some(name), None);
+        let ty = b.debug_bool_type(None, 1);
+        let (f, s, t) = (Some(file), Some(node(0)), Some(ty));
+
+        let var = b.debug_local_var(Some(name), f, s, 5, t);
+        assert_eq!(b.debug_local_var(Some(name), f, s, 5, t), var);
+        assert_ne!(b.debug_local_var(Some(name), f, s, 6, t), var);
+        let var_item = item(&b, var);
+        assert_eq!(var_item.tag, MetadataTag::LocalVar);
+        assert_eq!(
+            b.metadata_extra_data::<MetadataLocalVar>(var_item.data),
+            MetadataLocalVar {
+                name: name.to_optional(),
+                file: file.to_optional(),
+                scope: node(0).to_optional(),
+                line: 5,
+                ty: ty.to_optional(),
+            }
+        );
+
+        let param = b.debug_parameter(Some(name), f, s, 5, t, 1);
+        assert_ne!(param, var);
+        assert_eq!(b.debug_parameter(Some(name), f, s, 5, t, 1), param);
+        assert_ne!(b.debug_parameter(Some(name), f, s, 5, t, 2), param);
+        let param_item = item(&b, param);
+        assert_eq!(param_item.tag, MetadataTag::Parameter);
+        assert_eq!(
+            b.metadata_extra_data::<MetadataParameter>(param_item.data),
+            MetadataParameter {
+                name: name.to_optional(),
+                file: file.to_optional(),
+                scope: node(0).to_optional(),
+                line: 5,
+                ty: ty.to_optional(),
+                arg_no: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn global_var_is_distinct() {
+        let mut b = builder(false);
+        let name = b.metadata_string(b"g");
+        let options = MetadataGlobalVarOptions { local: false };
+        let gv = b.debug_global_var(
+            Some(name),
+            None,
+            None,
+            None,
+            4,
+            None,
+            VariableIndex(3),
+            options,
+        );
+        let again = b.debug_global_var(
+            Some(name),
+            None,
+            None,
+            None,
+            4,
+            None,
+            VariableIndex(3),
+            options,
+        );
+        assert_ne!(gv, again);
+        let gv_item = item(&b, gv);
+        assert_eq!(gv_item.tag, MetadataTag::GlobalVar);
+        assert_eq!(
+            b.metadata_extra_data::<MetadataGlobalVar>(gv_item.data),
+            MetadataGlobalVar {
+                name: name.to_optional(),
+                linkage_name: MetadataStringOptional::NONE,
+                file: MetadataOptional::NONE,
+                scope: MetadataOptional::NONE,
+                line: 4,
+                ty: MetadataOptional::NONE,
+                variable: VariableIndex(3),
+            }
+        );
+        let local = b.debug_global_var(
+            None,
+            Some(name),
+            None,
+            None,
+            0,
+            None,
+            VariableIndex::NONE,
+            MetadataGlobalVarOptions { local: true },
+        );
+        assert_eq!(item(&b, local).tag, MetadataTag::GlobalVarLocal);
+    }
+
+    #[test]
+    fn metadata_constant_stores_the_constant_inline() {
+        // `metadataConstant` does not assert `!strip`.
+        let mut b = builder(true);
+        let extra_len = b.metadata_extra.len();
+        let c = b.metadata_constant(Constant::FALSE);
+        let c_item = item(&b, c);
+        assert_eq!(c_item.tag, MetadataTag::Constant);
+        assert_eq!(c_item.data, Constant::FALSE.0);
+        assert_eq!(b.metadata_extra.len(), extra_len);
+        assert_eq!(b.metadata_constant(Constant::FALSE), c);
+        let other = b.metadata_constant(Constant::TRUE);
+        assert_ne!(other, c);
+        assert_eq!(item(&b, other).data, Constant::TRUE.0);
+        assert_eq!(b.metadata_constant(Constant::TRUE), other);
+    }
+
+    #[test]
+    #[should_panic(expected = "!self.strip")]
+    fn debug_nodes_assert_not_stripped() {
+        let mut b = builder(true);
+        let _ = b.debug_local_var(None, None, None, 0, None);
     }
 }
