@@ -3042,7 +3042,7 @@ mod tests {
         Builder::init(Options {
             strip,
             name: b"probe",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 

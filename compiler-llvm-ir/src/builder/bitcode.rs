@@ -11,12 +11,13 @@ use crate::bitcode_writer::{AbbrevOp, Adapter, BitcodeWriter, BlockWriter};
 use crate::ir;
 use crate::ir::{
     FixedMetadataKind, IdentificationBlock, IdentificationBlockEpoch, IdentificationBlockVersion,
-    ModuleBlock, ModuleBlockAlias, ModuleBlockConstantsBlock, ModuleBlockConstantsBlockAggregate,
-    ModuleBlockConstantsBlockBinary, ModuleBlockConstantsBlockBlockAddress,
-    ModuleBlockConstantsBlockCString, ModuleBlockConstantsBlockCast, ModuleBlockConstantsBlockCode,
-    ModuleBlockConstantsBlockDouble, ModuleBlockConstantsBlockDsoLocalEquivalentOrNoCfi,
-    ModuleBlockConstantsBlockFloat, ModuleBlockConstantsBlockFp80, ModuleBlockConstantsBlockFp128,
-    ModuleBlockConstantsBlockHalf, ModuleBlockConstantsBlockInteger, ModuleBlockConstantsBlockNull,
+    ModuleBlock, ModuleBlockAlias, ModuleBlockComdat, ModuleBlockConstantsBlock,
+    ModuleBlockConstantsBlockAggregate, ModuleBlockConstantsBlockBinary,
+    ModuleBlockConstantsBlockBlockAddress, ModuleBlockConstantsBlockCString,
+    ModuleBlockConstantsBlockCast, ModuleBlockConstantsBlockCode, ModuleBlockConstantsBlockDouble,
+    ModuleBlockConstantsBlockDsoLocalEquivalentOrNoCfi, ModuleBlockConstantsBlockFloat,
+    ModuleBlockConstantsBlockFp80, ModuleBlockConstantsBlockFp128, ModuleBlockConstantsBlockHalf,
+    ModuleBlockConstantsBlockInteger, ModuleBlockConstantsBlockNull,
     ModuleBlockConstantsBlockPoison, ModuleBlockConstantsBlockSetType,
     ModuleBlockConstantsBlockString, ModuleBlockConstantsBlockUndef, ModuleBlockFunction,
     ModuleBlockFunctionBlock, ModuleBlockFunctionBlockAlloca, ModuleBlockFunctionBlockAllocaFlags,
@@ -412,6 +413,16 @@ const fn array_fixed_width(ops: &[AbbrevOp], index: usize) -> u16 {
 }
 
 impl Builder {
+    /// A global's bitcode COMDAT field: the group's 1-based id, or 0 for none.
+    // zig: reference/Builder.zig:14990 comdatId (Roc addition)
+    pub(crate) fn comdat_id(comdat: ComdatIndex) -> u32 {
+        if comdat == ComdatIndex::NONE {
+            0
+        } else {
+            comdat.0 + 1
+        }
+    }
+
     /// `toBitcode`: serializes the module as LLVM bitcode, returned as
     /// little-endian 32-bit words. Upstream's `allocator` parameter is dropped
     /// and `bitcode_writer.Error` (only OutOfMemory) cannot occur.
@@ -905,6 +916,19 @@ impl Builder {
                 globals.insert(alias.global);
             }
 
+            // zig: reference/Builder.zig:15485 toBitcode (Roc addition)
+            // Comdats
+            for comdat in &self.comdats {
+                let name_index = comdat.name.to_index().unwrap();
+                module_block.write_abbrev(&ModuleBlockComdat {
+                    strtab_offset: self.strtab_string_indices[name_index] as usize,
+                    strtab_size: (self.strtab_string_indices[name_index + 1]
+                        - self.strtab_string_indices[name_index])
+                        as usize,
+                    selection_kind: comdat.selection_kind,
+                });
+            }
+
             // Globals
             {
                 let mut section_map: IndexSet<String> = IndexSet::new();
@@ -969,6 +993,8 @@ impl Builder {
                         unnamed_addr: global.unnamed_addr,
                         externally_initialized: global.externally_initialized,
                         dllstorageclass: global.dll_storage_class,
+                        // zig: reference/Builder.zig:15549 toBitcode (Roc addition)
+                        comdat: Builder::comdat_id(variable.comdat),
                         preemption: global.preemption,
                     });
                 }
@@ -1020,6 +1046,8 @@ impl Builder {
                         visibility: global.visibility,
                         unnamed_addr: global.unnamed_addr,
                         dllstorageclass: global.dll_storage_class,
+                        // zig: reference/Builder.zig:15594 toBitcode (Roc addition)
+                        comdat: Builder::comdat_id(func.comdat),
                         preemption: global.preemption,
                         addr_space: global.addr_space,
                     });
@@ -1512,6 +1540,8 @@ impl Builder {
                             let extra = self.metadata_extra_data::<MetadataCompileUnit>(data);
                             metadata_block.write_abbrev_adapted(
                                 &ModuleBlockMetadataBlockCompileUnit {
+                                    // zig: reference/Builder.zig:16009 toBitcode (Roc addition)
+                                    source_language: self.dwarf_source_language,
                                     file: extra.file,
                                     producer: extra.producer,
                                     is_optimized: match kind {
@@ -2559,7 +2589,10 @@ impl Builder {
                                 for (&val, &block) in vals.iter().zip(&blocks) {
                                     let offset_value = adapter.get_offset_value_signed_index(val);
                                     let abs_value = offset_value.unsigned_abs();
-                                    let signed_vbr = if offset_value > 0 {
+                                    // zig: reference/Builder.zig:16920 toBitcode (Roc addition)
+                                    // A phi naming itself has offset zero, which sign rotation encodes
+                                    // as 0: the encoding 1 means the most negative value.
+                                    let signed_vbr = if offset_value >= 0 {
                                         abs_value << 1
                                     } else {
                                         (abs_value << 1) | 1
@@ -2770,10 +2803,13 @@ impl Builder {
 }
 
 /// A differential check against Zig: loads builder states dumped by a Zig
-/// harness (each `<case>.dump` next to the `<case>.bc` that Zig 0.17.1's
-/// `toBitcode` wrote for it), runs `to_bitcode` on them and compares.
+/// harness (each `<case>.dump` next to the `<case>.bc` that the reference
+/// builder's `toBitcode` wrote for it, see
+/// `tests/golden_bitcode/harness/run.sh`), runs `to_bitcode` on them and
+/// compares. This checks `to_bitcode` on every oracle case, including the
+/// ones `tests/golden_print.rs` does not transcribe.
 #[cfg(test)]
-mod upstream_dump {
+mod reference_dump {
     use super::*;
 
     use std::collections::HashMap;
@@ -2857,7 +2893,8 @@ mod upstream_dump {
         let mut b = Builder::init(Options {
             strip: one("strip") != 0,
             name: &name,
-            target: &target,
+            dwarf_source_language: one("dwarf_source_language") as u16,
+            ..Options::new(&target)
         });
 
         // Cases built for other targets intern a different triple and data
@@ -3041,14 +3078,22 @@ mod upstream_dump {
             })
             .collect();
         b.variables = get("variables")
-            .chunks(6)
+            .chunks(7)
             .map(|v| Variable {
                 global: GlobalIndex(v[0] as u32),
                 thread_local: ThreadLocal::from_raw(v[1] as u8),
                 mutability: Mutability::from_raw(v[2] as u8),
                 init: Constant(v[3] as u32),
                 section: String(v[4] as u32),
-                alignment: Alignment(v[5] as u8),
+                comdat: ComdatIndex(v[5] as u32),
+                alignment: Alignment(v[6] as u8),
+            })
+            .collect();
+        b.comdats = get("comdats")
+            .chunks(2)
+            .map(|c| Comdat {
+                name: StrtabString(c[0] as u32),
+                selection_kind: ComdatSelectionKind::from_raw(c[1] as u8),
             })
             .collect();
         b.aliases = get("aliases")
@@ -3064,11 +3109,12 @@ mod upstream_dump {
             .map(|f| {
                 let h = &f.header;
                 let get = |name: &str| f.lines.get(name).unwrap();
-                let mut function = Function::new(GlobalIndex(h[0] as u32), h[5] != 0);
+                let mut function = Function::new(GlobalIndex(h[0] as u32), h[6] != 0);
                 function.call_conv = CallConv(h[1] as u16);
                 function.attributes = FunctionAttributes(h[2] as u32);
                 function.section = String(h[3] as u32);
-                function.alignment = Alignment(h[4] as u8);
+                function.comdat = ComdatIndex(h[4] as u32);
+                function.alignment = Alignment(h[5] as u8);
                 function.blocks = get("blocks")
                     .iter()
                     .map(|&i| FunctionBlock {
@@ -3113,8 +3159,8 @@ mod upstream_dump {
 
     /// Runs every case listed in `$TOBITCODE_DIFF_DIR/cases.txt`.
     #[test]
-    #[ignore = "needs TOBITCODE_DIFF_DIR (tests/golden_upstream/harness/run.sh diff <dir>)"]
-    fn upstream_dumps() {
+    #[ignore = "needs TOBITCODE_DIFF_DIR (tests/golden_bitcode/harness/run.sh diff <dir>)"]
+    fn reference_dumps() {
         let dir = std::env::var("TOBITCODE_DIFF_DIR").unwrap();
         let cases = std::fs::read_to_string(format!("{dir}/cases.txt")).unwrap();
         let mut failures = Vec::new();
@@ -3156,7 +3202,7 @@ mod tests {
 
     use num_bigint::BigInt;
 
-    /// The producer the goldens in `tests/golden_upstream/` were written with.
+    /// The producer the goldens in `tests/golden_bitcode/` were written with.
     const PRODUCER: Producer<'static> = Producer {
         name: b"gleam-llvm-ir-test",
         version: SemanticVersion {
@@ -3171,7 +3217,7 @@ mod tests {
         Builder::init(Options {
             strip,
             name,
-            target: &target,
+            ..Options::new(&target)
         })
     }
 
@@ -3260,7 +3306,7 @@ mod tests {
         let words = b.to_bitcode(PRODUCER);
         assert_golden(
             &words,
-            include_bytes!("../../tests/golden_upstream/bc_empty.bc"),
+            include_bytes!("../../tests/golden_bitcode/bc_empty.bc"),
         );
     }
 
@@ -3270,7 +3316,7 @@ mod tests {
         let words = b.to_bitcode(PRODUCER);
         assert_golden(
             &words,
-            include_bytes!("../../tests/golden_upstream/bc_empty_no_strip.bc"),
+            include_bytes!("../../tests/golden_bitcode/bc_empty_no_strip.bc"),
         );
     }
 
@@ -3311,7 +3357,7 @@ mod tests {
         let words = b.to_bitcode(PRODUCER);
         assert_golden(
             &words,
-            include_bytes!("../../tests/golden_upstream/bc_types.bc"),
+            include_bytes!("../../tests/golden_bitcode/bc_types.bc"),
         );
     }
 
@@ -3389,7 +3435,7 @@ mod tests {
         let words = b.to_bitcode(PRODUCER);
         assert_golden(
             &words,
-            include_bytes!("../../tests/golden_upstream/bc_constants.bc"),
+            include_bytes!("../../tests/golden_bitcode/bc_constants.bc"),
         );
     }
 
@@ -3494,7 +3540,7 @@ mod tests {
         let words = b.to_bitcode(PRODUCER);
         assert_golden(
             &words,
-            include_bytes!("../../tests/golden_upstream/bc_globals.bc"),
+            include_bytes!("../../tests/golden_bitcode/bc_globals.bc"),
         );
     }
 
@@ -3519,7 +3565,7 @@ mod tests {
         let words = b.to_bitcode(PRODUCER);
         assert_golden(
             &words,
-            include_bytes!("../../tests/golden_upstream/bc_metadata.bc"),
+            include_bytes!("../../tests/golden_bitcode/bc_metadata.bc"),
         );
     }
 }

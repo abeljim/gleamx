@@ -118,6 +118,21 @@ impl Builder {
             }
         }
 
+        // zig: reference/Builder.zig:11333 print (Roc addition)
+        if !self.comdats.is_empty() {
+            separate_section(&mut need_newline, w)?;
+            for comdat in &self.comdats {
+                writeln!(
+                    w,
+                    "${} = comdat {}",
+                    comdat
+                        .name
+                        .fmt(self, Some(QuoteBehavior::QuoteUnlessValidIdentifier)),
+                    comdat.selection_kind.name()
+                )?;
+            }
+        }
+
         if !self.variables.is_empty() {
             separate_section(&mut need_newline, w)?;
             for variable_i in 0..self.variables.len() {
@@ -169,6 +184,8 @@ impl Builder {
                 if variable.section != String::NONE {
                     write!(w, ", section {}", variable.section.fmt_q(self))?;
                 }
+                // zig: reference/Builder.zig:11373 print (Roc addition)
+                self.print_comdat(variable.comdat, variable.global, b", ", w)?;
                 write!(w, "{}", variable.alignment.fmt(b", "))?;
                 writeln!(
                     w,
@@ -325,6 +342,8 @@ impl Builder {
                 if function.section != String::NONE {
                     write!(w, " section {}", function.section.fmt_q(self))?;
                 }
+                // zig: reference/Builder.zig:11474 print (Roc addition)
+                self.print_comdat(function.comdat, function.global, b" ", w)?;
                 write!(w, "{}", function.alignment.fmt(b" "))?;
                 write!(
                     w,
@@ -1078,12 +1097,22 @@ impl Builder {
             }
             kind @ (MetadataTag::CompileUnit | MetadataTag::CompileUnitOptimized) => {
                 let extra = self.metadata_extra_data::<MetadataCompileUnit>(metadata_item.data);
+                // zig: reference/Builder.zig:12046 print (Roc addition)
+                // Upstream prints `DW_LANG_C99`; any other language code is
+                // printed as a decimal integer, which LLVM also accepts.
+                let language_buf;
+                let language: &[u8] = if self.dwarf_source_language == DW_LANG_C99 {
+                    b"DW_LANG_C99"
+                } else {
+                    language_buf = self.dwarf_source_language.to_string();
+                    language_buf.as_bytes()
+                };
                 metadata_formatter.specialized(
                     self,
                     DistinctBang,
                     S::DICompileUnit,
                     &[
-                        ("language", N::Raw(b"DW_LANG_C99")),
+                        ("language", N::Raw(language)),
                         ("file", N::MetadataOptional(extra.file)),
                         ("producer", N::StringOptional(extra.producer)),
                         (
@@ -1491,6 +1520,29 @@ impl Builder {
         true
     }
 
+    // zig: reference/Builder.zig:12383 printComdat (Roc addition)
+    pub(crate) fn print_comdat(
+        &self,
+        comdat: ComdatIndex,
+        global: GlobalIndex,
+        prefix: &[u8],
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
+        if comdat == ComdatIndex::NONE {
+            return Ok(());
+        }
+        let comdat_name = comdat.ptr_const(self).name;
+        write!(w, "{}comdat", lossy(prefix))?;
+        if comdat_name != global.name(self) {
+            write!(
+                w,
+                "(${})",
+                comdat_name.fmt(self, Some(QuoteBehavior::QuoteUnlessValidIdentifier))
+            )?;
+        }
+        Ok(())
+    }
+
     /// `printEscapedString`: writes `slice` with `\\` doubled and bytes outside
     /// printable ASCII (and `"`) as `\XX`, quoted per `quotes`.
     // zig: Builder.zig:12011 printEscapedString
@@ -1615,7 +1667,7 @@ mod tests {
         Builder::init(Options {
             strip: false,
             name: b"",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 
@@ -1631,7 +1683,7 @@ mod tests {
         let mut b = Builder::init(Options {
             strip: false,
             name: "a \"b\"\\c\u{e9}.gleam".as_bytes(),
-            target: &target,
+            ..Options::new(&target)
         });
         b.target_triple = b.string(b"x86_64-unknown-linux-gnu");
         let layout = b.string(b"e-m:e-i64:64");

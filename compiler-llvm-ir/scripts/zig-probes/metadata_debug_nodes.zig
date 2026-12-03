@@ -8,7 +8,7 @@
 //!
 //!   ../tools/zig/zig run compiler-llvm-ir/scripts/zig-probes/metadata_debug_nodes.zig
 const std = @import("std");
-const Builder = std.zig.llvm.Builder;
+const Builder = @import("llvm_builder");
 const Metadata = Builder.Metadata;
 
 fn bigConst(limbs: []std.math.big.Limb, value: anytype) std.math.big.int.Const {

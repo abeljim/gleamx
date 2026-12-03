@@ -1270,6 +1270,7 @@ impl Builder {
             Type::DOUBLE => self.double_const(f64::from_bits(0x7ff8_0000_0000_0000)),
             Type::FP128 => self.fp128_const(0x7fff_8000_0000_0000_0000_0000_0000_0000),
             Type::X86_FP80 => self.x86_fp80_const(0x7fff_c000_0000_0000_0000),
+            // zig: reference/Builder.zig:10972 nanConst (Roc addition: both halves NaN)
             Type::PPC_FP128 => self.ppc_fp128_const([f64::from_bits(0x7ff8_0000_0000_0000); 2]),
             _ => unreachable!(),
         }
@@ -2661,7 +2662,7 @@ mod tests {
         Builder::init(Options {
             strip: true,
             name: b"",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 

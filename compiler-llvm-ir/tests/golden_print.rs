@@ -1,6 +1,8 @@
-//! Textual IR goldens: each test rebuilds one oracle case (see
+//! Oracle goldens: each test rebuilds one oracle case (see
 //! `oracle/cases/*.zig`, same name) and compares `Builder::print` byte for byte
-//! with `tests/golden/<case>.ll`, which the Zig reference builder printed.
+//! with `tests/golden/<case>.ll` and `Builder::to_bitcode` byte for byte with
+//! `tests/golden/<case>.bc`, both written by the Zig reference builder
+//! (`oracle/main.zig`).
 
 use gleam_llvm_ir::builder::*;
 use num_bigint::BigInt;
@@ -11,20 +13,27 @@ const TRIPLE: &[u8] = b"x86_64-unknown-linux-gnu";
 const DATA_LAYOUT: &[u8] =
     b"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
 
+/// `oracle/main.zig`'s `producer`, recorded in the IDENTIFICATION block.
+const PRODUCER: Producer<'static> = Producer {
+    name: b"gleam-llvm-ir-oracle",
+    version: SemanticVersion {
+        major: 1,
+        minor: 0,
+        patch: 0,
+    },
+};
+
 /// `Builder.init` with Roc's `Options.triple` and `Options.data_layout`
-/// overrides, which the Rust port does not have yet: set the fields the way
-/// the reference `init` does.
+/// overrides. The oracle runs on (and defaults `target` to) x86_64 Linux.
 fn init_with(name: &[u8], triple: &[u8], data_layout: &[u8], strip: bool) -> Builder {
     let target = Target::x86_64_linux_gnu();
-    let mut b = Builder::init(Options {
+    Builder::init(Options {
         strip,
         name,
-        target: &target,
-    });
-    let data_layout = b.string(data_layout);
-    b.data_layout = DataLayout::parse_string(data_layout, &mut b);
-    b.target_triple = b.string(triple);
-    b
+        triple,
+        data_layout,
+        ..Options::new(&target)
+    })
 }
 
 /// `common.init`.
@@ -32,16 +41,42 @@ fn init(name: &str) -> Builder {
     init_with(name.as_bytes(), TRIPLE, DATA_LAYOUT, false)
 }
 
-fn golden(name: &str) -> std::string::String {
-    let path = format!("{}/tests/golden/{name}.ll", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{path}: {err}"))
+fn golden_path(name: &str, extension: &str) -> std::string::String {
+    format!(
+        "{}/tests/golden/{name}.{extension}",
+        env!("CARGO_MANIFEST_DIR")
+    )
 }
 
-/// Prints `b` and compares it with the golden for `name`.
+/// Prints `b` and compares it with `<name>.ll`, then writes its bitcode and
+/// compares it with `<name>.bc`, in the oracle's order (text first).
 fn check(name: &str, mut b: Builder) {
     let mut text = std::string::String::new();
     b.print(&mut text).unwrap();
-    pretty_assertions::assert_eq!(text, golden(name));
+    let path = golden_path(name, "ll");
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
+    pretty_assertions::assert_eq!(text, expected);
+
+    // `oracle/main.zig`: each word as 4 little-endian bytes.
+    let bytes: Vec<u8> = b
+        .to_bitcode(PRODUCER)
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let path = golden_path(name, "bc");
+    let expected = std::fs::read(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
+    if bytes != expected {
+        let word = bytes
+            .chunks(4)
+            .zip(expected.chunks(4))
+            .position(|(a, b)| a != b)
+            .unwrap_or(bytes.len().min(expected.len()) / 4);
+        panic!(
+            "{name}.bc differs: {} bytes, expected {}; first differing word {word}",
+            bytes.len(),
+            expected.len()
+        );
+    }
 }
 
 fn s(b: &mut Builder, name: &str) -> StrtabString {
@@ -660,15 +695,19 @@ fn types_pointer() {
 fn types_vector() {
     let mut b = init("types_vector");
     let normal = TypeVectorKind::Normal;
-    let i7 = b.int_type(7);
     let ret = b.vector_type(normal, 4, Type::I32);
+    // Interned in Zig's evaluation order: `i7` right before its vector, which
+    // the bitcode type table records.
     let params = [
         b.vector_type(normal, 1, Type::I1),
         b.vector_type(normal, 16, Type::I8),
         b.vector_type(normal, 2, Type::DOUBLE),
         b.vector_type(normal, 8, Type::HALF),
         b.vector_type(normal, 4, Type::PTR),
-        b.vector_type(normal, 3, i7),
+        {
+            let i7 = b.int_type(7);
+            b.vector_type(normal, 3, i7)
+        },
     ];
     let ty = b.fn_type(ret, &params, TypeFunctionKind::Normal);
     let name = s(&mut b, "vectors");
@@ -1540,4 +1579,633 @@ fn inst_br_weights() {
     wip.finish();
     wip.deinit();
     check("inst_br_weights", b);
+}
+
+// Cases for the Roc additions (module.zig, instructions.zig, debug.zig).
+// Every call is made in Zig's evaluation order (arguments left to right,
+// inner calls first), since interning order shows in the bitcode.
+
+fn wip_init(b: &mut Builder, function: FunctionIndex) -> WipFunction<'_> {
+    WipFunction::init(
+        b,
+        WipFunctionInitOptions {
+            function,
+            strip: false,
+        },
+    )
+}
+
+fn at(block: WipFunctionBlockIndex) -> WipFunctionCursor {
+    WipFunctionCursor {
+        block,
+        instruction: 0,
+    }
+}
+
+#[test]
+fn module_custom_triple_layout() {
+    let mut b = init_with(
+        b"module_custom_triple_layout",
+        b"wasm32-unknown-unknown",
+        b"e-m:e-p:32:32-i64:64-n8:16:32-S128",
+        false,
+    );
+    let name = s(&mut b, "p");
+    let v = b.add_variable(name, Type::PTR, AddrSpace::DEFAULT);
+    let null = b.null_const(Type::PTR);
+    v.set_initializer(null, &mut b);
+    check("module_custom_triple_layout", b);
+}
+
+#[test]
+fn module_asm_multiple() {
+    let mut b = init("module_asm_multiple");
+    b.finish_module_asm(b".section .text.first".to_vec());
+    b.finish_module_asm(b".ascii \"quote\\\"d\"\n".to_vec());
+    b.finish_module_asm(b"  nop\n  nop".to_vec());
+    check("module_asm_multiple", b);
+}
+
+/// One comdat named like the variable it holds (`module_comdat_any` ...
+/// `module_comdat_samesize`). `ty` and `value` build the variable's type and
+/// initializer at the points the Zig case does.
+fn comdat_case(
+    case: &str,
+    name: &str,
+    kind: ComdatSelectionKind,
+    linkage: Option<Linkage>,
+    ty: impl FnOnce(&mut Builder) -> Type,
+    value: impl FnOnce(&mut Builder) -> Constant,
+) {
+    let mut b = init(case);
+    let name = s(&mut b, name);
+    let comdat = b.add_comdat(name, kind);
+    let ty = ty(&mut b);
+    let v = b.add_variable(name, ty, AddrSpace::DEFAULT);
+    let value = value(&mut b);
+    v.set_initializer(value, &mut b);
+    if let Some(linkage) = linkage {
+        global_of(&mut b, v).set_linkage(linkage, &mut b);
+    }
+    v.set_comdat(comdat, &mut b);
+    check(case, b);
+}
+
+#[test]
+fn module_comdat_any() {
+    comdat_case(
+        "module_comdat_any",
+        "shared_any",
+        ComdatSelectionKind::Any,
+        Some(Linkage::LinkonceOdr),
+        |_| Type::I32,
+        |b| b.int_const(Type::I32, 1),
+    );
+}
+
+#[test]
+fn module_comdat_exactmatch() {
+    comdat_case(
+        "module_comdat_exactmatch",
+        "shared_exact",
+        ComdatSelectionKind::Exactmatch,
+        Some(Linkage::LinkonceOdr),
+        |_| Type::I32,
+        |b| b.int_const(Type::I32, 2),
+    );
+}
+
+#[test]
+fn module_comdat_largest() {
+    comdat_case(
+        "module_comdat_largest",
+        "shared_largest",
+        ComdatSelectionKind::Largest,
+        Some(Linkage::WeakOdr),
+        |b| b.array_type(4, Type::I32),
+        |b| {
+            let ty = b.array_type(4, Type::I32);
+            b.zero_init_const(ty)
+        },
+    );
+}
+
+#[test]
+fn module_comdat_nodeduplicate() {
+    comdat_case(
+        "module_comdat_nodeduplicate",
+        "shared_nodedup",
+        ComdatSelectionKind::Nodeduplicate,
+        None,
+        |_| Type::I64,
+        |b| b.int_const(Type::I64, 3),
+    );
+}
+
+#[test]
+fn module_comdat_samesize() {
+    comdat_case(
+        "module_comdat_samesize",
+        "shared_samesize",
+        ComdatSelectionKind::Samesize,
+        Some(Linkage::LinkonceOdr),
+        |_| Type::I16,
+        |b| b.int_const(Type::I16, 4),
+    );
+}
+
+#[test]
+fn module_comdat_groups() {
+    let mut b = init("module_comdat_groups");
+    let group_name = s(&mut b, "group");
+    let group = b.add_comdat(group_name, ComdatSelectionKind::Any);
+    let quoted_name = s(&mut b, "needs quoting");
+    let quoted = b.add_comdat(quoted_name, ComdatSelectionKind::Any);
+
+    let name = s(&mut b, "group_data");
+    let data = b.add_variable(name, Type::I32, AddrSpace::DEFAULT);
+    let seven = b.int_const(Type::I32, 7);
+    data.set_initializer(seven, &mut b);
+    global_of(&mut b, data).set_linkage(Linkage::LinkonceOdr, &mut b);
+    data.set_comdat(group, &mut b);
+
+    let name = s(&mut b, "quoted_data");
+    let quoted_data = b.add_variable(name, Type::I8, AddrSpace::DEFAULT);
+    let one = b.int_const(Type::I8, 1);
+    quoted_data.set_initializer(one, &mut b);
+    global_of(&mut b, quoted_data).set_linkage(Linkage::LinkonceOdr, &mut b);
+    quoted_data.set_comdat(quoted, &mut b);
+
+    let f_name = s(&mut b, "group_fn");
+    let f_comdat = b.add_comdat(f_name, ComdatSelectionKind::Any);
+    let ty = void_fn(&mut b);
+    let f = b.add_function(ty, f_name, AddrSpace::DEFAULT);
+    f.set_linkage(Linkage::LinkonceOdr, &mut b);
+    f.set_comdat(f_comdat, &mut b);
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    wip.ret_void();
+    wip.finish();
+    wip.deinit();
+
+    let ty = b.fn_type(Type::I32, &[], TypeFunctionKind::Normal);
+    let name = s(&mut b, "group_member_fn");
+    let g = b.add_function(ty, name, AddrSpace::DEFAULT);
+    g.set_linkage(Linkage::LinkonceOdr, &mut b);
+    g.set_comdat(group, &mut b);
+    let mut wip = wip_init(&mut b, g);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let zero = wip.builder.int_value(Type::I32, 0);
+    wip.ret(zero);
+    wip.finish();
+    wip.deinit();
+    check("module_comdat_groups", b);
+}
+
+#[test]
+fn inst_alloca_in_entry() {
+    let mut b = init("inst_alloca_in_entry");
+    let ty = b.fn_type(Type::I32, &[Type::I1], TypeFunctionKind::Normal);
+    let name = s(&mut b, "entry_allocas");
+    let f = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let mut wip = wip_init(&mut b, f);
+    let entry = wip.block(0, b"entry");
+    let then = wip.block(1, b"then");
+    let join = wip.block(2, b"join");
+    let normal = MemoryAccessKind::Normal;
+    let default = Alignment::DEFAULT;
+    let addr_space = AddrSpace::DEFAULT;
+    wip.cursor = at(entry);
+    let first = wip.alloca_in_entry(
+        Type::I32,
+        Value::NONE,
+        Alignment::from_byte_units(4),
+        addr_space,
+        b"first",
+    );
+    let one = wip.builder.int_value(Type::I32, 1);
+    wip.store(normal, one, first, default);
+    wip.flush_entry_allocas();
+    let second = wip.alloca_in_entry(
+        Type::I64,
+        Value::NONE,
+        Alignment::from_byte_units(8),
+        addr_space,
+        b"second",
+    );
+    let cond = wip.arg(0);
+    wip.br_cond(cond, then, join, WipFunctionBrCondWeights::None);
+    wip.cursor = at(then);
+    let four = wip.builder.int_value(Type::I32, 4);
+    let third = wip.alloca_in_entry(Type::I8, four, default, addr_space, b"third");
+    let three = wip.builder.int_value(Type::I8, 3);
+    wip.store(normal, three, third, default);
+    let two = wip.builder.int_value(Type::I64, 2);
+    wip.store(normal, two, second, default);
+    wip.br(join);
+    wip.cursor = at(join);
+    let fourth = wip.alloca_in_entry(
+        Type::I16,
+        Value::NONE,
+        Alignment::from_byte_units(2),
+        addr_space,
+        b"fourth",
+    );
+    let four = wip.builder.int_value(Type::I16, 4);
+    wip.store(normal, four, fourth, default);
+    let r = wip.load(
+        normal,
+        Type::I32,
+        first,
+        Alignment::from_byte_units(4),
+        b"r",
+    );
+    wip.ret(r);
+    wip.finish();
+    wip.deinit();
+    check("inst_alloca_in_entry", b);
+}
+
+#[test]
+fn inst_open_phi() {
+    let mut b = init("inst_open_phi");
+    let ty = b.fn_type(Type::I32, &[Type::I32], TypeFunctionKind::Normal);
+    let name = s(&mut b, "count_down");
+    let f = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let mut wip = wip_init(&mut b, f);
+    let entry = wip.block(0, b"entry");
+    let loop_ = wip.block(0, b"loop");
+    let exit = wip.block(1, b"exit");
+    wip.cursor = at(entry);
+    wip.br(loop_);
+    wip.cursor = at(loop_);
+    let counter = wip.open_phi(Type::I32, b"counter");
+    let acc = wip.open_phi(Type::I32, b"acc");
+    let one = wip.builder.int_value(Type::I32, 1);
+    let next = wip.bin(
+        FunctionInstructionTag::Sub,
+        counter.to_value(),
+        one,
+        b"next",
+    );
+    let acc_next = wip.bin(
+        FunctionInstructionTag::Add,
+        acc.to_value(),
+        counter.to_value(),
+        b"acc_next",
+    );
+    let zero = wip.builder.int_value(Type::I32, 0);
+    let done = wip.icmp(IntegerCondition::Eq, next, zero, b"done");
+    wip.br_cond(done, exit, loop_, WipFunctionBrCondWeights::None);
+    let arg = wip.arg(0);
+    counter.finish_open(&[arg, next], &[entry, loop_], &mut wip);
+    let zero = wip.builder.int_value(Type::I32, 0);
+    acc.finish_open(&[zero, acc_next], &[entry, loop_], &mut wip);
+    wip.cursor = at(exit);
+    wip.ret(acc_next);
+    wip.finish();
+    wip.deinit();
+    check("inst_open_phi", b);
+}
+
+#[test]
+fn inst_phi_self_reference() {
+    let mut b = init("inst_phi_self_reference");
+    let ty = b.fn_type(Type::I32, &[Type::I32, Type::I1], TypeFunctionKind::Normal);
+    let name = s(&mut b, "self_phi");
+    let f = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let mut wip = wip_init(&mut b, f);
+    let entry = wip.block(0, b"entry");
+    let loop_ = wip.block(2, b"loop");
+    let exit = wip.block(1, b"exit");
+    wip.cursor = at(entry);
+    wip.br(loop_);
+    wip.cursor = at(loop_);
+    let same = wip.phi(Type::I32, b"same");
+    let arg = wip.arg(0);
+    same.finish(&[arg, same.to_value()], &[entry, loop_], &mut wip);
+    let cond = wip.arg(1);
+    wip.br_cond(cond, loop_, exit, WipFunctionBrCondWeights::None);
+    wip.cursor = at(exit);
+    wip.ret(same.to_value());
+    wip.finish();
+    wip.deinit();
+    check("inst_phi_self_reference", b);
+}
+
+#[test]
+fn inst_block_order() {
+    let mut b = init("inst_block_order");
+    let ty = b.fn_type(Type::I32, &[Type::I1, Type::I32], TypeFunctionKind::Normal);
+    let name = s(&mut b, "reordered");
+    let f = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let mut wip = wip_init(&mut b, f);
+    let entry = wip.block(0, b"entry");
+    let exit = wip.block(2, b"exit");
+    let orphan = wip.block(0, b"orphan");
+    let right = wip.block(1, b"right");
+    let left = wip.block(1, b"left");
+    wip.cursor = at(entry);
+    let cond = wip.arg(0);
+    wip.br_cond(cond, left, right, WipFunctionBrCondWeights::None);
+    wip.cursor = at(left);
+    let arg = wip.arg(1);
+    let one = wip.builder.int_value(Type::I32, 1);
+    let l = wip.bin(FunctionInstructionTag::Add, arg, one, b"l");
+    wip.br(exit);
+    wip.cursor = at(right);
+    let arg = wip.arg(1);
+    let one = wip.builder.int_value(Type::I32, 1);
+    let r = wip.bin(FunctionInstructionTag::Sub, arg, one, b"r");
+    wip.br(exit);
+    wip.cursor = at(orphan);
+    wip.unreachable();
+    wip.cursor = at(exit);
+    let merged = wip.phi(Type::I32, b"merged");
+    merged.finish(&[l, r], &[left, right], &mut wip);
+    wip.ret(merged.to_value());
+    wip.finish();
+    wip.deinit();
+    check("inst_block_order", b);
+}
+
+#[test]
+fn inst_vector() {
+    let mut b = init("inst_vector");
+    let normal = TypeVectorKind::Normal;
+    let v4 = b.vector_type(normal, 4, Type::FLOAT);
+    let ty = b.fn_type(
+        Type::VOID,
+        &[v4, v4, Type::FLOAT, Type::I32, Type::PTR],
+        TypeFunctionKind::Normal,
+    );
+    let name = s(&mut b, "vectors");
+    let f = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let store = |wip: &mut WipFunction<'_>, val: Value, ptr: Value| {
+        wip.store(MemoryAccessKind::Normal, val, ptr, Alignment::DEFAULT);
+    };
+    let out = wip.arg(4);
+    let (a0, a1, a2, a3) = (wip.arg(0), wip.arg(1), wip.arg(2), wip.arg(3));
+    let elem = wip.extract_element(a0, a3, b"elem");
+    let two = wip.builder.int_value(Type::I64, 2);
+    let elem_const = wip.extract_element(a0, two, b"elem2");
+    store(&mut wip, elem, out);
+    store(&mut wip, elem_const, out);
+    let one = wip.builder.int_value(Type::I32, 1);
+    let inserted = wip.insert_element(a0, a2, one, b"inserted");
+    store(&mut wip, inserted, out);
+    let v8i32 = wip.builder.vector_type(normal, 8, Type::I32);
+    let lanes: Vec<Constant> = [0, 4, 1, 5, 2, 6, 3, 7]
+        .into_iter()
+        .map(|lane| wip.builder.int_const(Type::I32, lane))
+        .collect();
+    let mask8 = wip.builder.vector_value(v8i32, &lanes);
+    let interleaved = wip.shuffle_vector(a0, a1, mask8, b"interleaved");
+    store(&mut wip, interleaved, out);
+    let v2i32 = wip.builder.vector_type(normal, 2, Type::I32);
+    let three = wip.builder.int_const(Type::I32, 3);
+    let poison = wip.builder.poison_const(Type::I32);
+    let mask2 = wip.builder.vector_value(v2i32, &[three, poison]);
+    let poison_v4 = wip.builder.poison_value(v4);
+    let narrowed = wip.shuffle_vector(a0, poison_v4, mask2, b"narrowed");
+    store(&mut wip, narrowed, out);
+    let v3 = wip.builder.vector_type(normal, 3, Type::FLOAT);
+    let splat = wip.splat_vector(v3, a2, b"splat");
+    store(&mut wip, splat, out);
+    let one = wip.builder.float_value(1.0);
+    let splat_const = wip.splat_vector(v4, one, b"splat_const");
+    store(&mut wip, splat_const, out);
+    wip.ret_void();
+    wip.finish();
+    wip.deinit();
+    check("inst_vector", b);
+}
+
+/// `debug.zig`'s `addDebugModuleFlags`.
+fn add_debug_module_flags(b: &mut Builder) {
+    let flag = |b: &mut Builder, behavior: i64, name: &str, value: i64| {
+        let behavior = b.int_const(Type::I32, behavior);
+        let behavior = b.metadata_constant(behavior);
+        let name = ms(b, name).to_metadata();
+        let value = b.int_const(Type::I32, value);
+        let value = b.metadata_constant(value);
+        b.metadata_tuple(&[behavior, name, value])
+    };
+    let debug_info_version = flag(b, 2, "Debug Info Version", 3);
+    let dwarf_version = flag(b, 7, "Dwarf Version", 4);
+    let name = b.string(b"llvm.module.flags");
+    b.add_named_metadata(name, &[debug_info_version, dwarf_version]);
+}
+
+#[test]
+fn debug_dwarf_language() {
+    let target = Target::x86_64_linux_gnu();
+    let mut b = Builder::init(Options {
+        name: b"debug_dwarf_language",
+        triple: TRIPLE,
+        data_layout: DATA_LAYOUT,
+        strip: false,
+        dwarf_source_language: 0x49,
+        ..Options::new(&target)
+    });
+    let filename = ms(&mut b, "main.roc");
+    let directory = ms(&mut b, ".");
+    let file = b.debug_file(Some(filename), Some(directory));
+    let producer = ms(&mut b, "roc");
+    let cu = b.debug_compile_unit(
+        Some(file),
+        Some(producer),
+        None,
+        None,
+        MetadataCompileUnitOptions { optimized: false },
+    );
+    let name = b.string(b"llvm.dbg.cu");
+    b.add_named_metadata(name, &[cu]);
+    add_debug_module_flags(&mut b);
+    check("debug_dwarf_language", b);
+}
+
+#[test]
+fn debug_local_vars() {
+    let mut b = init("debug_local_vars");
+    let filename = ms(&mut b, "locals.gleam");
+    let directory = ms(&mut b, "/src");
+    let file = b.debug_file(Some(filename), Some(directory));
+    let producer = ms(&mut b, "gleam");
+    let cu = b.debug_compile_unit(
+        Some(file),
+        Some(producer),
+        None,
+        None,
+        MetadataCompileUnitOptions { optimized: false },
+    );
+    let name = b.string(b"llvm.dbg.cu");
+    b.add_named_metadata(name, &[cu]);
+    add_debug_module_flags(&mut b);
+    let int_name = ms(&mut b, "Int");
+    let int_ty = b.debug_signed_type(Some(int_name), 64);
+    let pair_name = ms(&mut b, "Pair");
+    let a = ms(&mut b, "a");
+    let member_a = b.debug_member_type(Some(a), None, None, 0, Some(int_ty), 64, 64, 0);
+    let b_name = ms(&mut b, "b");
+    let member_b = b.debug_member_type(Some(b_name), None, None, 0, Some(int_ty), 64, 64, 64);
+    let fields = b.metadata_tuple(&[member_a, member_b]);
+    let pair_ty = b.debug_struct_type(
+        Some(pair_name),
+        None,
+        Some(cu),
+        0,
+        None,
+        128,
+        64,
+        Some(fields),
+    );
+    let types = b.metadata_tuple(&[int_ty, int_ty]);
+    let fn_ty = b.debug_subroutine_type(Some(types));
+
+    let ty = b.fn_type(Type::I64, &[Type::I64], TypeFunctionKind::Normal);
+    let name = s(&mut b, "locals");
+    let f = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let sp_name = ms(&mut b, "locals");
+    let sp = b.debug_subprogram(
+        Some(file),
+        Some(sp_name),
+        None,
+        5,
+        5,
+        Some(fn_ty),
+        MetadataSubprogramOptions {
+            di_flags: MetadataDIFlags {
+                prototyped: true,
+                ..MetadataDIFlags::default()
+            },
+            sp_flags: MetadataSubprogramDISPFlags {
+                definition: true,
+                ..MetadataSubprogramDISPFlags::default()
+            },
+        },
+        Some(cu),
+    );
+    f.set_subprogram(sp, &mut b);
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let loc = |line, column| {
+        DebugLocation::Location(DebugLocationLocation {
+            line,
+            column,
+            scope: sp.to_optional(),
+            inlined_at: MetadataOptional::NONE,
+        })
+    };
+    wip.debug_location = loc(5, 1);
+
+    // `wip.callIntrinsic(.normal, .none, id, &.{}, &.{ value, variable, expression }, "")`.
+    let debug_call =
+        |wip: &mut WipFunction<'_>, id, value: Value, variable: Metadata, ops: &[u32]| {
+            let value = wip.debug_value(value).to_value();
+            let variable = variable.to_value();
+            let expression = wip.builder.debug_expression(ops).to_value();
+            wip.call_intrinsic(
+                FastMathKind::Normal,
+                FunctionAttributes::NONE,
+                id,
+                &[],
+                &[value, variable, expression],
+                b"",
+            );
+        };
+
+    let n = ms(wip.builder, "n");
+    let param = wip
+        .builder
+        .debug_parameter(Some(n), Some(file), Some(sp), 5, Some(int_ty), 1);
+    let arg = wip.arg(0);
+    debug_call(&mut wip, Intrinsic::DbgValue, arg, param, &[]);
+
+    let slot = wip.alloca(
+        FunctionInstructionAllocaKind::Normal,
+        Type::I64,
+        Value::NONE,
+        Alignment::from_byte_units(8),
+        AddrSpace::DEFAULT,
+        b"slot",
+    );
+    wip.store(
+        MemoryAccessKind::Normal,
+        arg,
+        slot,
+        Alignment::from_byte_units(8),
+    );
+    let slot_name = ms(wip.builder, "slot");
+    let slot_var =
+        wip.builder
+            .debug_local_var(Some(slot_name), Some(file), Some(sp), 6, Some(int_ty));
+    // Same location as the previous instruction: Roc forces a `!dbg` on
+    // debug intrinsics anyway.
+    debug_call(&mut wip, Intrinsic::DbgDeclare, slot, slot_var, &[]);
+
+    let pair_struct = wip
+        .builder
+        .struct_type(TypeStructureKind::Normal, &[Type::I64, Type::I64]);
+    let pair = wip.alloca(
+        FunctionInstructionAllocaKind::Normal,
+        pair_struct,
+        Value::NONE,
+        Alignment::from_byte_units(8),
+        AddrSpace::DEFAULT,
+        b"pair",
+    );
+    let pair_name = ms(wip.builder, "pair");
+    let pair_var =
+        wip.builder
+            .debug_local_var(Some(pair_name), Some(file), Some(sp), 7, Some(pair_ty));
+    wip.debug_location = loc(7, 3);
+    debug_call(&mut wip, Intrinsic::DbgDeclare, pair, pair_var, &[]);
+
+    let doubled = wip.bin(FunctionInstructionTag::Add, arg, arg, b"doubled");
+    let doubled_name = ms(wip.builder, "doubled");
+    let doubled_var =
+        wip.builder
+            .debug_local_var(Some(doubled_name), Some(file), Some(sp), 8, Some(int_ty));
+    wip.debug_location = loc(8, 3);
+    debug_call(&mut wip, Intrinsic::DbgValue, doubled, doubled_var, &[]);
+
+    let half_name = ms(wip.builder, "half");
+    let half_var =
+        wip.builder
+            .debug_local_var(Some(half_name), Some(file), Some(sp), 9, Some(int_ty));
+    // A fragment of a 128-bit variable: DW_OP_LLVM_fragment 64 64.
+    let wide_name = ms(wip.builder, "wide");
+    let frag_var =
+        wip.builder
+            .debug_local_var(Some(wide_name), Some(file), Some(sp), 10, Some(pair_ty));
+    wip.debug_location = loc(9, 3);
+    let twenty_one = wip.builder.int_value(Type::I64, 21);
+    debug_call(&mut wip, Intrinsic::DbgValue, twenty_one, half_var, &[]);
+    debug_call(
+        &mut wip,
+        Intrinsic::DbgValue,
+        doubled,
+        frag_var,
+        &[0x1000, 64, 64],
+    );
+    let unnamed_var = wip
+        .builder
+        .debug_local_var(None, Some(file), Some(sp), 11, Some(int_ty));
+    // DW_OP_constu 1, DW_OP_plus
+    debug_call(
+        &mut wip,
+        Intrinsic::DbgValue,
+        doubled,
+        unnamed_var,
+        &[0x10, 1, 0x22],
+    );
+
+    wip.debug_location = loc(12, 3);
+    wip.ret(doubled);
+    wip.finish();
+    wip.deinit();
+    check("debug_local_vars", b);
 }

@@ -1688,7 +1688,7 @@ mod tests {
         Builder::init(Options {
             strip: true,
             name: b"",
-            target,
+            ..Options::new(target)
         })
     }
 

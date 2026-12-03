@@ -1,8 +1,9 @@
-//! Goldens for `toBitcode` built with Zig 0.17.1's own `std.zig.llvm.Builder`
-//! (upstream, no Roc additions). Writes `<name>.bc` and `<name>.ll`.
+//! Goldens for the `bc_*` unit tests of `toBitcode`, built with the reference
+//! builder (`oracle/reference/Builder.zig`: Zig 0.17.1 plus Roc's additions).
+//! Writes `<name>.bc` and `<name>.ll`.
 
 const std = @import("std");
-const Builder = std.zig.llvm.Builder;
+const Builder = @import("reference/Builder.zig");
 const Allocator = std.mem.Allocator;
 
 pub const producer: Builder.Producer = .{

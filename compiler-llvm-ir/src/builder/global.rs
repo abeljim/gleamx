@@ -1,4 +1,5 @@
-//! Globals: linkage and friends, `Global`, `Alias`, `Variable` (Builder.zig 2822-3272, 3381-3730, 10340-10465, 12025).
+//! Globals: linkage and friends, `Global`, `Alias`, `Variable` (Builder.zig 2822-3272, 3381-3730, 10340-10465, 12025),
+//! and Roc's `Comdat` (reference/Builder.zig 3771-3792, 10810).
 //!
 //! Ported from the Zig compiler's `lib/std/zig/llvm/Builder.zig` (Zig 0.17.1),
 //! https://codeberg.org/ziglang/zig, MIT licensed. See `UPSTREAM.md`.
@@ -985,6 +986,7 @@ impl GlobalIndex {
             mutability: Mutability::Global,
             init: Constant::NO_INIT,
             section: String::NONE,
+            comdat: ComdatIndex::NONE,
             alignment: Alignment::DEFAULT,
         });
         global.ptr(builder).kind = GlobalKind::Variable(variable);
@@ -1147,7 +1149,7 @@ impl AliasIndex {
 
 /// `Variable`. Zig field defaults: `thread_local = .default`,
 /// `mutability = .global`, `init = .no_init`, `section = .none`,
-/// `alignment = .default`.
+/// `comdat = .none`, `alignment = .default`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Variable {
     pub global: GlobalIndex,
@@ -1155,6 +1157,8 @@ pub struct Variable {
     pub mutability: Mutability,
     pub init: Constant,
     pub section: String,
+    // zig: reference/Builder.zig:3686 Variable.comdat (Roc addition)
+    pub comdat: ComdatIndex,
     pub alignment: Alignment,
 }
 
@@ -1250,6 +1254,47 @@ impl VariableIndex {
     // zig: Builder.zig:3724 getGlobalVariableExpression
     pub fn get_global_variable_expression(self, builder: &mut Builder) -> MetadataOptional {
         self.ptr_const(builder).global.get_debug_metadata(builder)
+    }
+
+    // zig: reference/Builder.zig:3763 setComdat (Roc addition)
+    pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
+        self.ptr(builder).comdat = comdat;
+    }
+}
+
+/// A COMDAT group: the linker keeps one group per name across all objects and
+/// discards the sections of every other group with that name.
+// zig: reference/Builder.zig:3771 Comdat (Roc addition)
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Comdat {
+    pub name: StrtabString,
+    pub selection_kind: ComdatSelectionKind,
+}
+
+crate::zig_enum! {
+    /// `Comdat.SelectionKind`.
+    // zig: reference/Builder.zig:3775 Comdat.SelectionKind (Roc addition)
+    pub enum ComdatSelectionKind: u8, bits = 3 {
+        Any = 1 => "any",
+        Exactmatch = 2 => "exactmatch",
+        Largest = 3 => "largest",
+        Nodeduplicate = 4 => "nodeduplicate",
+        Samesize = 5 => "samesize",
+    }
+}
+
+/// `Comdat.Index`: an index into `Builder.comdats`.
+// zig: reference/Builder.zig:3783 Comdat.Index (Roc addition)
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[repr(transparent)]
+pub struct ComdatIndex(pub u32);
+
+impl ComdatIndex {
+    pub const NONE: ComdatIndex = ComdatIndex(u32::MAX);
+
+    // zig: reference/Builder.zig:3787 ptrConst (Roc addition)
+    pub fn ptr_const(self, builder: &Builder) -> &Comdat {
+        &builder.comdats[self.0 as usize]
     }
 }
 
@@ -1395,6 +1440,7 @@ impl Builder {
             mutability: Mutability::Global,
             init: Constant::NO_INIT,
             section: String::NONE,
+            comdat: ComdatIndex::NONE,
             alignment: Alignment::DEFAULT,
         });
         variable_index
@@ -1442,6 +1488,22 @@ impl Builder {
         // Upstream leaves `strip` `undefined`; see `GlobalIndex::to_new_function`.
         self.functions.push(Function::new(global, true));
         function_index
+    }
+
+    /// Adds a COMDAT group to the module.
+    // zig: reference/Builder.zig:10810 addComdat (Roc addition)
+    pub fn add_comdat(
+        &mut self,
+        name: StrtabString,
+        selection_kind: ComdatSelectionKind,
+    ) -> ComdatIndex {
+        assert!(!name.is_anon());
+        let comdat_index = ComdatIndex(u32::try_from(self.comdats.len()).unwrap());
+        self.comdats.push(Comdat {
+            name,
+            selection_kind,
+        });
+        comdat_index
     }
 
     // zig: Builder.zig:12025 ensureUnusedGlobalCapacity
@@ -1597,7 +1659,7 @@ mod tests {
         Builder::init(Options {
             strip: true,
             name: b"",
-            target: &target,
+            ..Options::new(&target)
         })
     }
 
