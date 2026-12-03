@@ -572,18 +572,15 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
 
             TypedExpr::Handle {
                 effect,
-                body,
+                subject,
                 clauses,
                 return_clause,
                 ..
             } => {
                 self.tracker.effects_used = true;
-                // After lowering the body is a single function expression.
-                let Statement::Expression(body) = body.first() else {
-                    panic!("handler bodies are lowered to a function")
-                };
+                // After lowering the subject is a function of no arguments.
                 let body = self.not_in_tail_position(Some(Ordering::Strict), |this| {
-                    this.wrap_expression(arena, body)
+                    this.wrap_expression(arena, subject)
                 });
                 let operations = self.not_in_tail_position(Some(Ordering::Strict), |this| {
                     let fields = clauses.iter().map(|clause| {

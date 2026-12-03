@@ -182,7 +182,7 @@ pub fn unify_rows(one: Arc<Type>, other: Arc<Type>) -> Result<(), UnifyError> {
         // Only one side is open: its tail must be exactly the labels the other
         // side has that it doesn't.
         (Some(tail), None) => {
-            // A generic tail is rigid: `{A | e} ~ {A}` doesn't hold for all `e`.
+            // A generic tail is rigid: `{A, ..e} ~ {A}` doesn't hold for all `e`.
             if !one_extensible {
                 return Err(mismatch());
             }
@@ -200,7 +200,7 @@ pub fn unify_rows(one: Arc<Type>, other: Arc<Type>) -> Result<(), UnifyError> {
         (Some(one_tail), Some(other_tail)) => {
             let same_tail = variable_id(one_tail) == variable_id(other_tail);
             if same_tail {
-                // `{A | e} ~ {B | e}` has no solution.
+                // `{A, ..e} ~ {B, ..e}` has no solution.
                 return if missing_from_one.is_empty() && missing_from_other.is_empty() {
                     Ok(())
                 } else {
@@ -354,7 +354,7 @@ pub fn open_row(effects: Arc<Type>, fresh: impl FnOnce() -> Arc<Type>) -> Arc<Ty
 /// Close the effect row of a function type that is about to be generalised:
 /// if the row's tail variable is not mentioned anywhere else in the type it
 /// can never be instantiated to anything observable, so it is bound to the
-/// empty row. `fn(Int) -> Int ! e` becomes `fn(Int) -> Int ! {}`.
+/// empty row. `fn(Int) -> Int uses e` becomes `fn(Int) -> Int uses {}`.
 pub fn close_function_effects(type_: &Arc<Type>) {
     let resolved = super::collapse_links(type_.clone());
     let Type::Fn {

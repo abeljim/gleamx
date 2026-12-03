@@ -954,6 +954,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             as_name,
             unqualified_values,
             unqualified_types,
+            unqualified_effects,
             ..
         } = i;
         // Find imported module
@@ -986,6 +987,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             as_name,
             unqualified_values,
             unqualified_types,
+            unqualified_effects,
             package: module_info.package.clone(),
         })
     }
@@ -1646,7 +1648,6 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 .iter()
                 .map(|operation| EffectOperationInfo {
                     name: operation.name.clone(),
-                    kind: operation.kind,
                 })
                 .collect(),
             documentation: documentation.as_ref().map(|(_, doc)| doc.clone()),
@@ -1666,9 +1667,9 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
     /// the operation:
     ///
     /// ```gleam
-    /// pub effect Raise { ctl raise(message: String) -> a }
+    /// pub effect Raise { raise(message: String) -> a }
     /// // defines
-    /// pub fn raise(message: String) -> a ! {Raise | e}
+    /// pub fn raise(message: String) -> a uses {Raise, ..e}
     /// ```
     fn register_effect_operations(
         &mut self,
@@ -1689,7 +1690,6 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         for operation in &effect.operations {
             let EffectOperation {
                 location,
-                kind: _,
                 name,
                 name_location,
                 arguments,
@@ -1713,7 +1713,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             }
 
             // The operation's own type variables, such as the `a` in
-            // `ctl raise(message: String) -> a`, are local to the operation.
+            // `raise(message: String) -> a`, are local to the operation.
             let scope = hydrator.open_new_scope();
             let mut field_map = FieldMapBuilder::new(arguments.len() as u32);
             let mut typed_arguments = Vec::with_capacity(arguments.len());

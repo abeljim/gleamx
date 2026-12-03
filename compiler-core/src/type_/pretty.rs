@@ -86,7 +86,7 @@ impl<'a, 'doc> Printer {
                 let return_ = if row.labels.is_empty() {
                     return_
                 } else {
-                    docvec![arena, return_, " ! ", self.effect_row_doc(arena, &row)]
+                    docvec![arena, return_, " uses ", self.effect_row_doc(arena, &row)]
                 };
                 FN_OPEN_PAREN_DOCUMENT
                     .append(arena, arguments)
@@ -138,9 +138,9 @@ impl<'a, 'doc> Printer {
         let labels = arena.join(docs, ", ".to_doc(arena));
         let row = match &row.tail {
             Some(tail) if !row.labels.is_empty() => {
-                docvec![arena, labels, " | ", self.print(arena, tail)]
+                docvec![arena, labels, ", ..", self.print(arena, tail)]
             }
-            Some(tail) => self.print(arena, tail),
+            Some(tail) => docvec![arena, "..", self.print(arena, tail)],
             None => labels,
         };
         docvec![arena, "{", row, "}"]

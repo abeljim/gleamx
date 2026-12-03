@@ -8,14 +8,14 @@ use crate::{
     ast::{
         Arg, Assert, Assignment, AssignmentKind, BinOp, BitArrayOption, BitArraySegment,
         CAPTURE_VARIABLE, CallArg, Clause, Constant, FunctionLiteralKind, HandlerClauseName,
-        HasLocation, ImplicitCallArgOrigin, InvalidExpression, Layer, OperationKind,
-        RECORD_UPDATE_VARIABLE, RecordBeingUpdated, Statement, TodoKind, TypeAst, TypedArg,
-        TypedAssert, TypedAssignment, TypedClause, TypedClauseGuard, TypedConstant, TypedExpr,
-        TypedMultiPattern, TypedOperationClause, TypedReturnClause, TypedStatement,
-        USE_ASSIGNMENT_VARIABLE, UntypedArg, UntypedAssert, UntypedAssignment, UntypedClause,
-        UntypedClauseGuard, UntypedConstant, UntypedExpr, UntypedExprBitArraySegment,
-        UntypedHandlerClause, UntypedMultiPattern, UntypedStatement, UntypedUse,
-        UntypedUseAssignment, Use, UseAssignment,
+        HasLocation, ImplicitCallArgOrigin, InvalidExpression, Layer, RECORD_UPDATE_VARIABLE,
+        RecordBeingUpdated, Statement, TodoKind, TypeAst, TypedArg, TypedAssert, TypedAssignment,
+        TypedClause, TypedClauseGuard, TypedConstant, TypedExpr, TypedMultiPattern,
+        TypedOperationClause, TypedReturnClause, TypedStatement, USE_ASSIGNMENT_VARIABLE,
+        UntypedArg, UntypedAssert, UntypedAssignment, UntypedClause, UntypedClauseGuard,
+        UntypedConstant, UntypedExpr, UntypedExprBitArraySegment, UntypedHandlerClause,
+        UntypedMultiPattern, UntypedStatement, UntypedUse, UntypedUseAssignment, Use,
+        UseAssignment,
     },
     build::Target,
     exhaustiveness::{self, CompileCaseResult, CompiledCase, Reachability},
@@ -598,9 +598,9 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
 
             UntypedExpr::Handle {
                 location,
-                body,
+                subject,
                 clauses,
-            } => Ok(self.infer_handle(location, body, clauses)),
+            } => Ok(self.infer_handle(location, *subject, clauses)),
 
             UntypedExpr::RecordUpdate {
                 location,
@@ -4504,7 +4504,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
     fn infer_handle(
         &mut self,
         location: SrcSpan,
-        body: Vec1<UntypedStatement>,
+        subject: UntypedExpr,
         clauses: Vec<UntypedHandlerClause>,
     ) -> TypedExpr {
         // First work out which effect is being handled from the operations
@@ -4619,12 +4619,12 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             self.problems.error(Error::InvalidHandler {
                 location: duplicate.name.location(),
                 problem: HandlerProblem::DuplicateClause {
-                    name: "return".into(),
+                    name: "value".into(),
                 },
             });
         }
 
-        // The body runs with the effect handled.
+        // The subject runs with the effect handled.
         let label = effect.label(
             effect
                 .parameters
@@ -4632,14 +4632,14 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 .map(|_| self.new_unbound_var())
                 .collect(),
         );
-        let body_effects = effects::row(vec![label.clone()], Some(outer_effects.clone()));
-        self.ambient_effects = body_effects;
-        let body = self.value_in_new_scope(|this| this.infer_statements(body));
+        let subject_effects = effects::row(vec![label.clone()], Some(outer_effects.clone()));
+        self.ambient_effects = subject_effects;
+        let subject = self.infer(subject);
         self.ambient_effects = outer_effects.clone();
-        let body_type = body.last().type_();
+        let body_type = subject.type_();
 
-        // The type of the whole expression is the type of the return clause,
-        // or of the body if there is none.
+        // The type of the whole expression is the type of the value clause,
+        // or of the subject if there is none.
         let return_clause = return_clauses.into_iter().next().map(|clause| {
             let UntypedHandlerClause {
                 location: clause_location,
@@ -4647,18 +4647,13 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 body: clause_body,
                 ..
             } = clause;
-            let (mut arguments, body) = self.infer_handler_clause(
-                arguments,
-                &[body_type.clone()],
-                None,
-                clause_location,
-                clause_body,
-            );
+            let (mut arguments, body) =
+                self.infer_handler_clause(arguments, &[body_type.clone()], clause_body);
             if arguments.len() != 1 {
                 self.problems.error(Error::InvalidHandler {
                     location: clause_location,
                     problem: HandlerProblem::IncorrectArity {
-                        operation: "return".into(),
+                        operation: "value".into(),
                         expected: 1,
                         given: arguments.len(),
                     },
@@ -4715,47 +4710,53 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 }
             }
 
-            if arguments.len() != parameter_types.len() {
-                self.problems.error(Error::InvalidHandler {
-                    location: clause_name.location(),
-                    problem: HandlerProblem::IncorrectArity {
-                        operation: operation.name.clone(),
-                        expected: parameter_types.len(),
-                        given: arguments.len(),
-                    },
-                });
-            }
-
+            // The clause takes the operation's arguments followed by the
+            // continuation, which resumes the subject under this handler.
             let resume_type = fn_with_effects(
                 vec![result_type.clone()],
                 type_.clone(),
                 outer_effects.clone(),
             );
-            let (resume, clause_type) = match operation.kind {
-                OperationKind::Ctl => (Some(resume_type.clone()), type_.clone()),
-                // A `fn` operation's clause produces the operation's result,
-                // and the handler resumes with it.
-                OperationKind::Fn => (None, result_type.clone()),
-            };
-            let (arguments, body) = self.infer_handler_clause(
-                arguments,
-                &parameter_types,
-                resume,
-                clause_location,
-                clause_body,
-            );
-            if let Err(error) = unify(clause_type, body.type_()) {
+            if arguments.len() != parameter_types.len() + 1 {
+                self.problems.error(Error::InvalidHandler {
+                    location: clause_name.location(),
+                    problem: HandlerProblem::IncorrectArity {
+                        operation: operation.name.clone(),
+                        expected: parameter_types.len() + 1,
+                        given: arguments.len(),
+                    },
+                });
+            }
+            let mut argument_types = parameter_types.clone();
+            argument_types.push(resume_type.clone());
+            let (mut arguments, body) =
+                self.infer_handler_clause(arguments, &argument_types, clause_body);
+            if let Err(error) = unify(type_.clone(), body.type_()) {
                 self.problems
                     .error(convert_unify_error(error, body.type_defining_location()));
             }
+
+            let resume = if arguments.len() == parameter_types.len() + 1 {
+                arguments.pop().expect("resume argument")
+            } else {
+                Arg {
+                    names: ArgNames::Discard {
+                        name: "_resume".into(),
+                        location: clause_location,
+                    },
+                    location: clause_location,
+                    annotation: None,
+                    type_: resume_type,
+                }
+            };
+            arguments.truncate(parameter_types.len());
 
             typed_clauses.push(TypedOperationClause {
                 location: clause_location,
                 name_location: clause_name.location(),
                 operation: operation.name,
-                kind: operation.kind,
                 arguments,
-                resume_type,
+                resume,
                 body,
             });
         }
@@ -4764,22 +4765,18 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             location,
             type_,
             effect: label,
-            body,
+            subject: Box::new(subject),
             clauses: typed_clauses,
             return_clause: return_clause.map(Box::new),
             outer_effects,
         }
     }
 
-    /// Type the body of a handler clause with its arguments, and `resume` if
-    /// given, in scope. `resume` is defined at the location of the clause,
-    /// which effect lowering relies on.
+    /// Type the body of a handler clause with its arguments in scope.
     fn infer_handler_clause(
         &mut self,
         arguments: Vec<UntypedArg>,
         argument_types: &[Arc<Type>],
-        resume: Option<Arc<Type>>,
-        clause_location: SrcSpan,
         body: UntypedExpr,
     ) -> (Vec<TypedArg>, TypedExpr) {
         self.value_in_new_scope(|this| {
@@ -4811,15 +4808,6 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         .init_usage(name.clone(), origin, *location, this.problems);
                 }
                 typed_arguments.push(argument.set_type(type_));
-            }
-
-            if let Some(resume) = resume {
-                this.environment.insert_local_variable(
-                    crate::effects::RESUME_VARIABLE.into(),
-                    clause_location,
-                    VariableOrigin::generated(),
-                    resume,
-                );
             }
 
             let body = this.infer(body);

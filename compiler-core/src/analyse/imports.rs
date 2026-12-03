@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2023 The Gleam contributors
 
-use ecow::EcoString;
+use ecow::{EcoString, eco_format};
 use src_span::SrcSpan;
 
 use crate::{
@@ -80,6 +80,39 @@ impl<'context, 'problems> Importer<'context, 'problems> {
         for value in &import.unqualified_values {
             self.register_unqualified_value(value, module_name.clone(), module_info);
         }
+        for effect in &import.unqualified_effects {
+            self.register_unqualified_effect(effect, module_info);
+        }
+    }
+
+    /// `import module.{effect Name}` lets `Name` be used in effect rows.
+    fn register_unqualified_effect(
+        &mut self,
+        import: &UnqualifiedImport,
+        module: &ModuleInterface,
+    ) {
+        let imported_name = import.as_name.as_ref().unwrap_or(&import.name);
+        let effect = module.effects.get(&import.name).filter(|effect| {
+            effect.publicity.is_importable()
+                || self.environment.current_package == module.package
+                    && !effect.publicity.is_private()
+        });
+        let Some(effect) = effect else {
+            self.problems.error(Error::UnknownEffect {
+                location: import.location,
+                name: eco_format!("{}.{}", module.name, import.name),
+            });
+            return;
+        };
+        self.environment.names.named_type_in_scope(
+            effect.module.clone(),
+            effect.name.clone(),
+            imported_name.clone(),
+        );
+        let _ = self
+            .environment
+            .module_effects
+            .insert(imported_name.clone(), effect.clone());
     }
 
     fn register_unqualified_type(

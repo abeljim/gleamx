@@ -303,10 +303,10 @@ impl<'a> CallGraphBuilder<'a> {
                 self.names = names;
             }
 
-            UntypedExpr::Handle { body, clauses, .. } => {
-                let names = self.names.clone();
-                self.statements(body);
-                self.names = names;
+            UntypedExpr::Handle {
+                subject, clauses, ..
+            } => {
+                self.expression(subject);
                 for clause in clauses {
                     let names = self.names.clone();
                     if let crate::ast::HandlerClauseName::Operation {
@@ -320,7 +320,6 @@ impl<'a> CallGraphBuilder<'a> {
                             self.define(name);
                         }
                     }
-                    self.define("resume");
                     self.expression(&clause.body);
                     self.names = names;
                 }

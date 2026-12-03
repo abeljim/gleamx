@@ -571,7 +571,7 @@ impl<'a, 'doc> Printer<'a> {
                 if row.labels.is_empty() {
                     function
                 } else {
-                    docvec![arena, function, " ! ", self.effect_row(arena, &row)]
+                    docvec![arena, function, " uses ", self.effect_row(arena, &row)]
                 }
             }
             Type::EffectRow { .. } => {
@@ -628,11 +628,11 @@ impl<'a, 'doc> Printer<'a> {
                 docvec![
                     arena,
                     labels,
-                    " | ",
+                    ", ..",
                     self.type_(arena, tail, PrintMode::Normal)
                 ]
             }
-            Some(tail) => self.type_(arena, tail, PrintMode::Normal),
+            Some(tail) => docvec![arena, "..", self.type_(arena, tail, PrintMode::Normal)],
             None => labels,
         };
         docvec![arena, "{", row, "}"]

@@ -128,8 +128,8 @@ pub enum Type {
     /// with more effects by unification.
     ///
     /// ```gleam
-    /// fn() -> Nil ! {}             // labels: [], tail: None
-    /// fn() -> Nil ! {Raise | e}    // labels: [Raise], tail: Some(e)
+    /// fn() -> Nil uses {}             // labels: [], tail: None
+    /// fn() -> Nil uses {Raise, ..e}  // labels: [Raise], tail: Some(e)
     /// ```
     ///
     EffectRow {
@@ -1191,7 +1191,6 @@ pub struct EffectConstructor {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectOperationInfo {
     pub name: EcoString,
-    pub kind: crate::ast::OperationKind,
 }
 
 impl EffectConstructor {

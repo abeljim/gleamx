@@ -440,11 +440,21 @@ impl<'a, 'doc> Formatter<'a> {
                 as_name,
                 unqualified_values,
                 unqualified_types,
+                unqualified_effects,
                 ..
             }) => {
-                let second = if unqualified_values.is_empty() && unqualified_types.is_empty() {
+                let second = if unqualified_values.is_empty()
+                    && unqualified_types.is_empty()
+                    && unqualified_effects.is_empty()
+                {
                     EMPTY_DOCUMENT
                 } else {
+                    let unqualified_effects = unqualified_effects
+                        .iter()
+                        .sorted_by(|a, b| a.name.cmp(&b.name))
+                        .map(|import_| {
+                            docvec![arena, "effect ", self.unqualified_import(arena, import_)]
+                        });
                     let unqualified_types = unqualified_types
                         .iter()
                         .sorted_by(|a, b| a.name.cmp(&b.name))
@@ -460,7 +470,9 @@ impl<'a, 'doc> Formatter<'a> {
                         .sorted_by(|a, b| a.name.cmp(&b.name))
                         .map(|import_| self.unqualified_import(arena, import_));
                     let unqualified = arena.join(
-                        unqualified_types.chain(unqualified_values),
+                        unqualified_effects
+                            .chain(unqualified_types)
+                            .chain(unqualified_values),
                         FLEX_COMMA_DOCUMENT,
                     );
                     let unqualified = EMPTY_BREAK_DOCUMENT
@@ -929,7 +941,7 @@ impl<'a, 'doc> Formatter<'a> {
                 let return_ = self.type_ast(arena, return_);
                 let return_ = match effects {
                     Some(effects) => {
-                        docvec![arena, return_, " ! ", self.effect_row(arena, effects)]
+                        docvec![arena, return_, " uses ", self.effect_row(arena, effects)]
                     }
                     None => return_,
                 };
@@ -1118,7 +1130,9 @@ impl<'a, 'doc> Formatter<'a> {
 
         // Add effects annotation
         let signature = match &effects_annotation {
-            Some(effects) => docvec![arena, signature, " ! ", self.effect_row(arena, effects)],
+            Some(effects) => {
+                docvec![arena, signature, " uses ", self.effect_row(arena, effects)]
+            }
             None => signature,
         };
 
@@ -1393,9 +1407,9 @@ impl<'a, 'doc> Formatter<'a> {
 
             UntypedExpr::Handle {
                 location,
-                body,
+                subject,
                 clauses,
-            } => self.handle(arena, body, clauses, location),
+            } => self.handle(arena, subject, clauses, location),
 
             UntypedExpr::FieldAccess {
                 label, container, ..
@@ -1811,22 +1825,38 @@ impl<'a, 'doc> Formatter<'a> {
     fn handle(
         &mut self,
         arena: &'doc DocumentArena<'a, 'doc>,
-        body: &'a Vec1<UntypedStatement>,
+        subject: &'a UntypedExpr,
         clauses: &'a [UntypedHandlerClause],
         location: &'a SrcSpan,
     ) -> Document<'a, 'doc> {
-        let body_end = clauses
-            .first()
-            .map_or(body.last().location().end, |clause| clause.location.start);
-        let body_location = SrcSpan::new(location.start, body.last().location().end);
-        let _ = body_end;
-        let body = self.block(arena, &body_location, body, true);
+        let subject = self.expr(arena, subject).group(arena);
 
         let clauses_doc = arena.concat(clauses.iter().enumerate().map(|(index, clause)| {
             let space_before = self.pop_empty_lines(clause.location.start);
             let comments = self.pop_comments(clause.location.start);
             let name = match &clause.name {
-                HandlerClauseName::Return { .. } => "return".to_doc(arena),
+                HandlerClauseName::Return { .. } => {
+                    let binding = clause.arguments.first().map_or(EMPTY_DOCUMENT, |argument| {
+                        self.argument_names(arena, &argument.names)
+                    });
+                    let clause_doc = docvec![arena, binding, SPACE_DOCUMENT, RIGHT_ARROW_DOCUMENT]
+                        .group(arena)
+                        .append(arena, self.case_clause_value(arena, &clause.body))
+                        .group(arena);
+                    let clause_doc = match printed_comments(arena, comments, false) {
+                        Some(comments) => comments
+                            .append(arena, LINE_DOCUMENT)
+                            .append(arena, clause_doc),
+                        None => clause_doc,
+                    };
+                    return if index == 0 {
+                        clause_doc
+                    } else if space_before {
+                        TWO_LINES_DOCUMENT.append(arena, clause_doc)
+                    } else {
+                        LINE_DOCUMENT.append(arena, clause_doc)
+                    };
+                }
                 HandlerClauseName::Operation {
                     module: Some((module, _)),
                     name,
@@ -1877,7 +1907,7 @@ impl<'a, 'doc> Formatter<'a> {
                 .append(arena, CLOSE_CURLY_DOCUMENT),
         };
 
-        docvec![arena, "handle ", body, " with {"]
+        docvec![arena, "handle ", subject, " {"]
             .append(
                 arena,
                 LINE_DOCUMENT.append(arena, clauses_doc).nest(arena, INDENT),
@@ -1910,9 +1940,9 @@ impl<'a, 'doc> Formatter<'a> {
         let effects = arena.join(effects, ", ".to_doc(arena));
         match tail {
             Some(tail) if !row.effects.is_empty() => {
-                docvec![arena, "{", effects, " | ", self.type_ast(arena, tail), "}"]
+                docvec![arena, "{", effects, ", ..", self.type_ast(arena, tail), "}"]
             }
-            Some(tail) => docvec![arena, "{", self.type_ast(arena, tail), "}"],
+            Some(tail) => docvec![arena, "{..", self.type_ast(arena, tail), "}"],
             None => docvec![arena, "{", effects, "}"],
         }
     }
@@ -1965,10 +1995,6 @@ impl<'a, 'doc> Formatter<'a> {
             };
             let comments = self.pop_comments(operation.location.start);
             let doc_comments = self.doc_comments(arena, operation.location.start);
-            let keyword = match operation.kind {
-                OperationKind::Fn => "fn ",
-                OperationKind::Ctl => "ctl ",
-            };
             let arguments = operation
                 .arguments
                 .iter()
@@ -1976,7 +2002,6 @@ impl<'a, 'doc> Formatter<'a> {
                 .collect_vec();
             let signature = docvec![
                 arena,
-                keyword,
                 operation.name.clone(),
                 self.wrap_arguments(
                     arena,

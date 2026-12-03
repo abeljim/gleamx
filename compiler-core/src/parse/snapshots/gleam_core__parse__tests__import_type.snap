@@ -53,6 +53,7 @@ Parsed {
                                 as_name: None,
                             },
                         ],
+                        unqualified_effects: [],
                         package: (),
                     },
                 ),

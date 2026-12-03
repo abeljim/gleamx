@@ -9,6 +9,11 @@ gleamx is a fork of Gleam that adds Koka-style algebraic effects: effect
 types tracked as row-polymorphic sets, inferred like any other type, and effect
 handlers whose operations can resume zero, one or many times.
 
+The semantics follow Koka. The syntax follows Gleam: no new keywords (`effect`,
+`uses` and `handle` are only special where nothing else could appear), handlers
+look like `case`, the continuation is an ordinary named argument, and the rest
+of an effect row is written with `..` as in list patterns.
+
 Existing Gleam code keeps compiling. A function that performs no effects has the
 empty effect row and is printed exactly as it is in Gleam.
 
@@ -18,52 +23,40 @@ empty effect row and is printed exactly as it is in Gleam.
 
 ```gleam
 pub effect Raise {
-  ctl raise(message: String) -> a
+  raise(message: String) -> a
 }
 
 pub effect Ask(a) {
-  fn ask() -> a
+  ask() -> a
 }
 
 pub effect State(s) {
-  ctl get() -> s
-  ctl put(value: s) -> Nil
-}
-
-pub effect Choose {
-  ctl flip() -> Bool
+  get() -> s
+  put(value: s) -> Nil
 }
 ```
 
-An effect is a named, possibly parameterised, set of operations.
-
-- `fn` operations are tail-resumptive: the handler clause's value is the result
-  of the operation, and the computation always continues. This is Koka's `fun`.
-  `ask` above is one.
-- `ctl` operations get the continuation as `resume`, which the clause may call
-  zero times (abort), once, or many times (multi-shot). This is Koka's `ctl`.
-
-Each operation becomes a function value in the module (`raise`, `ask`, `get`,
-`put`, `flip`) that can be imported, qualified (`state.get()`), passed around and
-called like any function.
+An effect is a named, possibly parameterised, set of operations. Each operation
+becomes a function in the module (`raise`, `ask`, `get`, `put`) that can be
+imported, qualified (`state.get()`), passed around and called like any other.
 
 ### Effect types
 
-A function type carries an effect row after `!`:
+A function type lists the effects it may perform after `uses`:
 
 ```gleam
-fn(Int) -> Int                       // effects elided (see below)
-fn(Int) -> Int ! {}                  // total: performs no effects
-fn(Int) -> Int ! {Raise}             // may raise, nothing else
-fn(Int) -> Int ! {Raise, State(Int)} // order does not matter
-fn(a) -> b ! e                       // effect-polymorphic
-fn(a) -> b ! {Raise | e}             // raise, plus whatever `e` is
+fn(Int) -> Int                          // effects elided (see below)
+fn(Int) -> Int uses {}                  // total: performs no effects
+fn(Int) -> Int uses {Raise}             // may raise, nothing else
+fn(Int) -> Int uses {Raise, State(Int)} // order does not matter
+fn(a) -> b uses e                       // effect-polymorphic
+fn(a) -> b uses {Raise, ..e}            // raise, plus whatever `e` is
 ```
 
-Function definitions may annotate their effects after the return annotation:
+Function definitions may list their effects after the return annotation:
 
 ```gleam
-pub fn safe_div(a: Int, b: Int) -> Int ! {Raise} {
+pub fn safe_div(a: Int, b: Int) -> Int uses {Raise} {
   case b {
     0 -> raise("division by zero")
     _ -> a / b
@@ -73,14 +66,15 @@ pub fn safe_div(a: Int, b: Int) -> Int ! {Raise} {
 
 An elided effect means:
 
-| Where                                             | Elided effect means        |
-| ------------------------------------------------- | -------------------------- |
-| a function definition's own effect                | inferred                   |
-| `fn(..) -> ..` inside a Gleam function signature  | a fresh inferred variable  |
-| `fn(..) -> ..` in a custom type, alias or external| `{}` (total)               |
+| Where                                              | Elided effect means       |
+| -------------------------------------------------- | ------------------------- |
+| a function definition's own effects                | inferred                  |
+| `fn(..) -> ..` inside a Gleam function signature   | a fresh inferred variable |
+| `fn(..) -> ..` in a custom type, alias or external | `{}` (total)              |
 
-So `list.map(xs, fn(x) { raise("no") })` typechecks without changing the stdlib:
-`map` is inferred as `fn(List(a), fn(a) -> b ! e) -> List(b) ! e`.
+So `list.map(xs, fn(x) { raise("no") })` typechecks without changing the
+standard library: `map` is inferred as
+`fn(List(a), fn(a) -> b uses e) -> List(b) uses e`.
 
 Externals are total, and callbacks passed to externals must be total, because
 Erlang/JavaScript code cannot propagate an effect.
@@ -88,54 +82,68 @@ Erlang/JavaScript code cannot propagate an effect.
 Rows use scoped labels (Leijen 2005): a row may contain the same effect twice,
 and a handler removes the innermost one.
 
-### Handling an effect
+### Importing an effect
 
 ```gleam
-pub fn catch(action: fn() -> a ! {Raise | e}) -> Result(a, String) ! e {
-  handle {
-    action()
-  } with {
-    raise(message) -> Error(message)   // ctl: resume not called = abort
-    return(value) -> Ok(value)
+import my/exn.{effect Raise, raise}
+
+fn f() -> Int uses {Raise} { raise("no") }
+fn g() -> Int uses {exn.Raise} { exn.raise("no") }
+```
+
+### Handling an effect
+
+`handle` looks like `case`: a subject expression, then clauses.
+
+```gleam
+pub fn catch(action: fn() -> a uses {Raise, ..e}) -> Result(a, String) uses e {
+  handle action() {
+    raise(message, _resume) -> Error(message)
+    value -> Ok(value)
   }
 }
 
-pub fn with_answer(action: fn() -> a ! {Ask(Int) | e}) -> a ! e {
-  handle { action() } with {
-    ask() -> 42                          // fn: the value is the result of ask()
+pub fn with_answer(answer: x, action: fn() -> a uses {Ask(x), ..e}) -> a uses e {
+  handle action() {
+    ask(resume) -> resume(answer)
   }
 }
 
-pub fn run_state(initial: s, action: fn() -> a ! {State(s) | e}) -> a ! e {
-  let run = handle {
-    let result = action()
-    fn(_state) { result }
-  } with {
-    get() -> fn(state) { resume(state)(state) }
-    put(new) -> fn(_) { resume(Nil)(new) }
+pub fn run_state(initial: s, action: fn() -> a uses {State(s), ..e}) -> a uses e {
+  let run = handle action() {
+    get(resume) -> fn(state) { resume(state)(state) }
+    put(new, resume) -> fn(_) { resume(Nil)(new) }
+    result -> fn(_state) { result }
   }
   run(initial)
 }
 
-pub fn all_choices(action: fn() -> a ! {Choose | e}) -> List(a) ! e {
-  handle {
-    [action()]
-  } with {
-    flip() -> list.append(resume(True), resume(False))  // multi-shot
+pub fn all_choices(action: fn() -> a uses {Choose, ..e}) -> List(a) uses e {
+  handle [action()] {
+    flip(resume) -> list.append(resume(True), resume(False))
   }
 }
 ```
 
-- `handle { body } with { clauses }` runs `body` with the clauses' effect
-  handled. The effect is found from the operations named in the clauses, and
-  every operation of the effect must have a clause.
-- A clause for an `fn` operation returns the operation's result.
-- A clause for a `ctl` operation has `resume: fn(result) -> r ! e` in scope,
-  where `r` is the type of the whole `handle` expression and `e` the outer
-  effects. Its value becomes the value of the `handle` expression.
-- `return(x) -> ..` transforms the body's final value. It defaults to `x -> x`.
-- Handlers are deep: `resume` runs the rest of the body under the same handler.
-- Clause names may be qualified: `state.get() -> ..`.
+- `handle subject { clauses }` evaluates `subject` with the clauses' effect
+  handled. A block works as a subject: `handle { .. } { .. }`. The effect is
+  found from the operations named by the clauses, and every operation of the
+  effect must have a clause.
+- An operation clause binds the operation's arguments followed by the
+  continuation, conventionally named `resume`. It has the type
+  `fn(result) -> r uses e`, where `r` is the type of the whole `handle`
+  expression and `e` the effects outside it. Calling it zero times aborts, once
+  resumes, and more than once explores several outcomes. An unused
+  continuation gets the usual unused variable warning, so write `_resume`.
+- The clause's value becomes the value of the `handle` expression.
+- A clause with no parentheses, such as `value -> Ok(value)`, receives the
+  subject's final value, like a catch-all clause in `case`. Without one, the
+  value is returned as it is.
+- Handlers are deep: `resume` runs the rest of the subject under the same
+  handler.
+- Clause names may be qualified: `state.get(resume) -> ..`.
+- `handle` is only special when followed on the same line by the start of an
+  expression other than `(`, so it can still be used as a name.
 
 `use` composes with handlers written as functions: `use <- catch`.
 
@@ -143,16 +151,17 @@ pub fn all_choices(action: fn() -> a ! {Choose | e}) -> List(a) ! e {
 
 Let the ambient effect `ε` be the effect row of the enclosing function.
 
-- Calling `f : fn(A..) -> B ! ρ` requires `ρ = ε` after opening `ρ` (a closed
-  row `{l..}` is opened to `{l.. | fresh}` when a variable is referenced, so
-  calling a total function is allowed anywhere).
+- Calling `f : fn(A..) -> B uses ρ` requires `ρ = ε` after opening `ρ` (a closed
+  row `{l..}` is opened to `{l.., ..fresh}`, so calling a total function is
+  allowed anywhere). Functions referenced without being called are opened the
+  same way.
 - A lambda's body is checked with a fresh ambient row, which becomes the
   lambda's effect.
-- `handle { body } with { .. }` for effect `L` checks `body` with ambient
-  `{L | ε}` and every clause with ambient `ε`.
+- `handle subject { .. }` for effect `L` checks `subject` with ambient
+  `{L, ..ε}` and every clause with ambient `ε`.
 - When a top-level function is generalised, an effect tail variable that occurs
   nowhere else in its type is closed. `fn add(a, b) { a + b }` is therefore
-  `fn(Int, Int) -> Int ! {}` and prints as `fn(Int, Int) -> Int`.
+  `fn(Int, Int) -> Int uses {}` and prints as `fn(Int, Int) -> Int`.
 
 ## Implementation
 
@@ -178,9 +187,9 @@ evidence passing):
   instance of a prelude class on JS).
 - After every call that may yield, the caller checks for a yield and, if one is
   found, extends `k` with the rest of its own computation and returns it.
-- A handler runs its body. A value goes to the `return` clause. A yield whose
-  label it handles runs the clause with `resume = x -> handle(k(x))`. Any other
-  yield is re-raised with `k` wrapped by the handler.
+- A handler runs its subject. A value goes to the value clause. A yield whose
+  label it handles runs the clause with the continuation `x -> handle(k(x))`.
+  Any other yield is passed on with `k` wrapped by the handler.
 
 Total code is untouched: it never sees a yield, and functions compiled for
 effects can be called from total code at no cost.
@@ -195,7 +204,7 @@ or lambda whose effect row is not the closed empty row:
 2. Each call that may yield becomes `EffectBind { value, continuation }`, where
    `continuation` is a lambda holding the rest of the block.
 3. `&&` and `||` that may yield become `case` so short-circuiting is kept.
-4. Operation references become `Perform`, handler expressions `Handle`.
+4. A handler's subject and clauses become functions.
 
 Back ends implement only `EffectBind`, `Perform` and `Handle`, plus the runtime
 helpers (inlined per module on Erlang like `echo`, in the prelude on JS).
@@ -203,9 +212,9 @@ helpers (inlined per module on Erlang like `echo`, in the prelude on JS).
 ## Status
 
 Working on both targets (see `test/effects`, run with `test/effects/run.sh`):
-effect declarations, `fn` and `ctl` operations, inferred and annotated effect
-rows, `handle ... with` including `return` clauses, multi-shot `resume`,
-handlers nested for different effects, and effectful callbacks passed through
+effect declarations, inferred and annotated effect rows, `handle` with value
+clauses, multi-shot continuations, handlers nested for different effects,
+effects imported from other modules, and effectful callbacks passed through
 ordinary higher-order Gleam functions.
 
 ### Known limitations
@@ -216,14 +225,16 @@ ordinary higher-order Gleam functions.
   closure allocation per callback call. The planned fix is to compile such
   functions twice and call the direct-style copy when the effect is known to
   be total.
+- **No tail-resumptive fast path.** A clause such as `ask(resume) ->
+  resume(42)` still goes through the general yield and resume machinery.
+  Detecting clauses that end by calling the continuation would let them run
+  without capturing it.
 - **Externals are total.** Callbacks passed to external functions must be
   total, so an effectful callback can't be given to, for example,
   `dict.fold`, whose Erlang implementation is external.
 - **No `mask`, `finally`, `initially`, or named handlers** yet.
-- **Effect annotations on anonymous functions** (`fn(x) -> a ! {E} { .. }`)
+- **Effect annotations on anonymous functions** (`fn(x) -> a uses {E} { .. }`)
   are not supported yet; their effects are always inferred.
-- **Unqualified imports of effects** (`import m.{type Raise}`) are not
-  supported; refer to imported effects as `m.Raise`.
 - **Deep recursion through effectful code** uses stack on JavaScript, as each
   call after a yielding call continues inside a closure.
 - **Docs and the language server** show operations as functions but don't yet

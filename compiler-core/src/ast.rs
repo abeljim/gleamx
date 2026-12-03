@@ -523,17 +523,17 @@ pub struct TypeAstFn {
     pub location: SrcSpan,
     pub arguments: Vec<TypeAst>,
     pub return_: Box<TypeAst>,
-    /// The effects written after the return type: `fn() -> Int ! {Raise}`.
+    /// The effects written after the return type: `fn() -> Int uses {Raise}`.
     pub effects: Option<TypeAstEffectRow>,
 }
 
-/// An effect row annotation, written after a `!`.
+/// An effect row annotation, written after `uses`.
 ///
 /// ```gleam
-/// fn() -> Int ! {}                 // effects: [], tail: None, braces: true
-/// fn() -> Int ! {Raise, State(s)}  // effects: [Raise, State(s)], tail: None
-/// fn() -> Int ! {Raise | e}        // effects: [Raise], tail: Some(e)
-/// fn() -> Int ! e                  // effects: [], tail: Some(e), braces: false
+/// fn() -> Int uses {}                 // effects: [], tail: None, braces: true
+/// fn() -> Int uses {Raise, State(s)}  // effects: [Raise, State(s)], tail: None
+/// fn() -> Int uses {Raise, ..e}       // effects: [Raise], tail: Some(e)
+/// fn() -> Int uses e                  // effects: [], tail: Some(e), braces: false
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeAstEffectRow {
@@ -560,8 +560,9 @@ impl TypeAstEffectRow {
         }
         if let Some(tail) = &self.tail {
             if !self.effects.is_empty() {
-                buffer.push_str(" | ");
+                buffer.push_str(", ");
             }
+            buffer.push_str("..");
             tail.print(buffer);
         }
         buffer.push('}');
@@ -817,7 +818,7 @@ impl TypeAst {
                 buffer.push_str(" -> ");
                 func.return_.print(buffer);
                 if let Some(effects) = &func.effects {
-                    buffer.push_str(" ! ");
+                    buffer.push_str(" uses ");
                     effects.print(buffer);
                 }
             }
@@ -1017,7 +1018,7 @@ pub struct Function<T, Expr> {
     pub deprecation: Deprecation,
     pub return_annotation: Option<TypeAst>,
     pub return_type: T,
-    /// The effects written after the return annotation: `-> Int ! {Raise}`.
+    /// The effects written after the return annotation: `-> Int uses {Raise}`.
     pub effects_annotation: Option<TypeAstEffectRow>,
     /// The effect row of the function.
     pub effects: T,
@@ -1146,6 +1147,8 @@ pub struct Import<PackageName> {
     pub as_name: Option<(AssignName, SrcSpan)>,
     pub unqualified_values: Vec<UnqualifiedImport>,
     pub unqualified_types: Vec<UnqualifiedImport>,
+    /// `import module.{effect Name}`
+    pub unqualified_effects: Vec<UnqualifiedImport>,
     pub package: PackageName,
 }
 
@@ -1426,8 +1429,8 @@ pub enum Definition<T, Expr, PackageName> {
 ///
 /// ```gleam
 /// pub effect State(s) {
-///   ctl get() -> s
-///   ctl put(value: s) -> Nil
+///   get() -> s
+///   put(value: s) -> Nil
 /// }
 /// ```
 ///
@@ -1453,11 +1456,10 @@ impl<T> EffectDefinition<T> {
     }
 }
 
-/// One operation of an effect declaration: `ctl put(value: s) -> Nil`.
+/// One operation of an effect declaration: `put(value: s) -> Nil`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectOperation<T> {
     pub location: SrcSpan,
-    pub kind: OperationKind,
     pub name: EcoString,
     pub name_location: SrcSpan,
     pub arguments: Vec<Arg<T>>,
@@ -1467,21 +1469,13 @@ pub struct EffectOperation<T> {
     pub documentation: Option<(u32, EcoString)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum OperationKind {
-    /// `fn op() -> a`: a tail-resumptive operation. The handler clause's value
-    /// is the result of the operation.
-    Fn,
-    /// `ctl op() -> a`: the handler clause gets the continuation as `resume`.
-    Ctl,
-}
-
 /// What a clause of a `handle` expression handles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandlerClauseName {
-    /// `return(value) -> ...`
+    /// `value -> ...`: the subject finished with a value, which is bound to
+    /// the clause's single argument.
     Return { location: SrcSpan },
-    /// `op(..) -> ...` or `module.op(..) -> ...`
+    /// `op(.., resume) -> ...` or `module.op(.., resume) -> ...`
     Operation {
         module: Option<(EcoString, SrcSpan)>,
         name: EcoString,
@@ -1498,7 +1492,9 @@ impl HandlerClauseName {
     }
 }
 
-/// A clause of a `handle` expression, before type checking.
+/// A clause of a `handle` expression, before type checking. For operation
+/// clauses the last argument is the continuation; for the return clause the
+/// single argument binds the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UntypedHandlerClause {
     pub location: SrcSpan,
@@ -1513,14 +1509,14 @@ pub struct TypedOperationClause {
     pub location: SrcSpan,
     pub name_location: SrcSpan,
     pub operation: EcoString,
-    pub kind: OperationKind,
+    /// The operation's arguments.
     pub arguments: Vec<TypedArg>,
-    /// The type of `resume`, only in scope for `ctl` operations.
-    pub resume_type: Arc<Type>,
+    /// The continuation, written as the clause's last argument.
+    pub resume: TypedArg,
     pub body: TypedExpr,
 }
 
-/// The `return(value) -> ...` clause of a `handle` expression.
+/// The `value -> ...` clause of a `handle` expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedReturnClause {
     pub location: SrcSpan,

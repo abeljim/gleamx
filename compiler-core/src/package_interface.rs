@@ -318,7 +318,7 @@ pub enum TypeInterface {
         #[serde(skip_serializing_if = "Option::is_none")]
         effects: Option<Box<TypeInterface>>,
     },
-    /// A row of effects like `{Raise, State(Int) | e}`. Each effect is
+    /// A row of effects like `{Raise, State(Int), ..e}`. Each effect is
     /// represented as a named type.
     EffectRow {
         effects: Vec<TypeInterface>,

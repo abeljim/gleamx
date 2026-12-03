@@ -169,12 +169,15 @@ pub enum TypedExpr {
         segments: Vec<TypedExprBitArraySegment>,
     },
 
-    /// Runs `body` with the operations of `effect` handled by `clauses`.
+    /// Evaluates `subject` with the operations of `effect` handled by
+    /// `clauses`. After effect lowering `subject` is a function of no
+    /// arguments, and each clause body a function taking the clause's
+    /// arguments.
     Handle {
         location: SrcSpan,
         type_: Arc<Type>,
         effect: EffectLabel,
-        body: Vec1<TypedStatement>,
+        subject: Box<Self>,
         clauses: Vec<TypedOperationClause>,
         return_clause: Option<Box<TypedReturnClause>>,
         /// The effects handled outside this expression, which the clauses and
@@ -447,18 +450,18 @@ impl TypedExpr {
                 .or_else(|| self.self_if_contains_location(byte_index)),
 
             Self::Handle {
-                body,
+                subject,
                 clauses,
                 return_clause,
                 ..
-            } => body
-                .iter()
-                .find_map(|statement| statement.find_node(byte_index))
+            } => subject
+                .find_node(byte_index)
                 .or_else(|| {
                     clauses.iter().find_map(|clause| {
                         clause
                             .arguments
                             .iter()
+                            .chain(std::iter::once(&clause.resume))
                             .find_map(|argument| argument.find_node(byte_index))
                             .or_else(|| clause.body.find_node(byte_index))
                     })
@@ -691,13 +694,12 @@ impl TypedExpr {
             Self::Fn { body, .. } => body.iter().find_map(|s| s.find_statement(byte_index)),
 
             Self::Handle {
-                body,
+                subject,
                 clauses,
                 return_clause,
                 ..
-            } => body
-                .iter()
-                .find_map(|statement| statement.find_statement(byte_index))
+            } => subject
+                .find_statement(byte_index)
                 .or_else(|| {
                     clauses
                         .iter()

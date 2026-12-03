@@ -63,11 +63,11 @@ use crate::ast::{
     Arg, ArgNames, Assert, AssignName, Assignment, AssignmentKind, BinOp, BitArrayOption,
     BitArraySegment, BitArraySize, CAPTURE_VARIABLE, CallArg, Clause, ClauseGuard, Constant,
     CustomType, Definition, EffectDefinition, EffectOperation, Function, FunctionLiteralKind,
-    HandlerClauseName, HasLocation, Import, IntOperator, Module, ModuleConstant, OperationKind,
-    Pattern, Publicity, RecordBeingUpdated, RecordConstructor, RecordConstructorArg,
-    RecordUpdateArg, Statement, StringPrefixLeftSideAssignment, TailPattern, TargetedDefinition,
-    TodoKind, TypeAlias, TypeAst, TypeAstConstructor, TypeAstConstructorName, TypeAstEffectRow,
-    TypeAstFn, TypeAstHole, TypeAstTuple, TypeAstVar, UnqualifiedImport, UntypedArg, UntypedClause,
+    HandlerClauseName, HasLocation, Import, IntOperator, Module, ModuleConstant, Pattern,
+    Publicity, RecordBeingUpdated, RecordConstructor, RecordConstructorArg, RecordUpdateArg,
+    Statement, StringPrefixLeftSideAssignment, TailPattern, TargetedDefinition, TodoKind,
+    TypeAlias, TypeAst, TypeAstConstructor, TypeAstConstructorName, TypeAstEffectRow, TypeAstFn,
+    TypeAstHole, TypeAstTuple, TypeAstVar, UnqualifiedImport, UntypedArg, UntypedClause,
     UntypedClauseGuard, UntypedConstant, UntypedDefinition, UntypedExpr, UntypedHandlerClause,
     UntypedModule, UntypedPattern, UntypedRecordUpdateArg, UntypedStatement, UntypedUseAssignment,
     Use, UseAssignment,
@@ -563,10 +563,11 @@ where
                 }
             }
 
-            // `handle { ... } with { ... }`. `handle` is not a keyword, it is
-            // only special when directly followed by a block.
-            Some((start, Token::Name { name }, _))
-                if name == "handle" && matches!(self.token1, Some((_, Token::LeftBrace, _))) =>
+            // `handle subject { ... }`. `handle` is not a keyword: it is only
+            // special when followed on the same line by the start of an
+            // expression other than `(`, so `handle(x)` is still a call.
+            Some((start, Token::Name { name }, end))
+                if name == "handle" && self.starts_handle_subject(end) =>
             {
                 self.advance();
                 self.parse_handle(start)?
@@ -2330,7 +2331,9 @@ where
         if is_anon && let Some(effects) = &effects_annotation {
             return parse_error(
                 ParseErrorType::UnexpectedToken {
-                    token: Token::Bang,
+                    token: Token::Name {
+                        name: "uses".into(),
+                    },
                     expected: vec!["a function body".into()],
                     hint: Some(
                         "Effect annotations can't be written on anonymous functions yet.".into(),
@@ -2657,7 +2660,7 @@ where
     //
 
     // examples:
-    //   effect Raise { ctl raise(message: String) -> a }
+    //   effect Raise { raise(message: String) -> a }
     //   pub effect State(s) { fn get() -> s  fn put(value: s) -> Nil }
     fn parse_effect(
         &mut self,
@@ -2686,22 +2689,12 @@ where
     }
 
     // examples:
-    //   fn get() -> s
-    //   ctl raise(message: String) -> a
+    //   get() -> s
+    //   raise(message: String) -> a
     fn parse_effect_operation(&mut self) -> Result<Option<EffectOperation<()>>, ParseError> {
-        let (start, kind) = match self.token0.take() {
-            Some((start, Token::Fn, _)) => {
-                self.advance();
-                (start, OperationKind::Fn)
-            }
-            Some((start, Token::Name { name }, _)) if name == "ctl" => {
-                self.advance();
-                (start, OperationKind::Ctl)
-            }
-            token => {
-                self.token0 = token;
-                return Ok(None);
-            }
+        let start = match (&self.token0, &self.token1) {
+            (Some((start, Token::Name { .. }, _)), Some((_, Token::LeftParen, _))) => *start,
+            _ => return Ok(None),
         };
         let documentation = self.take_documentation(start);
         let (name_start, name, name_end) = self.expect_name(IncorrectNamePosition::Function)?;
@@ -2721,7 +2714,6 @@ where
 
         Ok(Some(EffectOperation {
             location: SrcSpan::new(start, return_annotation.location().end),
-            kind,
             name,
             name_location: SrcSpan::new(name_start, name_end),
             arguments,
@@ -2731,16 +2723,19 @@ where
         }))
     }
 
-    // An optional effect row following a `!`.
+    // An optional effect row following `uses`. `uses` is not a keyword: it
+    // is only special directly after a type, where no other name can appear.
     //
     // examples:
-    //   ! {}
-    //   ! {Raise, State(Int) | e}
-    //   ! e
+    //   uses {}
+    //   uses {Raise, State(Int), ..e}
+    //   uses e
     fn parse_effect_row_annotation(&mut self) -> Result<Option<TypeAstEffectRow>, ParseError> {
-        let Some((bang_start, bang_end)) = self.maybe_one(&Token::Bang) else {
-            return Ok(None);
+        let (uses_start, uses_end) = match &self.token0 {
+            Some((start, Token::Name { name }, end)) if name == "uses" => (*start, *end),
+            _ => return Ok(None),
         };
+        self.advance();
 
         match self.token0.take() {
             Some((start, Token::Name { name }, end)) => {
@@ -2768,37 +2763,36 @@ where
             Some((start, Token::LeftBrace, _)) => {
                 self.advance();
                 let mut effects = vec![];
-                let mut tail = None;
                 loop {
                     if let Some((_, end)) = self.maybe_one(&Token::RightBrace) {
                         return Ok(Some(TypeAstEffectRow {
                             location: SrcSpan::new(start, end),
                             effects,
-                            tail,
+                            tail: None,
                             braces: true,
                         }));
                     }
 
-                    if let Some((bar_start, bar_end)) = self.maybe_one(&Token::Vbar) {
-                        match self.parse_type()? {
-                            Some(type_ @ (TypeAst::Var(_) | TypeAst::Hole(_))) => {
-                                tail = Some(Box::new(type_));
-                            }
+                    // `..e` is the rest of the row, and must come last.
+                    if let Some((spread_start, spread_end)) = self.maybe_one(&Token::DotDot) {
+                        let tail = match self.parse_type()? {
+                            Some(type_ @ (TypeAst::Var(_) | TypeAst::Hole(_))) => type_,
                             Some(type_) => {
                                 return parse_error(ParseErrorType::ExpectedType, type_.location());
                             }
                             None => {
                                 return parse_error(
                                     ParseErrorType::ExpectedType,
-                                    SrcSpan::new(bar_start, bar_end),
+                                    SrcSpan::new(spread_start, spread_end),
                                 );
                             }
-                        }
+                        };
+                        let _ = self.maybe_one(&Token::Comma);
                         let (_, end) = self.expect_one(&Token::RightBrace)?;
                         return Ok(Some(TypeAstEffectRow {
                             location: SrcSpan::new(start, end),
                             effects,
-                            tail,
+                            tail: Some(Box::new(tail)),
                             braces: true,
                         }));
                     }
@@ -2812,13 +2806,9 @@ where
                     }
 
                     if self.maybe_one(&Token::Comma).is_none()
-                        && !matches!(self.token0, Some((_, Token::RightBrace | Token::Vbar, _)))
+                        && !matches!(self.token0, Some((_, Token::RightBrace, _)))
                     {
-                        return self.next_token_unexpected(vec![
-                            "`,`".into(),
-                            "`|`".into(),
-                            "`}`".into(),
-                        ]);
+                        return self.next_token_unexpected(vec!["`,`".into(), "`}`".into()]);
                     }
                 }
             }
@@ -2827,47 +2817,104 @@ where
                 self.token0 = token;
                 parse_error(
                     ParseErrorType::ExpectedType,
-                    SrcSpan::new(bang_start, bang_end),
+                    SrcSpan::new(uses_start, uses_end),
                 )
             }
         }
     }
 
-    // examples:
-    //   handle { body } with { raise(message) -> Error(message) }
-    fn parse_handle(&mut self, start: u32) -> Result<UntypedExpr, ParseError> {
-        let (block_start, _) = self.expect_one(&Token::LeftBrace)?;
-        let UntypedExpr::Block {
-            statements: body, ..
-        } = self.parse_block(block_start)?
-        else {
-            unreachable!("parse_block always returns a block")
+    /// Whether the token after a `handle` name, which ends at `handle_end`,
+    /// starts the subject of a handle expression.
+    fn starts_handle_subject(&self, handle_end: u32) -> bool {
+        let Some((next_start, next, _)) = &self.token1 else {
+            return false;
         };
+        let starts_expression = matches!(
+            next,
+            Token::Name { .. }
+                | Token::UpName { .. }
+                | Token::LeftBrace
+                | Token::LeftSquare
+                | Token::Hash
+                | Token::Int { .. }
+                | Token::Float { .. }
+                | Token::String { .. }
+                | Token::Fn
+                | Token::Case
+        );
+        let same_line = !self
+            .extra
+            .new_lines
+            .iter()
+            .any(|newline| *newline >= handle_end && newline < next_start);
+        starts_expression && same_line
+    }
 
-        match self.token0.take() {
-            Some((_, Token::Name { name }, _)) if name == "with" => self.advance(),
-            token => {
-                self.token0 = token;
-                return self.next_token_unexpected(vec!["`with`".into()]);
-            }
-        }
-
+    // examples:
+    //   handle action() { raise(message, _) -> Error(message) }
+    //   handle { body } { value -> Ok(value) }
+    fn parse_handle(&mut self, start: u32) -> Result<UntypedExpr, ParseError> {
+        let Some(subject) = self.parse_expression()? else {
+            return self.next_token_unexpected(vec!["An expression to handle".into()]);
+        };
         let _ = self.expect_one(&Token::LeftBrace)?;
         let clauses = self.series_of(&|this| this.parse_handler_clause(), None)?;
         let (_, end) = self.expect_one(&Token::RightBrace)?;
 
         Ok(UntypedExpr::Handle {
             location: SrcSpan::new(start, end),
-            body,
+            subject: Box::new(subject),
             clauses,
         })
     }
 
     // examples:
-    //   raise(message) -> Error(message)
-    //   state.put(value) -> fn(_) { resume(Nil)(value) }
-    //   return(value) -> Ok(value)
+    //   raise(message, _resume) -> Error(message)
+    //   state.put(value, resume) -> fn(_) { resume(Nil)(value) }
+    //   value -> Ok(value)
+    //   _ -> Nil
     fn parse_handler_clause(&mut self) -> Result<Option<UntypedHandlerClause>, ParseError> {
+        // The value clause: a name or discard followed by an arrow.
+        let value = match (&self.token0, &self.token1) {
+            (Some((start, Token::Name { name }, end)), Some((_, Token::RArrow, _))) => {
+                let location = SrcSpan::new(*start, *end);
+                Some(ArgNames::Named {
+                    name: name.clone(),
+                    location,
+                })
+            }
+            (Some((start, Token::DiscardName { name }, end)), Some((_, Token::RArrow, _))) => {
+                let location = SrcSpan::new(*start, *end);
+                Some(ArgNames::Discard {
+                    name: name.clone(),
+                    location,
+                })
+            }
+            _ => None,
+        };
+        if let Some(names) = value {
+            let (start, _, end) = self.next_token().expect("token checked above");
+            let location = SrcSpan::new(start, end);
+            let (arrow_start, arrow_end) = self.expect_one(&Token::RArrow)?;
+            let Some(body) = self.parse_expression()? else {
+                return parse_error(
+                    ParseErrorType::ExpectedExpr,
+                    SrcSpan::new(arrow_start, arrow_end),
+                );
+            };
+            return Ok(Some(UntypedHandlerClause {
+                location: SrcSpan::new(start, body.location().end),
+                name: HandlerClauseName::Return { location },
+                arguments: vec![Arg {
+                    names,
+                    location,
+                    annotation: None,
+                    type_: (),
+                }],
+                body,
+            }));
+        }
+
         let (start, first, first_end) = match self.token0.take() {
             Some((start, Token::Name { name }, end)) => {
                 self.advance();
@@ -2885,10 +2932,6 @@ where
                 module: Some((first, SrcSpan::new(start, first_end))),
                 name,
                 location: SrcSpan::new(start, end),
-            }
-        } else if first == "return" {
-            HandlerClauseName::Return {
-                location: SrcSpan::new(start, first_end),
             }
         } else {
             HandlerClauseName::Operation {
@@ -3524,6 +3567,7 @@ where
         // Gather imports
         let mut unqualified_values = vec![];
         let mut unqualified_types = vec![];
+        let mut unqualified_effects = vec![];
 
         if let Some((dot_start, dot_end)) = self.maybe_one(&Token::Dot) {
             if let Err(e) = self.expect_one(&Token::LeftBrace) {
@@ -3554,6 +3598,7 @@ where
             let parsed = self.parse_unqualified_imports()?;
             unqualified_types = parsed.types;
             unqualified_values = parsed.values;
+            unqualified_effects = parsed.effects;
             let (_, e) = self.expect_one(&Token::RightBrace)?;
             end = e;
         }
@@ -3585,6 +3630,7 @@ where
             },
             unqualified_values,
             unqualified_types,
+            unqualified_effects,
             module,
             as_name,
             package: (),
@@ -3597,6 +3643,29 @@ where
         loop {
             // parse imports
             match self.token0.take() {
+                // `effect Name`. `effect` is not a keyword, but a lowercase
+                // name followed by an uppercase one can only be this.
+                Some((start, Token::Name { name }, _))
+                    if name == "effect"
+                        && matches!(self.token1, Some((_, Token::UpName { .. }, _))) =>
+                {
+                    self.advance();
+                    let (name_start, name, end) = self.expect_upname()?;
+                    let location = SrcSpan { start, end };
+                    let mut import = UnqualifiedImport {
+                        name,
+                        location,
+                        name_position: name_start,
+                        as_name: None,
+                    };
+                    if self.maybe_one(&Token::As).is_some() {
+                        let (_, as_name, end) = self.expect_upname()?;
+                        import.as_name = Some(as_name);
+                        import.location.end = end;
+                    }
+                    imports.effects.push(import);
+                }
+
                 Some((start, Token::Name { name }, end)) => {
                     self.advance();
                     let location = SrcSpan { start, end };
@@ -5839,6 +5908,7 @@ impl HasLocation for NameWithLocation {
 struct ParsedUnqualifiedImports {
     types: Vec<UnqualifiedImport>,
     values: Vec<UnqualifiedImport>,
+    effects: Vec<UnqualifiedImport>,
 }
 
 /// Parses an Int value to a bigint.

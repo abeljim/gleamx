@@ -521,7 +521,7 @@ impl<'a> Printer<'a> {
                 // in their effects are printed as they would be in Gleam.
                 let row = effects::flatten(effects);
                 if !row.labels.is_empty() {
-                    buffer.push_str(" ! ");
+                    buffer.push_str(" uses ");
                     self.print_effect_row(&row, buffer, print_mode);
                 }
             }
@@ -561,8 +561,9 @@ impl<'a> Printer<'a> {
         }
         if let Some(tail) = &row.tail {
             if !row.labels.is_empty() {
-                buffer.push_str(" | ");
+                buffer.push_str(", ");
             }
+            buffer.push_str("..");
             self.print(tail, buffer, print_mode);
         }
         buffer.push('}');

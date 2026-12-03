@@ -371,11 +371,11 @@ pub trait UntypedExprFolder: TypeAstFolder + UntypedConstantFolder + PatternFold
             UntypedExpr::NegateInt { location, value } => self.fold_negate_int(location, value),
             UntypedExpr::Handle {
                 location,
-                body,
+                subject,
                 clauses,
             } => UntypedExpr::Handle {
                 location,
-                body,
+                subject,
                 clauses,
             },
         }
@@ -514,10 +514,10 @@ pub trait UntypedExprFolder: TypeAstFolder + UntypedConstantFolder + PatternFold
 
             UntypedExpr::Handle {
                 location,
-                body,
+                subject,
                 clauses,
             } => {
-                let body = body.mapped(|statement| self.fold_statement(statement));
+                let subject = Box::new(self.fold_expr(*subject));
                 let clauses = clauses
                     .into_iter()
                     .map(|mut clause| {
@@ -532,7 +532,7 @@ pub trait UntypedExprFolder: TypeAstFolder + UntypedConstantFolder + PatternFold
                     .collect();
                 UntypedExpr::Handle {
                     location,
-                    body,
+                    subject,
                     clauses,
                 }
             }

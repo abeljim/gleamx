@@ -18,10 +18,10 @@
 //!   the value.
 //! - `Perform`: build a yield. Only found in the functions generated for
 //!   effect operations.
-//! - `Handle`: after lowering its body is a single zero argument `Fn`
-//!   expression, each operation clause's body is an `Fn` taking the
-//!   operation's arguments followed by `resume`, and the return clause's body
-//!   is an `Fn` of one argument.
+//! - `Handle`: after lowering its subject is an `Fn` expression of no
+//!   arguments, each operation clause's body is an `Fn` taking the
+//!   operation's arguments followed by the continuation, and the value
+//!   clause's body is an `Fn` of one argument.
 //!
 //! Functions that are total are left as they are, apart from any effectful
 //! anonymous functions or handlers they contain.
@@ -34,9 +34,9 @@ use vec1::Vec1;
 
 use crate::{
     ast::{
-        Arg, ArgNames, Assignment, AssignmentKind, BinOp, CallArg, Clause, ClauseGuard,
-        FunctionLiteralKind, OperationKind, Pattern, PipelineAssignmentKind, Statement, TypeAst,
-        TypedArg, TypedExpr, TypedModule, TypedOperationClause, TypedReturnClause, TypedStatement,
+        Arg, ArgNames, Assignment, AssignmentKind, BinOp, Clause, ClauseGuard, FunctionLiteralKind,
+        Pattern, PipelineAssignmentKind, Statement, TypeAst, TypedArg, TypedExpr, TypedModule,
+        TypedOperationClause, TypedReturnClause, TypedStatement,
         visit::{self, Visit},
     },
     exhaustiveness::CompiledCase,
@@ -44,9 +44,6 @@ use crate::{
         Type, ValueConstructor, effects, error::VariableOrigin, expression::Purity, fn_with_effects,
     },
 };
-
-/// The name `resume` is bound to in operation clauses.
-pub const RESUME_VARIABLE: &str = "resume";
 
 /// Variables introduced by lowering start with this prefix, which no
 /// variable that can be referenced in Gleam code has. Each one is unique
@@ -106,7 +103,7 @@ fn needs_lowering(module: &TypedModule) -> bool {
             &mut self,
             _location: &'ast SrcSpan,
             _type_: &'ast Arc<Type>,
-            _body: &'ast Vec1<TypedStatement>,
+            _subject: &'ast TypedExpr,
             _clauses: &'ast [TypedOperationClause],
             _return_clause: &'ast Option<Box<TypedReturnClause>>,
         ) {
@@ -521,7 +518,7 @@ impl Lowerer {
                 location,
                 type_,
                 effect,
-                body,
+                subject,
                 clauses,
                 return_clause,
                 outer_effects,
@@ -529,7 +526,7 @@ impl Lowerer {
                 location,
                 type_,
                 effect,
-                body,
+                *subject,
                 clauses,
                 return_clause,
                 outer_effects,
@@ -734,60 +731,31 @@ impl Lowerer {
         location: SrcSpan,
         type_: Arc<Type>,
         effect: crate::type_::EffectLabel,
-        body: Vec1<TypedStatement>,
+        subject: TypedExpr,
         clauses: Vec<TypedOperationClause>,
         return_clause: Option<Box<TypedReturnClause>>,
         outer_effects: Arc<Type>,
     ) -> TypedExpr {
+        // The subject is run by the handler, so it becomes a function.
         let outer = std::mem::replace(
             &mut self.effects,
             effects::row(vec![effect.clone()], Some(outer_effects.clone())),
         );
-        let body = self.statements(body.into_vec());
-        let body = self.function(location, vec![], body);
+        let subject_location = subject.location();
+        let subject = vec![Statement::Expression(self.expression(subject))];
+        let subject = self.function(subject_location, vec![], subject);
         self.effects = outer;
 
+        // Each clause becomes a function of the operation's arguments followed
+        // by the continuation.
         let clauses = clauses
             .into_iter()
             .map(|mut clause| {
-                let clause_location = clause.location;
-                let resume = local_variable(
-                    RESUME_VARIABLE.into(),
-                    clause_location,
-                    clause.resume_type.clone(),
-                );
                 let value = take(&mut clause.body);
-                let body = match clause.kind {
-                    OperationKind::Ctl => vec![Statement::Expression(self.expression(value))],
-                    // A tail-resumptive clause resumes with its value.
-                    OperationKind::Fn => {
-                        let result_type = value.type_();
-                        let (name, variable) = self.fresh_variable(clause_location, result_type);
-                        let call =
-                            Statement::Expression(call(clause_location, resume, vec![variable]));
-                        if yields(&value) {
-                            let value = self.expression(value);
-                            let argument = named_argument(name, clause_location, value.type_());
-                            vec![Statement::Expression(self.bind(
-                                value,
-                                argument,
-                                vec![call],
-                            ))]
-                        } else {
-                            vec![
-                                let_statement(name, clause_location, self.nested(value)),
-                                call,
-                            ]
-                        }
-                    }
-                };
+                let body = vec![Statement::Expression(self.expression(value))];
                 let mut arguments = std::mem::take(&mut clause.arguments);
-                arguments.push(named_argument(
-                    RESUME_VARIABLE.into(),
-                    clause_location,
-                    clause.resume_type.clone(),
-                ));
-                clause.body = self.function(clause_location, arguments, body);
+                arguments.push(clause.resume.clone());
+                clause.body = self.function(clause.location, arguments, body);
                 clause
             })
             .collect();
@@ -804,7 +772,7 @@ impl Lowerer {
             location,
             type_,
             effect,
-            body: vec1::vec1![Statement::Expression(body)],
+            subject: Box::new(subject),
             clauses,
             return_clause,
             outer_effects,
@@ -849,7 +817,7 @@ impl Lowerer {
                 location,
                 type_,
                 effect,
-                body,
+                subject,
                 clauses,
                 return_clause,
                 outer_effects,
@@ -857,7 +825,7 @@ impl Lowerer {
                 location,
                 type_,
                 effect,
-                body,
+                *subject,
                 clauses,
                 return_clause,
                 outer_effects,
@@ -1005,28 +973,6 @@ fn discard_argument(location: SrcSpan, type_: Arc<Type>) -> TypedArg {
         location,
         annotation: None,
         type_,
-    }
-}
-
-fn call(location: SrcSpan, fun: TypedExpr, arguments: Vec<TypedExpr>) -> TypedExpr {
-    let type_ = fun
-        .type_()
-        .return_type()
-        .expect("called value is a function");
-    TypedExpr::Call {
-        location,
-        type_,
-        fun: Box::new(fun),
-        arguments: arguments
-            .into_iter()
-            .map(|value| CallArg {
-                label: None,
-                location: value.location(),
-                value,
-                implicit: None,
-            })
-            .collect(),
-        open_parenthesis: None,
     }
 }
 

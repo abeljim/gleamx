@@ -961,7 +961,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             TypedExpr::Handle {
                 location,
                 effect,
-                body,
+                subject,
                 clauses,
                 return_clause,
                 ..
@@ -971,11 +971,8 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 builder.atom_expression(*location, effects::HANDLE);
                 let call = builder.end_called_expression(call);
                 builder.string(*location, &effect.runtime_name());
-                // After lowering the body is a single function expression.
-                let Statement::Expression(body) = body.first() else {
-                    panic!("handler bodies are lowered to a function")
-                };
-                self.maybe_block_expr(builder, body);
+                // After lowering the subject is a function of no arguments.
+                self.maybe_block_expr(builder, subject);
                 let map = builder.start_map(*location);
                 for clause in clauses {
                     builder.map_field(clause.location);

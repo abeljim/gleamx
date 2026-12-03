@@ -134,16 +134,14 @@ pub enum UntypedExpr {
     },
 
     /// ```gleam
-    /// handle {
-    ///   body
-    /// } with {
-    ///   raise(message) -> Error(message)
-    ///   return(value) -> Ok(value)
+    /// handle action() {
+    ///   raise(message, _resume) -> Error(message)
+    ///   value -> Ok(value)
     /// }
     /// ```
     Handle {
         location: SrcSpan,
-        body: Vec1<UntypedStatement>,
+        subject: Box<Self>,
         clauses: Vec<UntypedHandlerClause>,
     },
 

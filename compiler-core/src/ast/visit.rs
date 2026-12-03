@@ -376,11 +376,11 @@ pub trait Visit<'ast> {
         &mut self,
         location: &'ast SrcSpan,
         type_: &'ast Arc<Type>,
-        body: &'ast Vec1<TypedStatement>,
+        subject: &'ast TypedExpr,
         clauses: &'ast [TypedOperationClause],
         return_clause: &'ast Option<Box<TypedReturnClause>>,
     ) {
-        visit_typed_expr_handle(self, location, type_, body, clauses, return_clause);
+        visit_typed_expr_handle(self, location, type_, subject, clauses, return_clause);
     }
 
     fn visit_typed_expr_perform(
@@ -1490,11 +1490,11 @@ where
         TypedExpr::Handle {
             location,
             type_,
-            body,
+            subject,
             clauses,
             return_clause,
             ..
-        } => v.visit_typed_expr_handle(location, type_, body, clauses, return_clause),
+        } => v.visit_typed_expr_handle(location, type_, subject, clauses, return_clause),
         TypedExpr::Perform {
             location,
             type_,
@@ -1552,15 +1552,13 @@ pub fn visit_typed_expr_handle<'a, V>(
     v: &mut V,
     _location: &'a SrcSpan,
     _type_: &'a Arc<Type>,
-    body: &'a Vec1<TypedStatement>,
+    subject: &'a TypedExpr,
     clauses: &'a [TypedOperationClause],
     return_clause: &'a Option<Box<TypedReturnClause>>,
 ) where
     V: Visit<'a> + ?Sized,
 {
-    for statement in body {
-        v.visit_typed_statement(statement);
-    }
+    v.visit_typed_expr(subject);
     for clause in clauses {
         v.visit_typed_expr(&clause.body);
     }

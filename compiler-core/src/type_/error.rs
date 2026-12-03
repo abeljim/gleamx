@@ -277,7 +277,7 @@ pub enum Error {
     /// A call performs effects that aren't handled where it happens.
     ///
     /// ```gleam
-    /// pub fn main() -> Int ! {} {
+    /// pub fn main() -> Int uses {} {
     ///   raise("oh no")
     /// }
     /// ```

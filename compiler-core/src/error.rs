@@ -3620,8 +3620,8 @@ Nest one `handle` expression inside another to handle both."
                     given,
                 } => (
                     wrap_format!(
-                        "The operation `{operation}` takes {expected} arguments but this \
-clause binds {given}."
+                        "A clause for `{operation}` binds the operation's arguments \
+followed by the continuation, so {expected} in all, but this clause binds {given}."
                     ),
                     format!("Expected {expected} arguments, got {given}"),
                 ),

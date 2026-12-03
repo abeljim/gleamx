@@ -1,43 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The Gleam contributors
 
+import effects/choose.{effect Choose, flip}
+
 @external(erlang, "erlang", "display")
 @external(javascript, "./effects_ffi.mjs", "show")
 fn show(a: a) -> Nil
 
 pub effect Raise {
-  ctl raise(message: String) -> a
+  raise(message: String) -> a
 }
 
 pub effect Ask(a) {
-  fn ask() -> a
+  ask() -> a
 }
 
-pub effect Choose {
-  ctl flip() -> Bool
-}
-
-fn safe_div(a: Int, b: Int) -> Int ! {Raise} {
+fn safe_div(a: Int, b: Int) -> Int uses {Raise} {
   case b {
     0 -> raise("division by zero")
     _ -> a / b
   }
 }
 
-pub fn catch(action: fn() -> a ! {Raise | e}) -> Result(a, String) ! e {
-  handle {
-    action()
-  } with {
-    raise(message) -> Error(message)
-    return(value) -> Ok(value)
+pub fn catch(action: fn() -> a uses {Raise, ..e}) -> Result(a, String) uses e {
+  handle action() {
+    raise(message, _resume) -> Error(message)
+    value -> Ok(value)
   }
 }
 
-pub fn with_answer(answer: x, action: fn() -> a ! {Ask(x) | e}) -> a ! e {
-  handle {
-    action()
-  } with {
-    ask() -> answer
+pub fn with_answer(
+  answer: x,
+  action: fn() -> a uses {Ask(x), ..e},
+) -> a uses e {
+  handle action() {
+    ask(resume) -> resume(answer)
   }
 }
 
@@ -48,11 +45,9 @@ fn append(a: List(x), b: List(x)) -> List(x) {
   }
 }
 
-pub fn all_choices(action: fn() -> a ! {Choose | e}) -> List(a) ! e {
-  handle {
-    [action()]
-  } with {
-    flip() -> append(resume(True), resume(False))
+pub fn all_choices(action: fn() -> a uses {Choose, ..e}) -> List(a) uses e {
+  handle [action()] {
+    flip(resume) -> append(resume(True), resume(False))
   }
 }
 
@@ -70,7 +65,7 @@ pub fn main() {
   show(
     all_choices(fn() {
       let a = flip()
-      let b = flip()
+      let b = choose.flip()
       #(a, b)
     }),
   )

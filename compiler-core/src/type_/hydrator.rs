@@ -95,7 +95,7 @@ impl Hydrator {
         self.infer_elided_effects = flag;
     }
 
-    /// Construct an effect row from an annotation such as `{Raise | e}`.
+    /// Construct an effect row from an annotation such as `{Raise, ..e}`.
     pub fn effect_row_from_ast(
         &mut self,
         ast: &TypeAstEffectRow,
