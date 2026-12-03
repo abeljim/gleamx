@@ -22,7 +22,7 @@ pub fn two(a, b) {
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([two/2, main/0]).
 
--spec two(J, any()) -> J.
+-spec two(K, any()) -> K.
 two(A, B) ->
     A.
 

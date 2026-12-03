@@ -16,7 +16,7 @@ fn id(x) { x }
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([main/0]).
 
--spec id(K) -> K.
+-spec id(M) -> M.
 id(X) ->
     X.
 

@@ -528,6 +528,94 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
                 self.echo(arena, expresion_doc, message.as_deref(), location)
             }
 
+            TypedExpr::EffectBind {
+                value,
+                continuation,
+                ..
+            } => {
+                self.tracker.effects_used = true;
+                let value = self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                    this.wrap_expression(arena, value)
+                });
+                let continuation = self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                    this.wrap_expression(arena, continuation)
+                });
+                docvec![arena, "effectBind(", value, ", ", continuation, ")"]
+            }
+
+            TypedExpr::Perform {
+                effect,
+                operation,
+                arguments,
+                ..
+            } => {
+                self.tracker.effects_used = true;
+                let arguments = self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                    array(
+                        arena,
+                        arguments
+                            .iter()
+                            .map(|argument| this.wrap_expression(arena, argument)),
+                    )
+                });
+                docvec![
+                    arena,
+                    "effectPerform(",
+                    eco_format!("\"{}\"", effect.runtime_name()).to_doc(arena),
+                    ", ",
+                    string(arena, operation),
+                    ", ",
+                    arguments,
+                    ")"
+                ]
+            }
+
+            TypedExpr::Handle {
+                effect,
+                body,
+                clauses,
+                return_clause,
+                ..
+            } => {
+                self.tracker.effects_used = true;
+                // After lowering the body is a single function expression.
+                let Statement::Expression(body) = body.first() else {
+                    panic!("handler bodies are lowered to a function")
+                };
+                let body = self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                    this.wrap_expression(arena, body)
+                });
+                let operations = self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                    let fields = clauses.iter().map(|clause| {
+                        docvec![
+                            arena,
+                            string(arena, &clause.operation),
+                            ": ",
+                            this.wrap_expression(arena, &clause.body)
+                        ]
+                    });
+                    docvec![arena, "{ ", arena.join(fields, ", ".to_doc(arena)), " }"]
+                });
+                let return_ = match return_clause {
+                    Some(clause) => self.not_in_tail_position(Some(Ordering::Strict), |this| {
+                        this.wrap_expression(arena, &clause.body)
+                    }),
+                    None => "undefined".to_doc(arena),
+                };
+                docvec![
+                    arena,
+                    "effectHandle(",
+                    eco_format!("\"{}\"", effect.runtime_name()).to_doc(arena),
+                    ", ",
+                    body,
+                    ", ",
+                    operations,
+                    ", ",
+                    return_,
+                    ")"
+                ]
+            }
+
             TypedExpr::Invalid { .. } => {
                 panic!("invalid expressions should not reach code generation")
             }
@@ -887,6 +975,9 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1421,6 +1512,9 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1515,6 +1609,9 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateInt { .. }
             | TypedExpr::Invalid { .. } => docvec![
@@ -1929,6 +2026,9 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -2362,6 +2462,9 @@ impl<'module, 'a, 'doc> Generator<'module, 'a, 'doc> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -3867,6 +3970,9 @@ impl TypedExpr {
             | TypedExpr::Tuple { .. }
             | TypedExpr::TupleIndex { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
             | TypedExpr::Invalid { .. } => false,
@@ -3921,6 +4027,9 @@ fn expression_requires_semicolon(expression: &TypedExpr) -> bool {
         | TypedExpr::Tuple { .. }
         | TypedExpr::NegateInt { .. }
         | TypedExpr::BitArray { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::TupleIndex { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::RecordAccess { .. }

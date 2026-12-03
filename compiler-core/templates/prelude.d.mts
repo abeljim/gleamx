@@ -166,3 +166,21 @@ export function divideInt(a: number, b: number): number;
 
 /** @deprecated */
 export function divideFloat(a: number, b: number): number;
+
+export class EffectYield {
+  label: string;
+  operation: string;
+  args: any[];
+  continuation: (value: any) => any;
+}
+
+export function effectPerform(label: string, operation: string, args: any[]): any;
+
+export function effectBind(value: any, next: (value: any) => any): any;
+
+export function effectHandle(
+  label: string,
+  body: () => any,
+  operations: Record<string, (...args: any[]) => any>,
+  ret: ((value: any) => any) | undefined,
+): any;

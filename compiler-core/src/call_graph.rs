@@ -303,6 +303,29 @@ impl<'a> CallGraphBuilder<'a> {
                 self.names = names;
             }
 
+            UntypedExpr::Handle { body, clauses, .. } => {
+                let names = self.names.clone();
+                self.statements(body);
+                self.names = names;
+                for clause in clauses {
+                    let names = self.names.clone();
+                    if let crate::ast::HandlerClauseName::Operation {
+                        module: None, name, ..
+                    } = &clause.name
+                    {
+                        self.referenced(name);
+                    }
+                    for argument in &clause.arguments {
+                        if let Some(name) = argument.names.get_variable_name() {
+                            self.define(name);
+                        }
+                    }
+                    self.define("resume");
+                    self.expression(&clause.body);
+                    self.names = names;
+                }
+            }
+
             UntypedExpr::Case {
                 subjects, clauses, ..
             } => {

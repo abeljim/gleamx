@@ -1294,6 +1294,9 @@ impl<'a, IO> Completer<'a, IO> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }

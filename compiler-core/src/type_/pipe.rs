@@ -217,6 +217,7 @@ impl<'a, 'b, 'c> PipeTyper<'a, 'b, 'c> {
                 | UntypedExpr::Panic { .. }
                 | UntypedExpr::Echo { .. }
                 | UntypedExpr::BitArray { .. }
+                | UntypedExpr::Handle { .. }
                 | UntypedExpr::RecordUpdate { .. }
                 | UntypedExpr::NegateBool { .. }
                 | UntypedExpr::NegateInt { .. } => (
@@ -429,6 +430,7 @@ impl<'a, 'b, 'c> PipeTyper<'a, 'b, 'c> {
             | UntypedExpr::Panic { .. }
             | UntypedExpr::Echo { .. }
             | UntypedExpr::BitArray { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::RecordUpdate { .. }
             | UntypedExpr::NegateBool { .. }
             | UntypedExpr::NegateInt { .. } => self.expr_typer.infer(function),

@@ -1603,3 +1603,52 @@ export function makeError(variant, file, module, line, fn, message, extra) {
   for (let k in extra) error[k] = extra[k];
   return error;
 }
+
+// Effect handlers. See `EFFECTS.md` in the gleamx repository.
+//
+// A function performing an effect returns an `EffectYield` instead of a value.
+// Every caller that may receive one extends its continuation with the rest of
+// its own computation, until it reaches a handler for the effect.
+
+export class EffectYield {
+  constructor(label, operation, args, continuation) {
+    this.label = label;
+    this.operation = operation;
+    this.args = args;
+    this.continuation = continuation;
+  }
+}
+
+export function effectPerform(label, operation, args) {
+  return new EffectYield(label, operation, args, (value) => value);
+}
+
+export function effectBind(value, next) {
+  if (value instanceof EffectYield) {
+    const continuation = value.continuation;
+    return new EffectYield(
+      value.label,
+      value.operation,
+      value.args,
+      (x) => effectBind(continuation(x), next),
+    );
+  }
+  return next(value);
+}
+
+export function effectHandle(label, body, operations, ret) {
+  return effectHandleResult(label, body(), operations, ret);
+}
+
+function effectHandleResult(label, result, operations, ret) {
+  if (!(result instanceof EffectYield)) {
+    return ret === undefined ? result : ret(result);
+  }
+  const continuation = result.continuation;
+  const resume = (x) =>
+    effectHandleResult(label, continuation(x), operations, ret);
+  if (result.label === label) {
+    return operations[result.operation](...result.args, resume);
+  }
+  return new EffectYield(result.label, result.operation, result.args, resume);
+}

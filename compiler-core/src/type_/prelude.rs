@@ -257,6 +257,7 @@ pub fn build_prelude(ids: &UniqueIdGenerator) -> ModuleInterface {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     for t in PreludeType::iter() {

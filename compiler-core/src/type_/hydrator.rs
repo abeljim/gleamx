@@ -5,8 +5,8 @@ use super::*;
 use crate::{
     analyse::name::check_name_case,
     ast::{
-        HasLocation, Layer, TypeAst, TypeAstConstructor, TypeAstConstructorName, TypeAstFn,
-        TypeAstHole, TypeAstTuple, TypeAstVar,
+        HasLocation, Layer, TypeAst, TypeAstConstructor, TypeAstConstructorName, TypeAstEffectRow,
+        TypeAstFn, TypeAstHole, TypeAstTuple, TypeAstVar,
     },
     reference::ReferenceKind,
 };
@@ -36,6 +36,10 @@ pub struct Hydrator {
     rigid_type_names: imbl::HashMap<u64, EcoString>,
     permit_new_type_variables: bool,
     permit_holes: bool,
+    /// Whether a function type annotation without effects, such as
+    /// `fn(a) -> b`, gets a fresh effect variable to be inferred. Otherwise it
+    /// is total. See "Effect types" in `EFFECTS.md`.
+    infer_elided_effects: bool,
 }
 
 #[derive(Debug)]
@@ -57,6 +61,7 @@ impl Hydrator {
             rigid_type_names: hashmap![],
             permit_new_type_variables: true,
             permit_holes: false,
+            infer_elided_effects: false,
         }
     }
 
@@ -84,6 +89,94 @@ impl Hydrator {
 
     pub fn permit_holes(&mut self, flag: bool) {
         self.permit_holes = flag;
+    }
+
+    pub fn infer_elided_effects(&mut self, flag: bool) {
+        self.infer_elided_effects = flag;
+    }
+
+    /// Construct an effect row from an annotation such as `{Raise | e}`.
+    pub fn effect_row_from_ast(
+        &mut self,
+        ast: &TypeAstEffectRow,
+        environment: &mut Environment<'_>,
+        problems: &mut Problems,
+    ) -> Result<Arc<Type>, Error> {
+        let TypeAstEffectRow { effects, tail, .. } = ast;
+        let mut labels = Vec::with_capacity(effects.len());
+        for effect in effects {
+            let TypeAstConstructor {
+                location,
+                name,
+                arguments,
+                ..
+            } = effect;
+
+            let constructor = match name {
+                TypeAstConstructorName::Unqualified { name, .. } => environment
+                    .module_effects
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| Error::UnknownEffect {
+                        location: *location,
+                        name: name.clone(),
+                    })?,
+                TypeAstConstructorName::Qualified {
+                    module,
+                    module_location,
+                    name: Some((name, _)),
+                    ..
+                } => {
+                    let (_, interface) =
+                        environment.imported_modules.get(module).ok_or_else(|| {
+                            Error::UnknownModule {
+                                location: *module_location,
+                                name: module.clone(),
+                                suggestions: vec![],
+                            }
+                        })?;
+                    let effect = interface.effects.get(name).filter(|effect| {
+                        effect.publicity.is_importable()
+                            || interface.package == environment.current_package
+                                && !effect.publicity.is_private()
+                    });
+                    effect.cloned().ok_or_else(|| Error::UnknownEffect {
+                        location: *location,
+                        name: eco_format!("{module}.{name}"),
+                    })?
+                }
+                TypeAstConstructorName::Qualified {
+                    name: None,
+                    module_location,
+                    dot_location,
+                    ..
+                } => {
+                    return Err(Error::QualifiedTypeMissingName {
+                        location: SrcSpan::new(module_location.start, *dot_location),
+                    });
+                }
+            };
+
+            if arguments.len() != constructor.parameters.len() {
+                return Err(Error::IncorrectTypeArity {
+                    location: *location,
+                    name: constructor.name.clone(),
+                    expected: constructor.parameters.len(),
+                    given: arguments.len(),
+                });
+            }
+            let arguments = arguments
+                .iter()
+                .map(|argument| self.type_from_ast(argument, environment, problems))
+                .try_collect()?;
+            labels.push(constructor.label(arguments));
+        }
+
+        let tail = match tail {
+            Some(tail) => Some(self.type_from_ast(tail, environment, problems)?),
+            None => None,
+        };
+        Ok(effects::row(labels, tail))
     }
 
     /// A rigid type is a generic type that was specified as being generic in
@@ -275,14 +368,22 @@ impl Hydrator {
             )),
 
             TypeAst::Fn(TypeAstFn {
-                arguments, return_, ..
+                arguments,
+                return_,
+                effects,
+                ..
             }) => {
                 let arguments = arguments
                     .iter()
                     .map(|type_| self.type_from_ast(type_, environment, problems))
                     .try_collect()?;
                 let return_ = self.type_from_ast(return_, environment, problems)?;
-                Ok(fn_(arguments, return_))
+                let effects = match effects {
+                    Some(effects) => self.effect_row_from_ast(effects, environment, problems)?,
+                    None if self.infer_elided_effects => environment.new_unbound_var(),
+                    None => effects::total(),
+                };
+                Ok(fn_with_effects(arguments, return_, effects))
             }
 
             TypeAst::Var(TypeAstVar { name, location }) => {

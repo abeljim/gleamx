@@ -2305,6 +2305,26 @@ impl CompiledCase {
     /// ```gleam
     /// let x = 10
     /// ```
+    /// The decision tree for a case expression with one subject and two
+    /// clauses, where the first is a discard with a guard and the second a
+    /// discard without one:
+    /// ```gleam
+    /// case x {
+    ///   _ if condition -> a
+    ///   _ -> b
+    /// }
+    /// ```
+    pub fn guarded_fallback(type_: Arc<Type>) -> Self {
+        Self {
+            tree: Decision::Guard {
+                guard: 0,
+                if_true: Body::new(0),
+                if_false: Box::new(Decision::Run { body: Body::new(1) }),
+            },
+            subject_variables: vec![Variable::new(0, type_)],
+        }
+    }
+
     pub fn simple_variable_assignment(name: EcoString, type_: Arc<Type>) -> Self {
         let variable = Variable::new(0, type_);
         let mut body = Body::new(0);

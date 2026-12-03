@@ -932,6 +932,7 @@ fn infer_module_type_retention_test() {
             type_aliases: HashMap::new(),
             documentation: Vec::new(),
             references: References::default(),
+            effects: HashMap::new(),
         }
     );
 }

@@ -3495,6 +3495,161 @@ value has. It seems to be defined in terms of itself.",
             }
         }
 
+        TypeError::UnknownEffect { location, name } => Diagnostic {
+            title: "Unknown effect".into(),
+            text: wrap_format!("The effect `{name}` is not defined or imported in this module."),
+            hint: None,
+            level: Level::Error,
+            location: Some(Location {
+                label: Label {
+                    text: Some("Did you mean to import it?".into()),
+                    span: *location,
+                },
+                path: path.clone(),
+                src: src.clone(),
+                extra_labels: vec![],
+            }),
+        },
+
+        TypeError::UnhandledEffects {
+            location,
+            handled,
+            performed,
+        } => {
+            let mut printer = Printer::new(names);
+            let handled_row = crate::type_::effects::flatten(handled);
+            let performed_row = crate::type_::effects::flatten(performed);
+            let unhandled = performed_row
+                .labels
+                .iter()
+                .filter(|label| {
+                    !handled_row
+                        .labels
+                        .iter()
+                        .any(|handled| handled.same_effect(label))
+                })
+                .map(|label| format!("`{}`", label.name))
+                .join(", ");
+            let unhandled_count = performed_row
+                .labels
+                .iter()
+                .filter(|label| {
+                    !handled_row
+                        .labels
+                        .iter()
+                        .any(|handled| handled.same_effect(label))
+                })
+                .count();
+            let text = if unhandled.is_empty() || handled_row.tail.is_some() {
+                format!(
+                    "This call performs these effects:\n\n    {}\n\n\
+but only these effects can be performed here:\n\n    {}",
+                    printer.print_type(performed),
+                    printer.print_type(handled),
+                )
+            } else {
+                let performs = if unhandled_count == 1 {
+                    format!("the effect {unhandled}, which is not handled here.")
+                } else {
+                    format!("the effects {unhandled}, which are not handled here.")
+                };
+                let allowed = if handled_row.labels.is_empty() {
+                    "No effects can be performed here.".to_string()
+                } else {
+                    format!(
+                        "Only {} can be performed here.",
+                        printer.print_type(handled)
+                    )
+                };
+                wrap_format!("This call performs {performs} {allowed}")
+            };
+            Diagnostic {
+                title: "Unhandled effect".into(),
+                text,
+                hint: Some(
+                    "Handle the effect with a `handle` expression, or add it to \
+the effects of the enclosing function."
+                        .into(),
+                ),
+                level: Level::Error,
+                location: Some(Location {
+                    label: Label {
+                        text: Some("This performs an unhandled effect".into()),
+                        span: *location,
+                    },
+                    path: path.clone(),
+                    src: src.clone(),
+                    extra_labels: vec![],
+                }),
+            }
+        }
+
+        TypeError::InvalidHandler { location, problem } => {
+            let (text, label) = match problem {
+                crate::type_::error::HandlerProblem::NotAnOperation { name } => (
+                    wrap_format!(
+                        "`{name}` is not an operation of an effect, so it can't be handled."
+                    ),
+                    "Not an effect operation".to_string(),
+                ),
+                crate::type_::error::HandlerProblem::MixedEffects {
+                    effect,
+                    other_effect,
+                } => (
+                    wrap_format!(
+                        "A `handle` expression handles a single effect, but this one \
+has clauses for operations of both `{effect}` and `{other_effect}`. \
+Nest one `handle` expression inside another to handle both."
+                    ),
+                    format!("This is an operation of `{other_effect}`"),
+                ),
+                crate::type_::error::HandlerProblem::MissingOperations { effect, missing } => (
+                    wrap_format!(
+                        "This handler for `{effect}` has no clause for these operations: {}.",
+                        missing.iter().map(|name| format!("`{name}`")).join(", ")
+                    ),
+                    "Missing operations".to_string(),
+                ),
+                crate::type_::error::HandlerProblem::DuplicateClause { name } => (
+                    wrap_format!("`{name}` is handled more than once."),
+                    "Duplicate clause".to_string(),
+                ),
+                crate::type_::error::HandlerProblem::IncorrectArity {
+                    operation,
+                    expected,
+                    given,
+                } => (
+                    wrap_format!(
+                        "The operation `{operation}` takes {expected} arguments but this \
+clause binds {given}."
+                    ),
+                    format!("Expected {expected} arguments, got {given}"),
+                ),
+                crate::type_::error::HandlerProblem::NoOperations => (
+                    wrap(
+                        "This handler has no clauses for effect operations, so I \
+can't tell which effect it handles.",
+                    ),
+                    "No operations handled".to_string(),
+                ),
+            };
+            Diagnostic {
+                title: "Invalid handler".into(),
+                text,
+                hint: None,
+                level: Level::Error,
+                location: Some(Location {
+                    label: Label {
+                        text: Some(label),
+                        span: *location,
+                    },
+                    path: path.clone(),
+                    src: src.clone(),
+                    extra_labels: vec![],
+                }),
+            }
+        }
+
         TypeError::NotFn { location, type_ } => {
             let mut printer = Printer::new(names);
             let text = format!(

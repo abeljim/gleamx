@@ -199,3 +199,32 @@ or lambda whose effect row is not the closed empty row:
 
 Back ends implement only `EffectBind`, `Perform` and `Handle`, plus the runtime
 helpers (inlined per module on Erlang like `echo`, in the prelude on JS).
+
+## Status
+
+Working on both targets (see `test/effects`, run with `test/effects/run.sh`):
+effect declarations, `fn` and `ctl` operations, inferred and annotated effect
+rows, `handle ... with` including `return` clauses, multi-shot `resume`,
+handlers nested for different effects, and effectful callbacks passed through
+ordinary higher-order Gleam functions.
+
+### Known limitations
+
+- **Effect-polymorphic code is slower.** Any function that calls a callback
+  of unknown effect, such as `list.map`, is compiled in effect-aware form even
+  when every caller passes a total function. Existing higher-order code pays a
+  closure allocation per callback call. The planned fix is to compile such
+  functions twice and call the direct-style copy when the effect is known to
+  be total.
+- **Externals are total.** Callbacks passed to external functions must be
+  total, so an effectful callback can't be given to, for example,
+  `dict.fold`, whose Erlang implementation is external.
+- **No `mask`, `finally`, `initially`, or named handlers** yet.
+- **Effect annotations on anonymous functions** (`fn(x) -> a ! {E} { .. }`)
+  are not supported yet; their effects are always inferred.
+- **Unqualified imports of effects** (`import m.{type Raise}`) are not
+  supported; refer to imported effects as `m.Raise`.
+- **Deep recursion through effectful code** uses stack on JavaScript, as each
+  call after a yielding call continues inside a closure.
+- **Docs and the language server** show operations as functions but don't yet
+  render effect declarations themselves.

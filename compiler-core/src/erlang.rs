@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2018 The Gleam contributors
 
 mod echo;
+mod effects;
 mod pattern;
 #[cfg(test)]
 mod tests;
@@ -117,6 +118,7 @@ pub struct Generator<'a> {
     /// Wether `echo` has been used in this module, we're gonna need to know
     /// this in order to add the code needed by the pretty printing.
     echo_used: bool,
+    effects_used: bool,
 }
 
 /// This is a generator that takes care of generating the code for a single
@@ -212,6 +214,7 @@ impl<'a> Generator<'a> {
             module_source_path,
             line_numbers,
             echo_used: false,
+            effects_used: false,
         }
     }
 
@@ -267,6 +270,11 @@ impl<'a> Generator<'a> {
         // functions.
         if self.echo_used {
             echo::echo_with_helpers(builder);
+        }
+
+        // Likewise for the effect handler runtime.
+        if self.effects_used {
+            effects::effect_helpers(builder);
         }
     }
 
@@ -549,7 +557,12 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
     pub fn local_var_name(&self, variable_origin: &SrcSpan) -> EcoString {
         self.variable_names
             .get(variable_origin)
-            .expect("variable not in scope")
+            .unwrap_or_else(|| {
+                panic!(
+                    "variable not in scope, defined at {}-{}",
+                    variable_origin.start, variable_origin.end
+                )
+            })
             .clone()
     }
 
@@ -579,6 +592,12 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
     ///
     ///
     pub fn new_erlang_variable(&mut self, name: &str, location: SrcSpan) -> EcoString {
+        // Variables introduced by effect lowering are unique by name and may
+        // share a location with other variables, so they don't go through the
+        // usual renaming.
+        if crate::effects::is_lowering_variable(name) {
+            return lowering_variable_name(name);
+        }
         let next = self.taken_names.get(name).map_or(0, |i| i + 1);
         let _ = self.taken_names.insert(name.to_string(), next);
         let erlang_name = match next {
@@ -906,6 +925,70 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 location,
                 ..
             } => self.var(builder, *location, name, constructor),
+            TypedExpr::EffectBind {
+                location,
+                value,
+                continuation,
+                ..
+            } => {
+                self.module_generator.effects_used = true;
+                let call = builder.start_call(*location);
+                builder.atom_expression(*location, effects::BIND);
+                let call = builder.end_called_expression(call);
+                self.maybe_block_expr(builder, value);
+                self.maybe_block_expr(builder, continuation);
+                builder.end_call(call);
+            }
+            TypedExpr::Perform {
+                location,
+                effect,
+                operation,
+                arguments,
+                ..
+            } => {
+                let tuple = builder.start_tuple(*location);
+                builder.atom_expression(*location, effects::YIELD_TAG);
+                builder.string(*location, &effect.runtime_name());
+                builder.atom_expression(*location, operation);
+                for argument in arguments {
+                    builder.cons_list(argument.location());
+                    self.maybe_block_expr(builder, argument);
+                }
+                builder.empty_list(*location);
+                effects::identity_function(builder, *location);
+                builder.end_tuple(tuple);
+            }
+            TypedExpr::Handle {
+                location,
+                effect,
+                body,
+                clauses,
+                return_clause,
+                ..
+            } => {
+                self.module_generator.effects_used = true;
+                let call = builder.start_call(*location);
+                builder.atom_expression(*location, effects::HANDLE);
+                let call = builder.end_called_expression(call);
+                builder.string(*location, &effect.runtime_name());
+                // After lowering the body is a single function expression.
+                let Statement::Expression(body) = body.first() else {
+                    panic!("handler bodies are lowered to a function")
+                };
+                self.maybe_block_expr(builder, body);
+                let map = builder.start_map(*location);
+                for clause in clauses {
+                    builder.map_field(clause.location);
+                    builder.atom_expression(clause.name_location, &clause.operation);
+                    self.maybe_block_expr(builder, &clause.body);
+                }
+                builder.end_map(map);
+                match return_clause {
+                    Some(clause) => self.maybe_block_expr(builder, &clause.body),
+                    None => effects::identity_function(builder, *location),
+                }
+                builder.end_call(call);
+            }
             TypedExpr::Block {
                 statements,
                 location,
@@ -1689,6 +1772,9 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -2121,6 +2207,11 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 }
             },
 
+            ValueConstructorVariant::LocalVariable { .. }
+                if crate::effects::is_lowering_variable(name) =>
+            {
+                builder.variable(variable_location, &lowering_variable_name(name));
+            }
             ValueConstructorVariant::LocalVariable { location, .. } => {
                 builder.variable(variable_location, &self.local_var_name(location));
             }
@@ -3280,6 +3371,9 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                     Some(AliasedLiteral::Float { value, .. }) => {
                         builder.float_expression(*location, value.value())
                     }
+                    None if crate::effects::is_lowering_variable(name) => {
+                        builder.variable(*location, &lowering_variable_name(name));
+                    }
                     None => {
                         builder.variable(*location, &self.local_var_name(definition_location));
                     }
@@ -3590,6 +3684,9 @@ fn how_to_call<'a>(function: &'a TypedExpr) -> FunctionCall<'a> {
         | TypedExpr::Tuple { .. }
         | TypedExpr::Echo { .. }
         | TypedExpr::BitArray { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::RecordUpdate { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::NegateInt { .. }
@@ -3682,7 +3779,8 @@ pub fn module<'a, Output>(
     line_numbers: &'a LineNumbers,
     root: &'a Utf8Path,
 ) -> Output {
-    let mut generator = Generator::new(module, line_numbers, root);
+    let module = crate::effects::lowered(module);
+    let mut generator = Generator::new(module.as_ref(), line_numbers, root);
     generator.module(&mut builder);
     builder.into_output()
 }
@@ -3772,6 +3870,9 @@ fn produces_literal_string(value: &TypedExpr) -> bool {
         | TypedExpr::Panic { .. }
         | TypedExpr::Echo { .. }
         | TypedExpr::BitArray { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::RecordUpdate { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::NegateInt { .. }
@@ -3935,6 +4036,9 @@ fn needs_begin_end_wrapping(expression: &TypedExpr) -> bool {
         | TypedExpr::Echo { .. }
         | TypedExpr::Panic { .. }
         | TypedExpr::BitArray { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::NegateInt { .. }
         | TypedExpr::Invalid { .. } => false,
@@ -4052,6 +4156,12 @@ enum AssertedExpressionRuntimeValue<'a> {
     Variable(EcoString),
     /// The asserted value is an expression we need to inline in the error.
     Expression(&'a TypedExpr),
+}
+
+/// `_effect3` becomes `Gleamx@effect3`, which no Gleam variable can be
+/// renamed to.
+fn lowering_variable_name(name: &str) -> EcoString {
+    eco_format!("Gleamx@{}", name.trim_start_matches('_'))
 }
 
 fn variable_name(name: &str) -> EcoString {

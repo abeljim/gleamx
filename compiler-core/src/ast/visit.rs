@@ -68,8 +68,9 @@ use super::{
     AssignName, BinOp, BitArrayOption, CallArg, Pattern, PipelineAssignmentKind, RecordUpdateArg,
     Statement, TodoKind, TypeAst, TypedArg, TypedAssert, TypedAssignment, TypedClause,
     TypedClauseGuard, TypedConstant, TypedCustomType, TypedExpr, TypedExprBitArraySegment,
-    TypedFunction, TypedModule, TypedModuleConstant, TypedPattern, TypedPatternBitArraySegment,
-    TypedPipelineAssignment, TypedStatement, TypedUse, untyped::FunctionLiteralKind,
+    TypedFunction, TypedModule, TypedModuleConstant, TypedOperationClause, TypedPattern,
+    TypedPatternBitArraySegment, TypedPipelineAssignment, TypedReturnClause, TypedStatement,
+    TypedUse, untyped::FunctionLiteralKind,
 };
 
 pub trait Visit<'ast> {
@@ -369,6 +370,36 @@ pub trait Visit<'ast> {
         extra_information: &'ast Option<InvalidExpression>,
     ) {
         visit_typed_expr_invalid(self, location, type_, extra_information);
+    }
+
+    fn visit_typed_expr_handle(
+        &mut self,
+        location: &'ast SrcSpan,
+        type_: &'ast Arc<Type>,
+        body: &'ast Vec1<TypedStatement>,
+        clauses: &'ast [TypedOperationClause],
+        return_clause: &'ast Option<Box<TypedReturnClause>>,
+    ) {
+        visit_typed_expr_handle(self, location, type_, body, clauses, return_clause);
+    }
+
+    fn visit_typed_expr_perform(
+        &mut self,
+        location: &'ast SrcSpan,
+        type_: &'ast Arc<Type>,
+        arguments: &'ast [TypedExpr],
+    ) {
+        visit_typed_expr_perform(self, location, type_, arguments);
+    }
+
+    fn visit_typed_expr_effect_bind(
+        &mut self,
+        location: &'ast SrcSpan,
+        type_: &'ast Arc<Type>,
+        value: &'ast TypedExpr,
+        continuation: &'ast TypedExpr,
+    ) {
+        visit_typed_expr_effect_bind(self, location, type_, value, continuation);
     }
 
     fn visit_typed_statement(&mut self, statement: &'ast TypedStatement) {
@@ -1058,6 +1089,7 @@ where
             location,
             arguments,
             return_,
+            effects: _,
         }) => {
             let (arguments_types, return_type) = match type_.and_then(|type_| type_.fn_types()) {
                 Some((arguments_types, return_type)) => (Some(arguments_types), Some(return_type)),
@@ -1455,6 +1487,26 @@ where
             type_,
             extra_information,
         } => v.visit_typed_expr_invalid(location, type_, extra_information),
+        TypedExpr::Handle {
+            location,
+            type_,
+            body,
+            clauses,
+            return_clause,
+            ..
+        } => v.visit_typed_expr_handle(location, type_, body, clauses, return_clause),
+        TypedExpr::Perform {
+            location,
+            type_,
+            arguments,
+            ..
+        } => v.visit_typed_expr_perform(location, type_, arguments),
+        TypedExpr::EffectBind {
+            location,
+            type_,
+            value,
+            continuation,
+        } => v.visit_typed_expr_effect_bind(location, type_, value, continuation),
         TypedExpr::Echo {
             location,
             expression,
@@ -1494,6 +1546,53 @@ pub fn visit_typed_expr_string<'a, V>(
 ) where
     V: Visit<'a> + ?Sized,
 {
+}
+
+pub fn visit_typed_expr_handle<'a, V>(
+    v: &mut V,
+    _location: &'a SrcSpan,
+    _type_: &'a Arc<Type>,
+    body: &'a Vec1<TypedStatement>,
+    clauses: &'a [TypedOperationClause],
+    return_clause: &'a Option<Box<TypedReturnClause>>,
+) where
+    V: Visit<'a> + ?Sized,
+{
+    for statement in body {
+        v.visit_typed_statement(statement);
+    }
+    for clause in clauses {
+        v.visit_typed_expr(&clause.body);
+    }
+    if let Some(clause) = return_clause {
+        v.visit_typed_expr(&clause.body);
+    }
+}
+
+pub fn visit_typed_expr_perform<'a, V>(
+    v: &mut V,
+    _location: &'a SrcSpan,
+    _type_: &'a Arc<Type>,
+    arguments: &'a [TypedExpr],
+) where
+    V: Visit<'a> + ?Sized,
+{
+    for argument in arguments {
+        v.visit_typed_expr(argument);
+    }
+}
+
+pub fn visit_typed_expr_effect_bind<'a, V>(
+    v: &mut V,
+    _location: &'a SrcSpan,
+    _type_: &'a Arc<Type>,
+    value: &'a TypedExpr,
+    continuation: &'a TypedExpr,
+) where
+    V: Visit<'a> + ?Sized,
+{
+    v.visit_typed_expr(value);
+    v.visit_typed_expr(continuation);
 }
 
 pub fn visit_typed_expr_block<'a, V>(

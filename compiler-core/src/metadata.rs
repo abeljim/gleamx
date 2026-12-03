@@ -67,6 +67,7 @@ impl RemapIds {
             type_aliases,
             documentation,
             references,
+            effects,
         } = module;
 
         let types = types
@@ -89,6 +90,10 @@ impl RemapIds {
             .into_iter()
             .map(|(name, type_)| (name, self.type_alias(type_)))
             .collect();
+        let effects = effects
+            .into_iter()
+            .map(|(name, effect)| (name, self.effect_constructor(effect)))
+            .collect();
 
         ModuleInterface {
             name,
@@ -106,6 +111,18 @@ impl RemapIds {
             type_aliases,
             documentation,
             references,
+            effects,
+        }
+    }
+
+    fn effect_constructor(&mut self, effect: type_::EffectConstructor) -> type_::EffectConstructor {
+        type_::EffectConstructor {
+            parameters: effect
+                .parameters
+                .into_iter()
+                .map(|parameter| self.type_(parameter))
+                .collect(),
+            ..effect
         }
     }
 

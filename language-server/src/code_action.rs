@@ -3811,6 +3811,7 @@ impl<'ast> ast::visit::Visit<'ast> for ExtractVariable<'ast> {
             | TypedExpr::Tuple { location, .. }
             | TypedExpr::TupleIndex { location, .. }
             | TypedExpr::BitArray { location, .. }
+            | TypedExpr::Handle { location, .. }
             | TypedExpr::RecordUpdate { location, .. }
             | TypedExpr::NegateBool { location, .. }
             | TypedExpr::NegateInt { location, .. }
@@ -3844,6 +3845,8 @@ impl<'ast> ast::visit::Visit<'ast> for ExtractVariable<'ast> {
             | TypedExpr::Echo { .. }
             | TypedExpr::Block { .. }
             | TypedExpr::ModuleSelect { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::Invalid { .. }
             | TypedExpr::PositionalAccess { .. }
             | TypedExpr::Var { .. } => (),
@@ -4162,6 +4165,9 @@ fn can_be_constant(
         | TypedExpr::RecordUpdate { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::NegateInt { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::Invalid { .. } => false,
     }
 }
@@ -4355,6 +4361,9 @@ impl<'ast> ast::visit::Visit<'ast> for ExtractConstant<'ast> {
                 TypedExpr::List { .. }
                 | TypedExpr::Tuple { .. }
                 | TypedExpr::BitArray { .. }
+                | TypedExpr::Handle { .. }
+                | TypedExpr::Perform { .. }
+                | TypedExpr::EffectBind { .. }
                 | TypedExpr::BinOp { .. }
                 | TypedExpr::Call { .. } => Some(ExtractableToConstant::ComposedValue),
 
@@ -6915,6 +6924,9 @@ impl<'ast> ast::visit::Visit<'ast> for GenerateFunction<'ast> {
                 | TypedExpr::Panic { .. }
                 | TypedExpr::Echo { .. }
                 | TypedExpr::BitArray { .. }
+                | TypedExpr::Handle { .. }
+                | TypedExpr::Perform { .. }
+                | TypedExpr::EffectBind { .. }
                 | TypedExpr::RecordUpdate { .. }
                 | TypedExpr::NegateBool { .. }
                 | TypedExpr::NegateInt { .. }
@@ -7671,6 +7683,9 @@ impl NameGenerator {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -9215,6 +9230,9 @@ impl<'ast> ast::visit::Visit<'ast> for WrapInBlock<'ast> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -9786,6 +9804,9 @@ impl<'ast> ast::visit::Visit<'ast> for RemoveBlock<'ast> {
                     | TypedExpr::Panic { .. }
                     | TypedExpr::Echo { .. }
                     | TypedExpr::BitArray { .. }
+                    | TypedExpr::Handle { .. }
+                    | TypedExpr::Perform { .. }
+                    | TypedExpr::EffectBind { .. }
                     | TypedExpr::RecordUpdate { .. }
                     | TypedExpr::NegateBool { .. }
                     | TypedExpr::NegateInt { .. }
@@ -10339,6 +10360,9 @@ fn single_expression(expression: &TypedExpr) -> Option<&TypedExpr> {
         | TypedExpr::Panic { .. }
         | TypedExpr::Echo { .. }
         | TypedExpr::BitArray { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::RecordUpdate { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::NegateInt { .. }
@@ -11720,6 +11744,9 @@ impl<'a> ExtractFunction<'a> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }

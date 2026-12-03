@@ -8,7 +8,7 @@ use crate::{
     build::ExpressionPosition,
     exhaustiveness::CompiledCase,
     parse::LiteralFloatValue,
-    type_::{HasType, Type, ValueConstructorVariant, bool},
+    type_::{EffectLabel, HasType, Type, ValueConstructorVariant, bool},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +167,41 @@ pub enum TypedExpr {
         location: SrcSpan,
         type_: Arc<Type>,
         segments: Vec<TypedExprBitArraySegment>,
+    },
+
+    /// Runs `body` with the operations of `effect` handled by `clauses`.
+    Handle {
+        location: SrcSpan,
+        type_: Arc<Type>,
+        effect: EffectLabel,
+        body: Vec1<TypedStatement>,
+        clauses: Vec<TypedOperationClause>,
+        return_clause: Option<Box<TypedReturnClause>>,
+        /// The effects handled outside this expression, which the clauses and
+        /// `resume` may perform.
+        outer_effects: Arc<Type>,
+    },
+
+    /// Performs an operation of an effect, yielding to the innermost handler.
+    /// This only appears in the bodies of the functions generated for each
+    /// operation of an effect declaration.
+    Perform {
+        location: SrcSpan,
+        type_: Arc<Type>,
+        effect: EffectLabel,
+        operation: EcoString,
+        arguments: Vec<Self>,
+    },
+
+    /// Produced by effect lowering, never by the type checker. Evaluates
+    /// `value`; if it yielded to a handler the yield is extended with
+    /// `continuation`, otherwise `continuation` is called with the value.
+    /// `continuation` is always a `Fn` expression of one argument.
+    EffectBind {
+        location: SrcSpan,
+        type_: Arc<Type>,
+        value: Box<Self>,
+        continuation: Box<Self>,
     },
 
     /// A record update gets desugared to a block expression of the form
@@ -411,6 +446,46 @@ impl TypedExpr {
                 .or_else(|| body.iter().find_map(|s| s.find_node(byte_index)))
                 .or_else(|| self.self_if_contains_location(byte_index)),
 
+            Self::Handle {
+                body,
+                clauses,
+                return_clause,
+                ..
+            } => body
+                .iter()
+                .find_map(|statement| statement.find_node(byte_index))
+                .or_else(|| {
+                    clauses.iter().find_map(|clause| {
+                        clause
+                            .arguments
+                            .iter()
+                            .find_map(|argument| argument.find_node(byte_index))
+                            .or_else(|| clause.body.find_node(byte_index))
+                    })
+                })
+                .or_else(|| {
+                    return_clause.as_ref().and_then(|clause| {
+                        clause
+                            .argument
+                            .find_node(byte_index)
+                            .or_else(|| clause.body.find_node(byte_index))
+                    })
+                })
+                .or_else(|| self.self_if_contains_location(byte_index)),
+
+            Self::Perform { arguments, .. } => arguments
+                .iter()
+                .find_map(|argument| argument.find_node(byte_index))
+                .or_else(|| self.self_if_contains_location(byte_index)),
+
+            Self::EffectBind {
+                value,
+                continuation,
+                ..
+            } => value
+                .find_node(byte_index)
+                .or_else(|| continuation.find_node(byte_index)),
+
             Self::Call { fun, arguments, .. } => arguments
                 .iter()
                 .find_map(|argument| argument.find_node(byte_index, fun, arguments))
@@ -615,6 +690,37 @@ impl TypedExpr {
 
             Self::Fn { body, .. } => body.iter().find_map(|s| s.find_statement(byte_index)),
 
+            Self::Handle {
+                body,
+                clauses,
+                return_clause,
+                ..
+            } => body
+                .iter()
+                .find_map(|statement| statement.find_statement(byte_index))
+                .or_else(|| {
+                    clauses
+                        .iter()
+                        .find_map(|clause| clause.body.find_statement(byte_index))
+                })
+                .or_else(|| {
+                    return_clause
+                        .as_ref()
+                        .and_then(|clause| clause.body.find_statement(byte_index))
+                }),
+
+            Self::Perform { arguments, .. } => arguments
+                .iter()
+                .find_map(|argument| argument.find_statement(byte_index)),
+
+            Self::EffectBind {
+                value,
+                continuation,
+                ..
+            } => value
+                .find_statement(byte_index)
+                .or_else(|| continuation.find_statement(byte_index)),
+
             Self::Call { fun, arguments, .. } => arguments
                 .iter()
                 .find_map(|argument| argument.find_statement(byte_index))
@@ -714,6 +820,9 @@ impl TypedExpr {
             | Self::Panic { .. }
             | Self::Echo { .. }
             | Self::BitArray { .. }
+            | Self::Handle { .. }
+            | Self::Perform { .. }
+            | Self::EffectBind { .. }
             | Self::RecordUpdate { .. }
             | Self::NegateBool { .. }
             | Self::NegateInt { .. }
@@ -743,6 +852,9 @@ impl TypedExpr {
             | Self::Panic { .. }
             | Self::Echo { .. }
             | Self::BitArray { .. }
+            | Self::Handle { .. }
+            | Self::Perform { .. }
+            | Self::EffectBind { .. }
             | Self::RecordUpdate { .. }
             | Self::NegateBool { .. }
             | Self::NegateInt { .. }
@@ -770,6 +882,9 @@ impl TypedExpr {
             | Self::NegateInt { location, .. }
             | Self::Pipeline { location, .. }
             | Self::BitArray { location, .. }
+            | Self::Handle { location, .. }
+            | Self::Perform { location, .. }
+            | Self::EffectBind { location, .. }
             | Self::TupleIndex { location, .. }
             | Self::ModuleSelect { location, .. }
             | Self::RecordAccess { location, .. }
@@ -798,6 +913,9 @@ impl TypedExpr {
             | Self::NegateInt { location, .. }
             | Self::Pipeline { location, .. }
             | Self::BitArray { location, .. }
+            | Self::Handle { location, .. }
+            | Self::Perform { location, .. }
+            | Self::EffectBind { location, .. }
             | Self::TupleIndex { location, .. }
             | Self::ModuleSelect { location, .. }
             | Self::RecordAccess { location, .. }
@@ -827,6 +945,9 @@ impl TypedExpr {
             | TypedExpr::Block { .. }
             | TypedExpr::Pipeline { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::TupleIndex { .. }
             | TypedExpr::RecordAccess { .. }
             | TypedExpr::PositionalAccess { .. }
@@ -869,6 +990,9 @@ impl TypedExpr {
             | Self::Tuple { type_, .. }
             | Self::String { type_, .. }
             | Self::BitArray { type_, .. }
+            | Self::Handle { type_, .. }
+            | Self::Perform { type_, .. }
+            | Self::EffectBind { type_, .. }
             | Self::TupleIndex { type_, .. }
             | Self::ModuleSelect { type_, .. }
             | Self::RecordAccess { type_, .. }
@@ -924,6 +1048,9 @@ impl TypedExpr {
             | Self::RecordUpdate { .. }
             | Self::NegateBool { .. }
             | Self::NegateInt { .. }
+            | Self::Handle { .. }
+            | Self::Perform { .. }
+            | Self::EffectBind { .. }
             | Self::Invalid { .. } => false,
         }
     }
@@ -957,6 +1084,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateInt { .. }
             | TypedExpr::Invalid { .. } => self.is_literal(),
@@ -997,6 +1127,9 @@ impl TypedExpr {
             | TypedExpr::Echo { .. }
             | TypedExpr::Panic { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1031,6 +1164,9 @@ impl TypedExpr {
             | TypedExpr::List { .. }
             | TypedExpr::Tuple { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::Var { .. }
             | TypedExpr::BinOp { .. }
             | TypedExpr::RecordAccess { .. }
@@ -1157,6 +1293,9 @@ impl TypedExpr {
             | TypedExpr::Todo { .. }
             | TypedExpr::Panic { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1195,6 +1334,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1240,6 +1382,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1285,6 +1430,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1330,6 +1478,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1374,6 +1525,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1415,6 +1569,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1474,6 +1631,9 @@ impl TypedExpr {
             | TypedExpr::Todo { location, .. }
             | TypedExpr::Panic { location, .. }
             | TypedExpr::BitArray { location, .. }
+            | TypedExpr::Handle { location, .. }
+            | TypedExpr::Perform { location, .. }
+            | TypedExpr::EffectBind { location, .. }
             | TypedExpr::RecordUpdate { location, .. }
             | TypedExpr::NegateBool { location, .. }
             | TypedExpr::NegateInt { location, .. }
@@ -1506,6 +1666,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1537,6 +1700,12 @@ impl TypedExpr {
         match (self, other) {
             (TypedExpr::Int { int_value: n, .. }, TypedExpr::Int { int_value: m, .. }) => n == m,
             (TypedExpr::Int { .. }, _) => false,
+
+            // Effectful expressions are never merged.
+            (
+                TypedExpr::Handle { .. } | TypedExpr::Perform { .. } | TypedExpr::EffectBind { .. },
+                _,
+            ) => false,
 
             (TypedExpr::Float { float_value: n, .. }, TypedExpr::Float { float_value: m, .. }) => {
                 n == m
@@ -1882,6 +2051,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -1912,6 +2084,9 @@ impl TypedExpr {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }

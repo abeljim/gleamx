@@ -115,7 +115,7 @@ impl TypedModule {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TypedDefinitions {
     pub imports: Vec<TypedImport>,
     pub constants: Vec<TypedModuleConstant>,
@@ -205,7 +205,8 @@ impl UntypedModule {
                 Definition::Function(_)
                 | Definition::TypeAlias(_)
                 | Definition::CustomType(_)
-                | Definition::ModuleConstant(_) => None,
+                | Definition::ModuleConstant(_)
+                | Definition::Effect(_) => None,
             })
             .collect()
     }
@@ -522,6 +523,63 @@ pub struct TypeAstFn {
     pub location: SrcSpan,
     pub arguments: Vec<TypeAst>,
     pub return_: Box<TypeAst>,
+    /// The effects written after the return type: `fn() -> Int ! {Raise}`.
+    pub effects: Option<TypeAstEffectRow>,
+}
+
+/// An effect row annotation, written after a `!`.
+///
+/// ```gleam
+/// fn() -> Int ! {}                 // effects: [], tail: None, braces: true
+/// fn() -> Int ! {Raise, State(s)}  // effects: [Raise, State(s)], tail: None
+/// fn() -> Int ! {Raise | e}        // effects: [Raise], tail: Some(e)
+/// fn() -> Int ! e                  // effects: [], tail: Some(e), braces: false
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeAstEffectRow {
+    pub location: SrcSpan,
+    pub effects: Vec<TypeAstConstructor>,
+    /// A type variable or a hole.
+    pub tail: Option<Box<TypeAst>>,
+    pub braces: bool,
+}
+
+impl TypeAstEffectRow {
+    pub fn print(&self, buffer: &mut EcoString) {
+        if !self.braces
+            && let Some(tail) = &self.tail
+        {
+            return tail.print(buffer);
+        }
+        buffer.push('{');
+        for (i, effect) in self.effects.iter().enumerate() {
+            if i > 0 {
+                buffer.push_str(", ");
+            }
+            TypeAst::Constructor(effect.clone()).print(buffer);
+        }
+        if let Some(tail) = &self.tail {
+            if !self.effects.is_empty() {
+                buffer.push_str(" | ");
+            }
+            tail.print(buffer);
+        }
+        buffer.push('}');
+    }
+
+    pub fn is_logically_equal(&self, other: &TypeAstEffectRow) -> bool {
+        self.effects.len() == other.effects.len()
+            && self
+                .effects
+                .iter()
+                .zip(&other.effects)
+                .all(|(one, other)| one.name.is_logically_equal(&other.name))
+            && match (&self.tail, &other.tail) {
+                (None, None) => true,
+                (Some(one), Some(other)) => one.is_logically_equal(other),
+                (None, Some(_)) | (Some(_), None) => false,
+            }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -590,11 +648,13 @@ impl TypeAst {
             TypeAst::Fn(TypeAstFn {
                 arguments,
                 return_,
+                effects,
                 location: _,
             }) => match other {
                 TypeAst::Fn(TypeAstFn {
                     arguments: o_arguments,
                     return_: o_return_,
+                    effects: o_effects,
                     location: _,
                 }) => {
                     arguments.len() == o_arguments.len()
@@ -603,6 +663,11 @@ impl TypeAst {
                             .zip(o_arguments)
                             .all(|a| a.0.is_logically_equal(a.1))
                         && return_.is_logically_equal(o_return_)
+                        && match (effects, o_effects) {
+                            (None, None) => true,
+                            (Some(one), Some(other)) => one.is_logically_equal(other),
+                            (None, Some(_)) | (Some(_), None) => false,
+                        }
                 }
                 TypeAst::Constructor(_)
                 | TypeAst::Var(_)
@@ -751,6 +816,10 @@ impl TypeAst {
                 buffer.push(')');
                 buffer.push_str(" -> ");
                 func.return_.print(buffer);
+                if let Some(effects) = &func.effects {
+                    buffer.push_str(" ! ");
+                    effects.print(buffer);
+                }
             }
             TypeAst::Constructor(constructor) => {
                 match &constructor.name {
@@ -784,6 +853,7 @@ fn type_ast_print_fn() {
     let mut buffer = EcoString::new();
     let ast = TypeAst::Fn(TypeAstFn {
         location: SrcSpan { start: 1, end: 1 },
+        effects: None,
         arguments: vec![
             TypeAst::Var(TypeAstVar {
                 location: SrcSpan { start: 1, end: 1 },
@@ -858,6 +928,7 @@ fn type_ast_print_tuple() {
             }),
             TypeAst::Fn(TypeAstFn {
                 location: SrcSpan { start: 1, end: 1 },
+                effects: None,
                 arguments: vec![
                     TypeAst::Var(TypeAstVar {
                         location: SrcSpan { start: 1, end: 1 },
@@ -947,7 +1018,7 @@ pub struct Function<T, Expr> {
     pub return_annotation: Option<TypeAst>,
     pub return_type: T,
     /// The effects written after the return annotation: `-> Int ! {Raise}`.
-    pub effects_annotation: Option<TypeAst>,
+    pub effects_annotation: Option<TypeAstEffectRow>,
     /// The effect row of the function.
     pub effects: T,
     pub documentation: Option<(u32, EcoString)>,
@@ -1348,6 +1419,113 @@ pub enum Definition<T, Expr, PackageName> {
     CustomType(CustomType<T>),
     Import(Import<PackageName>),
     ModuleConstant(ModuleConstant<T>),
+    Effect(EffectDefinition<T>),
+}
+
+/// An effect declaration.
+///
+/// ```gleam
+/// pub effect State(s) {
+///   ctl get() -> s
+///   ctl put(value: s) -> Nil
+/// }
+/// ```
+///
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectDefinition<T> {
+    /// The location of `pub effect Name(a)`.
+    pub location: SrcSpan,
+    pub end_position: u32,
+    pub name: EcoString,
+    pub name_location: SrcSpan,
+    pub publicity: Publicity,
+    pub parameters: Vec<SpannedString>,
+    /// Once type checked this contains the type of each parameter.
+    pub typed_parameters: Vec<T>,
+    pub operations: Vec<EffectOperation<T>>,
+    pub documentation: Option<(u32, EcoString)>,
+    pub deprecation: Deprecation,
+}
+
+impl<T> EffectDefinition<T> {
+    pub fn full_location(&self) -> SrcSpan {
+        SrcSpan::new(self.location.start, self.end_position)
+    }
+}
+
+/// One operation of an effect declaration: `ctl put(value: s) -> Nil`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectOperation<T> {
+    pub location: SrcSpan,
+    pub kind: OperationKind,
+    pub name: EcoString,
+    pub name_location: SrcSpan,
+    pub arguments: Vec<Arg<T>>,
+    pub return_annotation: TypeAst,
+    /// Once type checked this is the type of the operation as a function.
+    pub type_: T,
+    pub documentation: Option<(u32, EcoString)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OperationKind {
+    /// `fn op() -> a`: a tail-resumptive operation. The handler clause's value
+    /// is the result of the operation.
+    Fn,
+    /// `ctl op() -> a`: the handler clause gets the continuation as `resume`.
+    Ctl,
+}
+
+/// What a clause of a `handle` expression handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerClauseName {
+    /// `return(value) -> ...`
+    Return { location: SrcSpan },
+    /// `op(..) -> ...` or `module.op(..) -> ...`
+    Operation {
+        module: Option<(EcoString, SrcSpan)>,
+        name: EcoString,
+        location: SrcSpan,
+    },
+}
+
+impl HandlerClauseName {
+    pub fn location(&self) -> SrcSpan {
+        match self {
+            HandlerClauseName::Return { location }
+            | HandlerClauseName::Operation { location, .. } => *location,
+        }
+    }
+}
+
+/// A clause of a `handle` expression, before type checking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntypedHandlerClause {
+    pub location: SrcSpan,
+    pub name: HandlerClauseName,
+    pub arguments: Vec<UntypedArg>,
+    pub body: UntypedExpr,
+}
+
+/// A clause handling one operation of a `handle` expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedOperationClause {
+    pub location: SrcSpan,
+    pub name_location: SrcSpan,
+    pub operation: EcoString,
+    pub kind: OperationKind,
+    pub arguments: Vec<TypedArg>,
+    /// The type of `resume`, only in scope for `ctl` operations.
+    pub resume_type: Arc<Type>,
+    pub body: TypedExpr,
+}
+
+/// The `return(value) -> ...` clause of a `handle` expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedReturnClause {
+    pub location: SrcSpan,
+    pub argument: TypedArg,
+    pub body: TypedExpr,
 }
 
 impl<A, B, C> Definition<A, B, C> {
@@ -1357,7 +1535,8 @@ impl<A, B, C> Definition<A, B, C> {
             | Definition::Import(Import { location, .. })
             | Definition::TypeAlias(TypeAlias { location, .. })
             | Definition::CustomType(CustomType { location, .. })
-            | Definition::ModuleConstant(ModuleConstant { location, .. }) => *location,
+            | Definition::ModuleConstant(ModuleConstant { location, .. })
+            | Definition::Effect(EffectDefinition { location, .. }) => *location,
         }
     }
 
@@ -1400,6 +1579,9 @@ impl<A, B, C> Definition<A, B, C> {
             })
             | Definition::ModuleConstant(ModuleConstant {
                 documentation: doc, ..
+            })
+            | Definition::Effect(EffectDefinition {
+                documentation: doc, ..
             }) => doc.as_ref().map(|(_, doc)| doc.clone()),
         }
     }
@@ -1409,7 +1591,8 @@ impl<A, B, C> Definition<A, B, C> {
             Definition::Function(Function { publicity, .. })
             | Definition::CustomType(CustomType { publicity, .. })
             | Definition::ModuleConstant(ModuleConstant { publicity, .. })
-            | Definition::TypeAlias(TypeAlias { publicity, .. }) => publicity.is_internal(),
+            | Definition::TypeAlias(TypeAlias { publicity, .. })
+            | Definition::Effect(EffectDefinition { publicity, .. }) => publicity.is_internal(),
 
             Definition::Import(_) => false,
         }
@@ -1927,6 +2110,9 @@ impl CallArg<TypedExpr> {
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -2036,6 +2222,7 @@ impl CallArg<UntypedExpr> {
             | UntypedExpr::Panic { .. }
             | UntypedExpr::Echo { .. }
             | UntypedExpr::BitArray { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::RecordUpdate { .. }
             | UntypedExpr::NegateBool { .. }
             | UntypedExpr::NegateInt { .. } => false,
@@ -2508,6 +2695,9 @@ fn pattern_and_expression_are_the_same(pattern: &TypedPattern, expression: &Type
             | TypedExpr::Panic { .. }
             | TypedExpr::Echo { .. }
             | TypedExpr::BitArray { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
@@ -4526,6 +4716,7 @@ pub struct GroupedDefinitions {
     pub custom_types: Vec<UntypedCustomType>,
     pub imports: Vec<UntypedImport>,
     pub type_aliases: Vec<UntypedTypeAlias>,
+    pub effects: Vec<EffectDefinition<()>>,
 }
 
 impl GroupedDefinitions {
@@ -4546,8 +4737,14 @@ impl GroupedDefinitions {
             constants,
             imports,
             type_aliases,
+            effects,
         } = self;
-        functions.len() + constants.len() + imports.len() + custom_types.len() + type_aliases.len()
+        functions.len()
+            + constants.len()
+            + imports.len()
+            + custom_types.len()
+            + type_aliases.len()
+            + effects.len()
     }
 
     fn add(&mut self, statement: UntypedDefinition) {
@@ -4557,6 +4754,7 @@ impl GroupedDefinitions {
             Definition::TypeAlias(type_alias) => self.type_aliases.push(type_alias),
             Definition::CustomType(custom_type) => self.custom_types.push(custom_type),
             Definition::ModuleConstant(constant) => self.constants.push(constant),
+            Definition::Effect(effect) => self.effects.push(effect),
         }
     }
 }

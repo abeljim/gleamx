@@ -89,6 +89,10 @@ pub struct Environment<'a> {
     /// Values defined in the current module (or the prelude)
     pub module_values: HashMap<EcoString, ValueConstructor>,
 
+    /// Effects that can be referred to by name without a module qualifier:
+    /// those defined in the current module and those imported unqualified.
+    pub module_effects: HashMap<EcoString, EffectConstructor>,
+
     /// Accessors defined in the current module
     pub accessors: HashMap<EcoString, AccessorsMap>,
 
@@ -161,6 +165,7 @@ impl<'a> Environment<'a> {
             module_types: prelude.types.clone(),
             module_types_constructors: prelude.types_value_constructors.clone(),
             module_values: HashMap::new(),
+            module_effects: HashMap::new(),
             imported_modules: HashMap::new(),
             unqualified_imported_names: HashMap::new(),
             unqualified_imported_types: HashMap::new(),
@@ -701,6 +706,26 @@ impl Environment<'_> {
             let (_, module) = self.imported_modules.get(module)?;
             module.get_importable_value(&variant.name)
         }
+    }
+
+    /// Find the effect that a module function is an operation of, if it is one.
+    pub fn effect_of_operation(
+        &self,
+        module: &str,
+        function: &str,
+    ) -> Option<(EffectConstructor, EffectOperationInfo)> {
+        if module == self.current_module {
+            return self.module_effects.values().find_map(|effect| {
+                (effect.module == module)
+                    .then(|| effect.operation(function))
+                    .flatten()
+                    .map(|operation| (effect.clone(), operation.clone()))
+            });
+        }
+        self.importable_modules
+            .get(module)?
+            .effect_of_operation(function)
+            .map(|(effect, operation)| (effect.clone(), operation.clone()))
     }
 
     pub fn insert_accessors(&mut self, type_name: EcoString, accessors: AccessorsMap) {

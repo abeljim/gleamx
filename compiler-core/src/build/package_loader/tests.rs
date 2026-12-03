@@ -69,6 +69,7 @@ fn write_cache(
         type_aliases: HashMap::new(),
         documentation: vec![],
         references: References::default(),
+        effects: HashMap::new(),
     };
     let path = Utf8Path::new("/artefact").join(format!("{artefact_name}.cache"));
     fs.write_bytes(&path, &metadata::encode(&cache).unwrap())

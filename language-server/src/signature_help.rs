@@ -95,6 +95,9 @@ pub fn for_expression(expr: &TypedExpr, module: &Module) -> Option<SignatureHelp
         | TypedExpr::Panic { .. }
         | TypedExpr::Echo { .. }
         | TypedExpr::BitArray { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::RecordUpdate { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::NegateInt { .. } => signature_help("fn".into(), fun, arguments, None, module),

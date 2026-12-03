@@ -390,6 +390,9 @@ impl<'a, 'b> PatternTyper<'a, 'b> {
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::Invalid { .. } => None,
         }
     }

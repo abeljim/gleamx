@@ -17,7 +17,7 @@ fn x(x) { x }
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([main/0]).
 
--spec x(J) -> J.
+-spec x(K) -> K.
 x(X) ->
     X.
 

@@ -133,6 +133,20 @@ pub enum UntypedExpr {
         segments: Vec<UntypedExprBitArraySegment>,
     },
 
+    /// ```gleam
+    /// handle {
+    ///   body
+    /// } with {
+    ///   raise(message) -> Error(message)
+    ///   return(value) -> Ok(value)
+    /// }
+    /// ```
+    Handle {
+        location: SrcSpan,
+        body: Vec1<UntypedStatement>,
+        clauses: Vec<UntypedHandlerClause>,
+    },
+
     RecordUpdate {
         location: SrcSpan,
         /// This is where the `..` starts:
@@ -180,6 +194,7 @@ impl UntypedExpr {
             | Self::Panic { location, .. }
             | Self::String { location, .. }
             | Self::BitArray { location, .. }
+            | Self::Handle { location, .. }
             | Self::NegateInt { location, .. }
             | Self::NegateBool { location, .. }
             | Self::TupleIndex { location, .. }
@@ -208,6 +223,7 @@ impl UntypedExpr {
             | Self::Panic { .. }
             | Self::Echo { .. }
             | Self::BitArray { .. }
+            | Self::Handle { .. }
             | Self::RecordUpdate { .. }
             | Self::NegateBool { .. }
             | Self::NegateInt { .. } => self.location().start,
@@ -234,6 +250,7 @@ impl UntypedExpr {
             | Self::Panic { .. }
             | Self::Echo { .. }
             | Self::BitArray { .. }
+            | Self::Handle { .. }
             | Self::RecordUpdate { .. }
             | Self::NegateBool { .. }
             | Self::NegateInt { .. } => u8::MAX,
@@ -274,6 +291,7 @@ impl UntypedExpr {
             | UntypedExpr::Panic { .. }
             | UntypedExpr::Echo { .. }
             | UntypedExpr::BitArray { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::RecordUpdate { .. } => false,
         }
     }

@@ -10,6 +10,6 @@ pub fn main(wibble, a) { wibble(a / 0) }
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([main/2]).
 
--spec main(fun((integer()) -> M), integer()) -> M.
+-spec main(fun((integer()) -> O), integer()) -> O.
 main(Wibble, A) ->
     Wibble(0).

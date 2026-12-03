@@ -10,15 +10,46 @@ pub fn main(wibble, a, b) { wibble(a() / b) }
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([main/3]).
 
--spec main(fun((integer()) -> N), fun(() -> integer()), integer()) -> N.
+-spec main(fun((integer()) -> P), fun(() -> integer()), integer()) -> P.
 main(Wibble, A, B) ->
-    Wibble(begin
-        _value = A(),
+    gleamx@bind(gleamx@bind(A(), fun(Gleamx@effect1) ->
         case B of
             0 ->
                 0;
 
-            _value@1 ->
-                _value div _value@1
+            _value ->
+                Gleamx@effect1 div _value
         end
+    end), fun(Gleamx@effect0) ->
+        Wibble(Gleamx@effect0)
     end).
+
+gleamx@bind(Value, Next) ->
+    case Value of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            {'$gleamx_yield', Label, Operation, Arguments, fun(X) ->
+                gleamx@bind(K(X), Next)
+            end};
+
+        _ ->
+            Next(Value)
+    end.
+
+gleamx@handle(Label, Body, Operations, Return) ->
+    gleamx@handle_result(Label, Body(), Operations, Return).
+
+gleamx@handle_result(Label, Result, Operations, Return) ->
+    case Result of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            erlang:apply(maps:get(Operation, Operations), Arguments ++ [fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end]);
+
+        {'$gleamx_yield', Other, Operation, Arguments, K} ->
+            {'$gleamx_yield', Other, Operation, Arguments, fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end};
+
+        _ ->
+            Return(Result)
+    end.

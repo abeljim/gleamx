@@ -17,7 +17,7 @@ pub fn go(x) {
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([go/1]).
 
--spec go(list(L)) -> list(L).
+-spec go(list(N)) -> list(N).
 go(X) ->
     case X of
         [_ | _] ->

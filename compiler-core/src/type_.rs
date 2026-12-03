@@ -1166,6 +1166,50 @@ pub struct ModuleInterface {
     pub type_aliases: HashMap<EcoString, TypeAliasConstructor>,
     pub documentation: Vec<EcoString>,
     pub references: References,
+    /// Effects declared in this module.
+    pub effects: HashMap<EcoString, EffectConstructor>,
+}
+
+/// An effect declared with `effect Name(a) { ... }`.
+///
+/// Each operation of the effect is also a module function, found in the
+/// module's values under the operation's name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EffectConstructor {
+    pub publicity: Publicity,
+    pub origin: SrcSpan,
+    pub package: EcoString,
+    pub module: EcoString,
+    pub name: EcoString,
+    /// Generic type variables, one per parameter of the effect.
+    pub parameters: Vec<Arc<Type>>,
+    pub operations: Vec<EffectOperationInfo>,
+    pub documentation: Option<EcoString>,
+    pub deprecation: Deprecation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EffectOperationInfo {
+    pub name: EcoString,
+    pub kind: crate::ast::OperationKind,
+}
+
+impl EffectConstructor {
+    pub fn operation(&self, name: &str) -> Option<&EffectOperationInfo> {
+        self.operations
+            .iter()
+            .find(|operation| operation.name == name)
+    }
+
+    /// The label for this effect with the given type arguments.
+    pub fn label(&self, arguments: Vec<Arc<Type>>) -> EffectLabel {
+        EffectLabel {
+            package: self.package.clone(),
+            module: self.module.clone(),
+            name: self.name.clone(),
+            arguments,
+        }
+    }
 }
 
 impl ModuleInterface {
@@ -1341,6 +1385,23 @@ impl ModuleInterface {
 
     /// Search for an importable type that matches the given `name`
     ///
+    pub fn get_importable_effect(&self, name: &str) -> Option<&EffectConstructor> {
+        self.effects
+            .get(name)
+            .filter(|effect| effect.publicity.is_importable())
+    }
+
+    /// If this module's function `name` is an operation of one of the
+    /// module's effects, return that effect and the operation.
+    pub fn effect_of_operation(
+        &self,
+        name: &str,
+    ) -> Option<(&EffectConstructor, &EffectOperationInfo)> {
+        self.effects
+            .values()
+            .find_map(|effect| effect.operation(name).map(|operation| (effect, operation)))
+    }
+
     pub fn get_importable_type(&self, name: &str) -> Option<&TypeConstructor> {
         let type_ = self.types.get(name)?;
         if type_.publicity.is_importable() {

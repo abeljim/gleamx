@@ -20,13 +20,45 @@ fn trip(x, y, f) {
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([main/0]).
 
--spec trip(J, K, fun(() -> N)) -> {J, K, N}.
+-spec trip(K, L, fun(() -> Q)) -> {K, L, Q}.
 trip(X, Y, F) ->
-    Z = F(),
-    {X, Y, Z}.
+    gleamx@bind(F(), fun(Gleamx@effect0) ->
+        Z = Gleamx@effect0,
+        {X, Y, Z}
+    end).
 
 -spec main() -> {float(), binary(), integer()}.
 main() ->
     trip(1.0, ~"", fun() ->
         123
     end).
+
+gleamx@bind(Value, Next) ->
+    case Value of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            {'$gleamx_yield', Label, Operation, Arguments, fun(X) ->
+                gleamx@bind(K(X), Next)
+            end};
+
+        _ ->
+            Next(Value)
+    end.
+
+gleamx@handle(Label, Body, Operations, Return) ->
+    gleamx@handle_result(Label, Body(), Operations, Return).
+
+gleamx@handle_result(Label, Result, Operations, Return) ->
+    case Result of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            erlang:apply(maps:get(Operation, Operations), Arguments ++ [fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end]);
+
+        {'$gleamx_yield', Other, Operation, Arguments, K} ->
+            {'$gleamx_yield', Other, Operation, Arguments, fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end};
+
+        _ ->
+            Return(Result)
+    end.

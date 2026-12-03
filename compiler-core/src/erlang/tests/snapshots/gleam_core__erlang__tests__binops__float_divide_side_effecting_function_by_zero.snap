@@ -12,5 +12,36 @@ pub fn main(a) { a() /. 0.0 }
 
 -spec main(fun(() -> float())) -> float().
 main(A) ->
-    A(),
-    +0.0.
+    gleamx@bind(A(), fun(Gleamx@effect0) ->
+        +0.0
+    end).
+
+gleamx@bind(Value, Next) ->
+    case Value of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            {'$gleamx_yield', Label, Operation, Arguments, fun(X) ->
+                gleamx@bind(K(X), Next)
+            end};
+
+        _ ->
+            Next(Value)
+    end.
+
+gleamx@handle(Label, Body, Operations, Return) ->
+    gleamx@handle_result(Label, Body(), Operations, Return).
+
+gleamx@handle_result(Label, Result, Operations, Return) ->
+    case Result of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            erlang:apply(maps:get(Operation, Operations), Arguments ++ [fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end]);
+
+        {'$gleamx_yield', Other, Operation, Arguments, K} ->
+            {'$gleamx_yield', Other, Operation, Arguments, fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end};
+
+        _ ->
+            Return(Result)
+    end.

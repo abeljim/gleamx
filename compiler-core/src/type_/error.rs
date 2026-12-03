@@ -268,6 +268,33 @@ pub enum Error {
         location: SrcSpan,
     },
 
+    /// An effect row annotation names an effect that isn't in scope.
+    UnknownEffect {
+        location: SrcSpan,
+        name: EcoString,
+    },
+
+    /// A call performs effects that aren't handled where it happens.
+    ///
+    /// ```gleam
+    /// pub fn main() -> Int ! {} {
+    ///   raise("oh no")
+    /// }
+    /// ```
+    UnhandledEffects {
+        location: SrcSpan,
+        /// The effects handled at the call.
+        handled: Arc<Type>,
+        /// The effects the called function performs.
+        performed: Arc<Type>,
+    },
+
+    /// A `handle` expression is not well formed.
+    InvalidHandler {
+        location: SrcSpan,
+        problem: HandlerProblem,
+    },
+
     DuplicateName {
         location_a: SrcSpan,
         location_b: SrcSpan,
@@ -1445,6 +1472,9 @@ impl Error {
             | Error::IncorrectTypeArity { location, .. }
             | Error::TypeUsedAsAConstructor { location, .. }
             | Error::CouldNotUnify { location, .. }
+            | Error::UnknownEffect { location, .. }
+            | Error::UnhandledEffects { location, .. }
+            | Error::InvalidHandler { location, .. }
             | Error::RecursiveType { location, .. }
             | Error::DuplicateName {
                 location_a: location,
@@ -2020,6 +2050,33 @@ this list don't match the type of the elements being prepended to it.",
             Self::FunctionsMismatch { .. } => None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandlerProblem {
+    /// A clause names a function that is not an effect operation.
+    NotAnOperation { name: EcoString },
+    /// The clauses handle operations of more than one effect.
+    MixedEffects {
+        effect: EcoString,
+        other_effect: EcoString,
+    },
+    /// Some operations of the effect have no clause.
+    MissingOperations {
+        effect: EcoString,
+        missing: Vec<EcoString>,
+    },
+    /// Two clauses handle the same operation, or there are two `return`
+    /// clauses.
+    DuplicateClause { name: EcoString },
+    /// A clause binds a different number of arguments than the operation has.
+    IncorrectArity {
+        operation: EcoString,
+        expected: usize,
+        given: usize,
+    },
+    /// The handler has no operation clauses, so there is no effect to handle.
+    NoOperations,
 }
 
 #[derive(Debug, PartialEq)]

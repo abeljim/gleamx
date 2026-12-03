@@ -377,7 +377,13 @@ impl<'expression_typer, 'env, 'module> GuardTyper<'expression_typer, 'env, 'modu
     ) -> Result<TypedClauseGuard, Error> {
         let module_access = self
             .typer
-            .infer_module_access(&name, label, &module_location, label_location)
+            .infer_module_access(
+                &name,
+                label,
+                &module_location,
+                label_location,
+                FieldAccessUsage::Other,
+            )
             .and_then(|module_select| {
                 if let TypedExpr::ModuleSelect {
                     location,

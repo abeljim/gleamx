@@ -10,12 +10,13 @@ mod tests;
 use crate::{
     GLEAM_CORE_PACKAGE_NAME, STDLIB_PACKAGE_NAME,
     ast::{
-        self, Arg, BitArrayOption, CustomType, DefinitionLocation, Function, GroupedDefinitions,
-        Import, ModuleConstant, Publicity, RecordConstructor, RecordConstructorArg, Statement,
-        TypeAlias, TypeAst, TypeAstConstructor, TypeAstFn, TypeAstHole, TypeAstTuple, TypeAstVar,
-        TypedCustomType, TypedDefinitions, TypedExpr, TypedFunction, TypedImport, TypedModule,
-        TypedModuleConstant, TypedTypeAlias, UntypedArg, UntypedCustomType, UntypedFunction,
-        UntypedImport, UntypedModule, UntypedModuleConstant, UntypedStatement, UntypedTypeAlias,
+        self, Arg, BitArrayOption, CustomType, DefinitionLocation, EffectDefinition,
+        EffectOperation, Function, GroupedDefinitions, Import, ModuleConstant, Publicity,
+        RecordConstructor, RecordConstructorArg, Statement, TypeAlias, TypeAst, TypeAstConstructor,
+        TypeAstFn, TypeAstHole, TypeAstTuple, TypeAstVar, TypedCustomType, TypedDefinitions,
+        TypedExpr, TypedFunction, TypedImport, TypedModule, TypedModuleConstant, TypedTypeAlias,
+        UntypedArg, UntypedCustomType, UntypedFunction, UntypedImport, UntypedModule,
+        UntypedModuleConstant, UntypedStatement, UntypedTypeAlias,
     },
     build::{Origin, Outcome, Target},
     call_graph::{CallGraphNode, into_dependency_order},
@@ -24,10 +25,10 @@ use crate::{
     parse::SpannedString,
     reference::{EntityKind, LabelOwner, ReferenceKind},
     type_::{
-        self, AccessorsMap, Deprecation, FieldMap, ModuleInterface, Opaque, PatternConstructor,
-        RecordAccessor, References, Type, TypeAliasConstructor, TypeConstructor,
-        TypeValueConstructor, TypeValueConstructorField, TypeVariantConstructors, ValueConstructor,
-        ValueConstructorVariant, Warning,
+        self, AccessorsMap, Deprecation, EffectConstructor, EffectOperationInfo, FieldMap,
+        ModuleInterface, Opaque, PatternConstructor, RecordAccessor, References, Type,
+        TypeAliasConstructor, TypeConstructor, TypeValueConstructor, TypeValueConstructorField,
+        TypeVariantConstructors, ValueConstructor, ValueConstructorVariant, Warning,
         environment::*,
         error::{Error, FeatureKind, MissingAnnotation, Named, Problems, convert_unify_error},
         expression::{ExprTyper, FunctionDefinition, Implementations, Purity},
@@ -183,6 +184,7 @@ impl<A> ModuleAnalyzerConstructor<'_, A> {
             problems: Problems::new(),
             value_names: HashMap::with_capacity(module.definitions.len()),
             hydrators: HashMap::with_capacity(module.definitions.len()),
+            effect_hydrators: HashMap::new(),
             module_name: module.name.clone(),
             minimum_required_version: Version::new(0, 1, 0),
         }
@@ -205,6 +207,9 @@ struct ModuleAnalyzer<'a, A> {
     problems: Problems,
     value_names: HashMap<EcoString, SrcSpan>,
     hydrators: HashMap<EcoString, Hydrator>,
+    /// Hydrators holding the type parameters of each effect declared in the
+    /// module, used to type its operations.
+    effect_hydrators: HashMap<EcoString, Hydrator>,
     module_name: EcoString,
 
     /// The minimum Gleam version required to compile the analysed module.
@@ -242,6 +247,12 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         // anywhere in the module.
         let mut env = Importer::run(self.origin, env, &definitions.imports, &mut self.problems);
 
+        // Register effects so they can be used in the annotations of any type
+        // or function in the module.
+        for effect in &definitions.effects {
+            self.register_effect(effect, &mut env);
+        }
+
         // Register types so they can be used in constructors and functions
         // earlier in the module.
         for type_ in &definitions.custom_types {
@@ -256,6 +267,22 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         };
         for type_alias in sorted_aliases {
             self.register_type_alias(type_alias, &mut env);
+        }
+
+        // Effect operations can mention any type, so they are registered once
+        // all types are known. Each operation becomes a module function.
+        let function_names: HashSet<EcoString> = definitions
+            .functions
+            .iter()
+            .filter_map(|function| function.name.as_ref().map(|(_, name)| name.clone()))
+            .collect();
+        let mut operation_functions = vec![];
+        for effect in &definitions.effects {
+            operation_functions.extend(self.register_effect_operations(
+                effect,
+                &function_names,
+                &mut env,
+            ));
         }
 
         for function in &definitions.functions {
@@ -321,6 +348,8 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             }
         }
 
+        typed_functions.extend(operation_functions);
+
         let typed_definitions = TypedDefinitions {
             imports: typed_imports,
             constants: typed_constants,
@@ -338,6 +367,8 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         // items.
         env.module_types
             .retain(|_, info| info.module == self.module_name);
+        env.module_effects
+            .retain(|_, effect| effect.module == self.module_name);
 
         // Ensure no exported values have private types in their type signature
         for value in env.module_values.values() {
@@ -355,6 +386,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             accessors,
             names: type_names,
             module_type_aliases: type_aliases,
+            module_effects: effects,
             ..
         } = env;
 
@@ -394,6 +426,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 minimum_required_version: self.minimum_required_version,
                 type_aliases,
                 documentation,
+                effects,
                 references: References {
                     imported_modules: env
                         .imported_modules
@@ -630,6 +663,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 .hydrators
                 .remove(&name)
                 .expect("Could not find hydrator for fn");
+            expr_typer.ambient_effects = prereg_effects.clone();
 
             let (arguments, body) = expr_typer.infer_fn_with_known_types(
                 Some(name.clone()),
@@ -690,7 +724,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 expr_typer.purity
             };
 
-            let type_ = fn_(arguments_types, return_type);
+            let type_ = fn_with_effects(arguments_types, return_type, prereg_effects.clone());
             Ok((
                 type_,
                 body,
@@ -1553,6 +1587,303 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         self.record_if_error(result);
     }
 
+    /// Register the name and parameters of an effect. Its operations are
+    /// registered later by `register_effect_operations`.
+    fn register_effect(
+        &mut self,
+        effect: &EffectDefinition<()>,
+        environment: &mut Environment<'_>,
+    ) {
+        let EffectDefinition {
+            location,
+            name,
+            name_location,
+            publicity,
+            parameters,
+            operations,
+            documentation,
+            deprecation,
+            ..
+        } = effect;
+
+        self.check_name_case(*name_location, name, Named::Type);
+        if let Err(error) = environment.assert_unique_type_name(name, *location) {
+            self.problems.error(error);
+            return;
+        }
+        if let Some(previous) = environment.module_effects.get(name)
+            && previous.module == environment.current_module
+        {
+            self.problems.error(Error::DuplicateTypeName {
+                name: name.clone(),
+                location: *location,
+                previous_location: previous.origin,
+            });
+            return;
+        }
+
+        let mut seen_operations = HashMap::new();
+        for operation in operations {
+            if let Some(previous) = seen_operations.insert(&operation.name, operation.location) {
+                self.problems.error(Error::DuplicateName {
+                    location_a: operation.location,
+                    location_b: previous,
+                    name: operation.name.clone(),
+                });
+            }
+        }
+
+        let mut hydrator = Hydrator::new();
+        let parameters = self.make_type_vars(parameters, &mut hydrator, environment);
+        let constructor = EffectConstructor {
+            publicity: *publicity,
+            origin: *location,
+            package: environment.current_package.clone(),
+            module: environment.current_module.clone(),
+            name: name.clone(),
+            parameters,
+            operations: operations
+                .iter()
+                .map(|operation| EffectOperationInfo {
+                    name: operation.name.clone(),
+                    kind: operation.kind,
+                })
+                .collect(),
+            documentation: documentation.as_ref().map(|(_, doc)| doc.clone()),
+            deprecation: deprecation.clone(),
+        };
+        environment.names.named_type_in_scope(
+            environment.current_module.clone(),
+            name.clone(),
+            name.clone(),
+        );
+        let _ = environment.module_effects.insert(name.clone(), constructor);
+        let _ = self.effect_hydrators.insert(name.clone(), hydrator);
+    }
+
+    /// Register each operation of an effect as a module function, returning
+    /// the definitions of those functions. An operation's function performs
+    /// the operation:
+    ///
+    /// ```gleam
+    /// pub effect Raise { ctl raise(message: String) -> a }
+    /// // defines
+    /// pub fn raise(message: String) -> a ! {Raise | e}
+    /// ```
+    fn register_effect_operations(
+        &mut self,
+        effect: &EffectDefinition<()>,
+        function_names: &HashSet<EcoString>,
+        environment: &mut Environment<'_>,
+    ) -> Vec<TypedFunction> {
+        let Some(mut hydrator) = self.effect_hydrators.remove(&effect.name) else {
+            // The effect could not be registered, an error has been reported.
+            return vec![];
+        };
+        let Some(constructor) = environment.module_effects.get(&effect.name).cloned() else {
+            return vec![];
+        };
+        let label = constructor.label(constructor.parameters.clone());
+
+        let mut functions = Vec::with_capacity(effect.operations.len());
+        for operation in &effect.operations {
+            let EffectOperation {
+                location,
+                kind: _,
+                name,
+                name_location,
+                arguments,
+                return_annotation,
+                type_: (),
+                documentation,
+            } = operation;
+
+            self.check_name_case(*name_location, name, Named::Function);
+            if let Err(error) = assert_unique_name(&mut self.value_names, name, *location) {
+                self.problems.error(error);
+                continue;
+            }
+            if function_names.contains(name) {
+                self.problems.error(Error::DuplicateName {
+                    location_a: *location,
+                    location_b: effect.location,
+                    name: name.clone(),
+                });
+                continue;
+            }
+
+            // The operation's own type variables, such as the `a` in
+            // `ctl raise(message: String) -> a`, are local to the operation.
+            let scope = hydrator.open_new_scope();
+            let mut field_map = FieldMapBuilder::new(arguments.len() as u32);
+            let mut typed_arguments = Vec::with_capacity(arguments.len());
+            for (index, argument) in arguments.iter().enumerate() {
+                check_argument_names(&argument.names, &mut self.problems);
+                if let Err(error) = field_map.add(
+                    argument.names.get_label().map(|(label, _)| label),
+                    argument.location,
+                ) {
+                    self.problems.error(error);
+                }
+
+                let type_ = match &argument.annotation {
+                    Some(annotation) => {
+                        match hydrator.type_from_ast(annotation, environment, &mut self.problems) {
+                            Ok(type_) => type_,
+                            Err(error) => {
+                                self.problems.error(error);
+                                environment.new_generic_var()
+                            }
+                        }
+                    }
+                    None => {
+                        self.problems.error(Error::ExternalMissingAnnotation {
+                            location: argument.location,
+                            kind: MissingAnnotation::Parameter,
+                        });
+                        environment.new_generic_var()
+                    }
+                };
+
+                // Every argument is passed on to the handler, so each one
+                // needs a name even if it was written as a discard.
+                let names = match &argument.names {
+                    names @ (ast::ArgNames::Named { .. } | ast::ArgNames::NamedLabelled { .. }) => {
+                        names.clone()
+                    }
+                    ast::ArgNames::Discard { location, .. } => ast::ArgNames::Named {
+                        name: eco_format!("argument_{index}"),
+                        location: *location,
+                    },
+                    ast::ArgNames::LabelledDiscard {
+                        label,
+                        label_location,
+                        name_location,
+                        ..
+                    } => ast::ArgNames::NamedLabelled {
+                        label: label.clone(),
+                        label_location: *label_location,
+                        name: eco_format!("argument_{index}"),
+                        name_location: *name_location,
+                    },
+                };
+                typed_arguments.push(Arg {
+                    names,
+                    location: argument.location,
+                    annotation: argument.annotation.clone(),
+                    type_,
+                });
+            }
+            let return_type =
+                match hydrator.type_from_ast(return_annotation, environment, &mut self.problems) {
+                    Ok(type_) => type_,
+                    Err(error) => {
+                        self.problems.error(error);
+                        environment.new_generic_var()
+                    }
+                };
+            hydrator.close_scope(scope);
+
+            let effects =
+                type_::effects::row(vec![label.clone()], Some(environment.new_generic_var()));
+            let type_ = fn_with_effects(
+                typed_arguments.iter().map(|a| a.type_.clone()).collect(),
+                return_type.clone(),
+                effects.clone(),
+            );
+
+            let implementations = Implementations::supporting_all();
+            let variant = ValueConstructorVariant::ModuleFn {
+                documentation: documentation.as_ref().map(|(_, doc)| doc.clone()),
+                name: name.clone(),
+                field_map: field_map.finish(),
+                external_erlang: None,
+                external_javascript: None,
+                module: environment.current_module.clone(),
+                arity: arguments.len(),
+                location: *location,
+                implementations,
+                purity: Purity::Impure,
+            };
+            environment.references.register_value(
+                name.clone(),
+                EntityKind::Function,
+                *location,
+                effect.publicity,
+            );
+            environment.insert_variable(
+                name.clone(),
+                variant.clone(),
+                type_.clone(),
+                effect.publicity,
+                effect.deprecation.clone(),
+            );
+            environment.insert_module_value(
+                name.clone(),
+                ValueConstructor {
+                    publicity: effect.publicity,
+                    deprecation: effect.deprecation.clone(),
+                    type_,
+                    variant,
+                },
+            );
+
+            let perform = TypedExpr::Perform {
+                location: *location,
+                type_: return_type.clone(),
+                effect: label.clone(),
+                operation: name.clone(),
+                arguments: typed_arguments
+                    .iter()
+                    .map(|argument| {
+                        let (name, definition_location) = match &argument.names {
+                            ast::ArgNames::Named { name, location }
+                            | ast::ArgNames::NamedLabelled {
+                                name,
+                                name_location: location,
+                                ..
+                            } => (name.clone(), *location),
+                            ast::ArgNames::Discard { .. }
+                            | ast::ArgNames::LabelledDiscard { .. } => {
+                                unreachable!("operation arguments are named")
+                            }
+                        };
+                        TypedExpr::Var {
+                            location: argument.location,
+                            constructor: ValueConstructor::local_variable(
+                                definition_location,
+                                type_::error::VariableOrigin::generated(),
+                                argument.type_.clone(),
+                            ),
+                            name,
+                        }
+                    })
+                    .collect(),
+            };
+
+            functions.push(TypedFunction {
+                location: *location,
+                body_start: None,
+                end_position: location.end,
+                name: Some((*name_location, name.clone())),
+                arguments: typed_arguments,
+                body: vec![Statement::Expression(perform)],
+                publicity: effect.publicity,
+                deprecation: effect.deprecation.clone(),
+                return_annotation: Some(return_annotation.clone()),
+                return_type,
+                effects_annotation: None,
+                effects,
+                documentation: documentation.clone(),
+                external_erlang: None,
+                external_javascript: None,
+                implementations,
+                purity: Purity::Impure,
+            });
+        }
+        functions
+    }
+
     fn make_type_vars(
         &mut self,
         arguments: &[SpannedString],
@@ -1602,7 +1933,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             body: _,
             body_start: _,
             return_type: _,
-            effects_annotation: _,
+            effects_annotation,
             effects: _,
             implementations,
             purity,
@@ -1653,7 +1984,11 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
 
         // When external implementations are present then the type annotations
         // must be given in full, so we disallow holes in the annotations.
-        hydrator.permit_holes(external_erlang.is_none() && external_javascript.is_none());
+        let has_external = external_erlang.is_some() || external_javascript.is_some();
+        hydrator.permit_holes(!has_external);
+        // External code can't perform or propagate effects, so an external
+        // function and any callback it takes are total unless annotated.
+        hydrator.infer_elided_effects(!has_external);
 
         let arguments_types = arguments
             .iter()
@@ -1682,7 +2017,21 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 }
             };
 
-        let type_ = fn_(arguments_types, return_type);
+        let effects = match effects_annotation {
+            Some(annotation) => {
+                match hydrator.effect_row_from_ast(annotation, environment, &mut self.problems) {
+                    Ok(effects) => effects,
+                    Err(error) => {
+                        self.problems.error(error);
+                        environment.new_unbound_var()
+                    }
+                }
+            }
+            None if has_external => type_::effects::total(),
+            None => environment.new_unbound_var(),
+        };
+
+        let type_ = fn_with_effects(arguments_types, return_type, effects);
         let _ = self.hydrators.insert(name.clone(), hydrator);
 
         let variant = ValueConstructorVariant::ModuleFn {

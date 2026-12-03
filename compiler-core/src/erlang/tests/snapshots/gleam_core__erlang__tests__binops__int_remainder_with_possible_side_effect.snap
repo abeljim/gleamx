@@ -12,11 +12,42 @@ pub fn main(a, b) { a() % b }
 
 -spec main(fun(() -> integer()), integer()) -> integer().
 main(A, B) ->
-    _value = A(),
-    case B of
-        0 ->
-            0;
+    gleamx@bind(A(), fun(Gleamx@effect0) ->
+        case B of
+            0 ->
+                0;
 
-        _value@1 ->
-            _value rem _value@1
+            _value ->
+                Gleamx@effect0 rem _value
+        end
+    end).
+
+gleamx@bind(Value, Next) ->
+    case Value of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            {'$gleamx_yield', Label, Operation, Arguments, fun(X) ->
+                gleamx@bind(K(X), Next)
+            end};
+
+        _ ->
+            Next(Value)
+    end.
+
+gleamx@handle(Label, Body, Operations, Return) ->
+    gleamx@handle_result(Label, Body(), Operations, Return).
+
+gleamx@handle_result(Label, Result, Operations, Return) ->
+    case Result of
+        {'$gleamx_yield', Label, Operation, Arguments, K} ->
+            erlang:apply(maps:get(Operation, Operations), Arguments ++ [fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end]);
+
+        {'$gleamx_yield', Other, Operation, Arguments, K} ->
+            {'$gleamx_yield', Other, Operation, Arguments, fun(X) ->
+                gleamx@handle_result(Label, K(X), Operations, Return)
+            end};
+
+        _ ->
+            Return(Result)
     end.

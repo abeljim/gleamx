@@ -74,6 +74,7 @@ fn constant_module(constant: TypedConstant) -> ModuleInterface {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     }
 }
 
@@ -111,6 +112,7 @@ fn empty_module() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -137,6 +139,7 @@ fn with_line_numbers() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -171,6 +174,7 @@ fn module_with_private_type() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -205,6 +209,7 @@ fn module_with_app_type() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -239,6 +244,7 @@ fn module_with_fn_type() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -273,6 +279,7 @@ fn module_with_tuple_type() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -313,6 +320,7 @@ fn module_with_generic_type() {
             type_aliases: HashMap::new(),
             documentation: Vec::new(),
             references: References::default(),
+            effects: HashMap::new(),
         }
     }
 
@@ -353,6 +361,7 @@ fn module_with_type_links() {
             type_aliases: HashMap::new(),
             documentation: Vec::new(),
             references: References::default(),
+            effects: HashMap::new(),
         }
     }
 
@@ -393,6 +402,7 @@ fn module_with_type_constructor_documentation() {
             type_aliases: HashMap::new(),
             documentation: Vec::new(),
             references: References::default(),
+            effects: HashMap::new(),
         }
     }
 
@@ -436,6 +446,7 @@ fn module_with_type_constructor_origin() {
             type_aliases: HashMap::new(),
             documentation: Vec::new(),
             references: References::default(),
+            effects: HashMap::new(),
         }
     }
 
@@ -475,6 +486,7 @@ fn module_type_to_constructors_mapping() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -527,6 +539,7 @@ fn module_fn_value() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -580,6 +593,7 @@ fn deprecated_module_fn_value() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -631,6 +645,7 @@ fn private_module_fn_value() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -684,6 +699,7 @@ fn module_fn_value_regression() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -736,6 +752,7 @@ fn module_fn_value_with_field_map() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -782,6 +799,7 @@ fn record_value() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -835,6 +853,7 @@ fn record_value_with_field_map() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -911,6 +930,7 @@ fn accessors() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -987,6 +1007,7 @@ fn private_accessors() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -1244,6 +1265,7 @@ fn constant_var() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -1439,6 +1461,7 @@ fn deprecated_type() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -1490,6 +1513,7 @@ fn module_fn_value_with_external_implementations() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -1512,6 +1536,7 @@ fn module_containing_echo() {
         minimum_required_version: Version::new(0, 1, 0),
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
+        effects: HashMap::new(),
         references: References {
             echo_usages: vec![SrcSpan::new(16, 32)],
             ..References::default()
@@ -1538,6 +1563,7 @@ fn module_containing_todo() {
         minimum_required_version: Version::new(0, 1, 0),
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
+        effects: HashMap::new(),
         references: References {
             todo_usages: vec![SrcSpan::new(16, 32)],
             ..References::default()
@@ -1564,6 +1590,7 @@ fn module_containing_panic() {
         minimum_required_version: Version::new(0, 1, 0),
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
+        effects: HashMap::new(),
         references: References {
             panic_usages: vec![SrcSpan::new(16, 32)],
             ..References::default()
@@ -1622,6 +1649,7 @@ fn internal_module_fn() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -1679,6 +1707,7 @@ fn internal_annotated_module_fn() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -1731,6 +1760,7 @@ fn type_variable_ids_in_constructors_are_shared() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     let expected = HashMap::from([(
@@ -1807,6 +1837,7 @@ fn type_with_inferred_variant() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -1842,6 +1873,7 @@ fn module_with_type_aliases() {
         .into(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -1868,6 +1900,7 @@ fn module_with_documentation() {
             "And finally, a third".into(),
         ],
         references: References::default(),
+        effects: HashMap::new(),
     };
     assert_eq!(roundtrip(&module), module);
 }
@@ -1903,6 +1936,7 @@ fn module_with_opaque_type() {
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
         references: References::default(),
+        effects: HashMap::new(),
     };
 
     assert_eq!(roundtrip(&module), module);
@@ -1925,6 +1959,7 @@ fn module_with_references() {
         minimum_required_version: Version::new(0, 1, 0),
         type_aliases: HashMap::new(),
         documentation: Vec::new(),
+        effects: HashMap::new(),
         references: References {
             imported_modules: ["some_module".into(), "some_other_module".into()].into(),
             value_references: [

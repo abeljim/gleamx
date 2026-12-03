@@ -1,0 +1,7 @@
+{ok,5}
+{error,<<"division by zero">>}
+84
+[{true,true},{true,false},{false,true},{false,false}]
+{error,<<"division by zero">>}
+{ok,[100,50,20]}
+{error,<<"too big">>}

@@ -257,6 +257,12 @@ impl<'a, 'doc> Generator<'a> {
             self.register_prelude_usage(arena, &mut imports, "makeError", None);
         }
 
+        if self.tracker.effects_used {
+            self.register_prelude_usage(arena, &mut imports, "effectPerform", None);
+            self.register_prelude_usage(arena, &mut imports, "effectBind", None);
+            self.register_prelude_usage(arena, &mut imports, "effectHandle", None);
+        }
+
         if self.tracker.int_remainder_used {
             self.register_prelude_usage(arena, &mut imports, "remainderInt", None);
         }
@@ -1349,6 +1355,11 @@ pub struct ModuleConfig<'a> {
 }
 
 pub fn module(config: ModuleConfig<'_>) -> (String, Option<SourceMap>) {
+    let module = crate::effects::lowered(config.module);
+    let config = ModuleConfig {
+        module: module.as_ref(),
+        ..config
+    };
     let (output, sourcemap_builder) = {
         let arena = DocumentArena::new();
         let mut generator = Generator::new(config);
@@ -1566,6 +1577,7 @@ pub(crate) struct UsageTracker {
     pub error_used: bool,
     pub int_remainder_used: bool,
     pub make_error_used: bool,
+    pub effects_used: bool,
     pub custom_type_used: bool,
     pub int_division_used: bool,
     pub float_division_used: bool,

@@ -14,14 +14,17 @@ pub fn go(x) {
 
 
 ----- COMPILED JAVASCRIPT
+import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+
 export function go(x) {
-  let _block;
-  let $ = x();
-  if ($) {
-    _block = 1;
-  } else {
-    _block = 0;
-  }
-  let y = _block;
-  return y;
+  return effectBind(effectBind(x(), (_effect1) => {
+    if (_effect1) {
+      return 1;
+    } else {
+      return 0;
+    }
+  }), (_effect0) => {
+    let y = _effect0;
+    return y;
+  });
 }

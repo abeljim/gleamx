@@ -20,8 +20,10 @@ pub fn take_two(x: Int) -> Int {
 
 
 ----- COMPILED JAVASCRIPT
+import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
+
 export function twice(f, x) {
-  return f(f(x));
+  return effectBind(f(x), (_effect0) => { return f(_effect0); });
 }
 
 export function add_one(x) {

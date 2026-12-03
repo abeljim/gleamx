@@ -15,7 +15,7 @@ pub fn main(tuple) {
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([main/1]).
 
--spec main({K, any()}) -> K.
+-spec main({M, any()}) -> M.
 main(Tuple) ->
     {A, _} = Tuple,
     A.

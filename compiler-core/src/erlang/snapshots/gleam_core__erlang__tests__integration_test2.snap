@@ -22,7 +22,7 @@ second(List) ->
             1
     end.
 
--spec tail(list(P)) -> list(P).
+-spec tail(list(T)) -> list(T).
 tail(List) ->
     case List of
         [X | Xs] ->

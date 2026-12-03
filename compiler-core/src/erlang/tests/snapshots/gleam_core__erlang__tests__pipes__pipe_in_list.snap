@@ -14,7 +14,7 @@ pub fn x(f) {
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
 -export([x/1]).
 
--spec x(fun((integer()) -> L)) -> list(L).
+-spec x(fun((integer()) -> N)) -> list(N).
 x(F) ->
     [begin
         _pipe = 1,

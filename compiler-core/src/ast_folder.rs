@@ -64,6 +64,12 @@ pub trait UntypedModuleFolder: TypeAstFolder + UntypedExprFolder {
                         let definition = self.walk_module_constant(constant);
                         TargetedDefinition { definition, target }
                     }
+
+                    // Effect declarations contain no expressions.
+                    Definition::Effect(effect) => TargetedDefinition {
+                        definition: Definition::Effect(effect),
+                        target,
+                    },
                 }
             })
             .collect();
@@ -363,6 +369,15 @@ pub trait UntypedExprFolder: TypeAstFolder + UntypedConstantFolder + PatternFold
             UntypedExpr::NegateBool { location, value } => self.fold_negate_bool(location, value),
 
             UntypedExpr::NegateInt { location, value } => self.fold_negate_int(location, value),
+            UntypedExpr::Handle {
+                location,
+                body,
+                clauses,
+            } => UntypedExpr::Handle {
+                location,
+                body,
+                clauses,
+            },
         }
     }
 
@@ -495,6 +510,31 @@ pub trait UntypedExprFolder: TypeAstFolder + UntypedConstantFolder + PatternFold
             UntypedExpr::Pipeline { expressions } => {
                 let expressions = expressions.mapped(|expression| self.fold_expr(expression));
                 UntypedExpr::Pipeline { expressions }
+            }
+
+            UntypedExpr::Handle {
+                location,
+                body,
+                clauses,
+            } => {
+                let body = body.mapped(|statement| self.fold_statement(statement));
+                let clauses = clauses
+                    .into_iter()
+                    .map(|mut clause| {
+                        clause.arguments = clause
+                            .arguments
+                            .into_iter()
+                            .map(|argument| self.fold_arg(argument))
+                            .collect();
+                        clause.body = self.fold_expr(clause.body);
+                        clause
+                    })
+                    .collect();
+                UntypedExpr::Handle {
+                    location,
+                    body,
+                    clauses,
+                }
             }
 
             UntypedExpr::Case {

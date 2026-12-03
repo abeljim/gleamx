@@ -341,6 +341,16 @@ pub fn open_function_type(type_: Arc<Type>, fresh: impl FnOnce() -> Arc<Type>) -
     })
 }
 
+/// Open a closed row with a fresh tail variable, leaving open rows as they are.
+pub fn open_row(effects: Arc<Type>, fresh: impl FnOnce() -> Arc<Type>) -> Arc<Type> {
+    let row_ = flatten(&effects);
+    if row_.is_closed() {
+        row(row_.labels, Some(fresh()))
+    } else {
+        effects
+    }
+}
+
 /// Close the effect row of a function type that is about to be generalised:
 /// if the row's tail variable is not mentioned anywhere else in the type it
 /// can never be instantiated to anything observable, so it is bound to the

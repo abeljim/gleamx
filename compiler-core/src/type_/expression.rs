@@ -7,20 +7,25 @@ use crate::{
     analyse::{infer_bit_array_option, name::check_argument_names},
     ast::{
         Arg, Assert, Assignment, AssignmentKind, BinOp, BitArrayOption, BitArraySegment,
-        CAPTURE_VARIABLE, CallArg, Clause, Constant, FunctionLiteralKind, HasLocation,
-        ImplicitCallArgOrigin, InvalidExpression, Layer, RECORD_UPDATE_VARIABLE,
-        RecordBeingUpdated, Statement, TodoKind, TypeAst, TypedArg, TypedAssert, TypedAssignment,
-        TypedClause, TypedClauseGuard, TypedConstant, TypedExpr, TypedMultiPattern, TypedStatement,
+        CAPTURE_VARIABLE, CallArg, Clause, Constant, FunctionLiteralKind, HandlerClauseName,
+        HasLocation, ImplicitCallArgOrigin, InvalidExpression, Layer, OperationKind,
+        RECORD_UPDATE_VARIABLE, RecordBeingUpdated, Statement, TodoKind, TypeAst, TypedArg,
+        TypedAssert, TypedAssignment, TypedClause, TypedClauseGuard, TypedConstant, TypedExpr,
+        TypedMultiPattern, TypedOperationClause, TypedReturnClause, TypedStatement,
         USE_ASSIGNMENT_VARIABLE, UntypedArg, UntypedAssert, UntypedAssignment, UntypedClause,
         UntypedClauseGuard, UntypedConstant, UntypedExpr, UntypedExprBitArraySegment,
-        UntypedMultiPattern, UntypedStatement, UntypedUse, UntypedUseAssignment, Use,
-        UseAssignment,
+        UntypedHandlerClause, UntypedMultiPattern, UntypedStatement, UntypedUse,
+        UntypedUseAssignment, Use, UseAssignment,
     },
     build::Target,
     exhaustiveness::{self, CompileCaseResult, CompiledCase, Reachability},
     parse::{LiteralFloatValue, PatternPosition},
     reference::{LabelOwner, LabelSyntax, ReferenceKind},
-    type_::{constant::ConstantTyper, guard::GuardTyper},
+    type_::{
+        constant::ConstantTyper,
+        error::{HandlerProblem, VariableDeclaration, VariableSyntax},
+        guard::GuardTyper,
+    },
 };
 use ecow::eco_format;
 use hexpm::version::{LowestVersion, Version};
@@ -300,6 +305,11 @@ pub(crate) struct ExprTyper<'a, 'b> {
     // Type hydrator for creating types from annotations
     pub(crate) hydrator: Hydrator,
 
+    /// The effects that may be performed by the code being typed: those of
+    /// the enclosing function, plus any handled by enclosing `handle`
+    /// expressions. Every call's effects are unified with this row.
+    pub(crate) ambient_effects: Arc<Type>,
+
     // Accumulated errors and warnings found while typing the expression
     pub(crate) problems: &'a mut Problems,
 }
@@ -339,8 +349,11 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         };
 
         hydrator.permit_holes(true);
+        hydrator.infer_elided_effects(true);
+        let ambient_effects = environment.new_unbound_var();
         Self {
             hydrator,
+            ambient_effects,
             previous_panics: false,
             already_warned_for_unreachable_code: false,
             environment,
@@ -404,6 +417,29 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         ids: &mut imbl::HashMap<u64, Arc<Type>>,
     ) -> Arc<Type> {
         self.environment.instantiate(t, ids, &self.hydrator)
+    }
+
+    /// Instantiate the type of a value being referenced. A function type with
+    /// a closed effect row is also opened, so a function that performs some
+    /// effects can be used wherever more effects are handled.
+    fn instantiate_value(&mut self, type_: Arc<Type>) -> Arc<Type> {
+        let type_ = self.instantiate(type_, &mut hashmap![]);
+        effects::open_function_type(type_, || self.environment.new_unbound_var())
+    }
+
+    /// The effects of a call must be handled where the call happens.
+    fn unify_call_effects(&mut self, fun: &TypedExpr, location: SrcSpan) {
+        let Some(effects) = fun.type_().fn_effects() else {
+            return;
+        };
+        let effects = effects::open_row(effects, || self.environment.new_unbound_var());
+        if unify(effects.clone(), self.ambient_effects.clone()).is_err() {
+            self.problems.error(Error::UnhandledEffects {
+                location,
+                handled: self.ambient_effects.clone(),
+                performed: effects,
+            });
+        }
     }
 
     pub fn new_unbound_var(&mut self) -> Arc<Type> {
@@ -559,6 +595,12 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             UntypedExpr::BitArray { location, segments } => {
                 self.infer_bit_array(segments, location)
             }
+
+            UntypedExpr::Handle {
+                location,
+                body,
+                clauses,
+            } => Ok(self.infer_handle(location, body, clauses)),
 
             UntypedExpr::RecordUpdate {
                 location,
@@ -1210,6 +1252,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 | UntypedExpr::Panic { .. }
                 | UntypedExpr::String { .. }
                 | UntypedExpr::BitArray { .. }
+                | UntypedExpr::Handle { .. }
                 | UntypedExpr::NegateInt { .. }
                 | UntypedExpr::NegateBool { .. }
                 | UntypedExpr::RecordUpdate { .. }
@@ -1263,13 +1306,19 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         // no way for a call to `divide_partial` to produce any side effects.
         self.purity = Purity::Pure;
 
-        let (arguments, body) = match self.do_infer_fn(
+        // The body of the function is run when it is called, not where it is
+        // defined, so it has effects of its own.
+        let function_effects = self.new_unbound_var();
+        let outer_effects = std::mem::replace(&mut self.ambient_effects, function_effects.clone());
+        let result = self.do_infer_fn(
             None,
             arguments,
             expected_arguments,
             body,
             &return_annotation,
-        ) {
+        );
+        self.ambient_effects = outer_effects;
+        let (arguments, body) = match result {
             Ok(result) => result,
             Err(error) => {
                 self.problems.error(error);
@@ -1277,7 +1326,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             }
         };
         let arguments_types = arguments.iter().map(|a| a.type_.clone()).collect();
-        let type_ = fn_(arguments_types, body.last().type_());
+        let type_ = fn_with_effects(arguments_types, body.last().type_(), function_effects);
 
         // Defining an anonymous function never panics.
         self.already_warned_for_unreachable_code = already_warned_for_unreachable_code;
@@ -1376,6 +1425,9 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::Invalid { .. } => None,
         };
         if let Some((location, kind)) = todopanic {
@@ -1590,8 +1642,13 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         // Computes a potential module access. This will be used if a record access can't be used.
         // Computes both the inferred access and if it shadows a variable.
         let module_access = if let UntypedExpr::Var { name, .. } = &container {
-            let module_access =
-                self.infer_module_access(name, label.clone(), &container_location, label_location);
+            let module_access = self.infer_module_access(
+                name,
+                label.clone(),
+                &container_location,
+                label_location,
+                usage,
+            );
             // Returns the result and if it shadows an existing variable in scope
             Some((module_access, self.environment.scope.contains_key(name)))
         } else {
@@ -1870,6 +1927,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         | UntypedExpr::Panic { .. }
                         | UntypedExpr::Echo { .. }
                         | UntypedExpr::BitArray { .. }
+                        | UntypedExpr::Handle { .. }
                         | UntypedExpr::RecordUpdate { .. }
                         | UntypedExpr::NegateBool { .. }
                         | UntypedExpr::NegateInt { .. } => (),
@@ -2701,6 +2759,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         label: EcoString,
         module_location: &SrcSpan,
         select_location: SrcSpan,
+        usage: FieldAccessUsage,
     ) -> Result<TypedExpr, Error> {
         let location = module_location.merge(&select_location);
 
@@ -2741,7 +2800,21 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             (module.name.clone(), constructor.clone())
         };
 
-        let type_ = self.instantiate(constructor.type_, &mut hashmap![]);
+        // A function that is called keeps its effects exactly as declared:
+        // `unify_call_effects` takes care of calling it with more effects
+        // handled, and code generation relies on total functions staying total.
+        // Record constructors never perform effects, so they are not opened.
+        let type_ = match usage {
+            _ if constructor.variant.is_record() => {
+                self.instantiate(constructor.type_.clone(), &mut hashmap![])
+            }
+            FieldAccessUsage::MethodCall => {
+                self.instantiate(constructor.type_.clone(), &mut hashmap![])
+            }
+            FieldAccessUsage::Other | FieldAccessUsage::RecordUpdate => {
+                self.instantiate_value(constructor.type_.clone())
+            }
+        };
 
         self.narrow_implementations(select_location, &constructor.variant)?;
 
@@ -2952,6 +3025,9 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::Invalid { .. } => {
                 return Err(Error::RecordUpdateInvalidConstructor {
                     location: typed_constructor.location(),
@@ -3548,8 +3624,13 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             }
         }
 
-        // Instantiate generic variables into unbound variables for this usage
-        let type_ = self.instantiate(type_, &mut hashmap![]);
+        // Instantiate generic variables into unbound variables for this usage.
+        // See `infer_module_access` for why called functions are not opened.
+        let type_ = match value_usage {
+            _ if variant.is_record() => self.instantiate(type_, &mut hashmap![]),
+            ValueUsage::Call { .. } => self.instantiate(type_, &mut hashmap![]),
+            ValueUsage::Other => self.instantiate_value(type_),
+        };
         Ok(ValueConstructor {
             publicity,
             deprecation,
@@ -3762,6 +3843,9 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::Invalid { .. } => return Ok(None),
         };
 
@@ -3828,6 +3912,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             | UntypedExpr::Panic { .. }
             | UntypedExpr::Echo { .. }
             | UntypedExpr::BitArray { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::RecordUpdate { .. }
             | UntypedExpr::NegateBool { .. }
             | UntypedExpr::NegateInt { .. } => self.infer(fun),
@@ -4167,6 +4252,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             self.warn_for_unreachable_code(fun.location(), PanicPosition::LastFunctionArgument);
         }
 
+        self.unify_call_effects(&fun, location);
+
         (fun, typed_arguments, return_type)
     }
 
@@ -4413,6 +4500,333 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         })
     }
 
+    /// Type a `handle` expression. See "Typing rules" in `EFFECTS.md`.
+    fn infer_handle(
+        &mut self,
+        location: SrcSpan,
+        body: Vec1<UntypedStatement>,
+        clauses: Vec<UntypedHandlerClause>,
+    ) -> TypedExpr {
+        // First work out which effect is being handled from the operations
+        // named by the clauses.
+        let mut effect: Option<EffectConstructor> = None;
+        let mut operation_clauses = vec![];
+        let mut return_clauses = vec![];
+        for clause in clauses {
+            let (module, name, name_location) = match &clause.name {
+                HandlerClauseName::Return { .. } => {
+                    return_clauses.push(clause);
+                    continue;
+                }
+                HandlerClauseName::Operation {
+                    module,
+                    name,
+                    location,
+                } => (module.clone(), name.clone(), *location),
+            };
+
+            let constructor = match self.do_infer_value_constructor(
+                &module,
+                &name,
+                &name_location,
+                ValueUsage::Other,
+                ReferenceRegistration::Register,
+            ) {
+                Ok(constructor) => constructor,
+                Err(error) => {
+                    self.problems.error(error);
+                    continue;
+                }
+            };
+            let operation = match &constructor.variant {
+                ValueConstructorVariant::ModuleFn {
+                    module: function_module,
+                    name: function_name,
+                    ..
+                } => self
+                    .environment
+                    .effect_of_operation(function_module, function_name),
+                ValueConstructorVariant::LocalVariable { .. }
+                | ValueConstructorVariant::ModuleConstant { .. }
+                | ValueConstructorVariant::Record { .. } => None,
+            };
+            let Some((operation_effect, operation)) = operation else {
+                self.problems.error(Error::InvalidHandler {
+                    location: name_location,
+                    problem: HandlerProblem::NotAnOperation { name },
+                });
+                continue;
+            };
+
+            match &effect {
+                None => effect = Some(operation_effect),
+                Some(effect)
+                    if effect.module == operation_effect.module
+                        && effect.name == operation_effect.name => {}
+                Some(effect) => {
+                    self.problems.error(Error::InvalidHandler {
+                        location: name_location,
+                        problem: HandlerProblem::MixedEffects {
+                            effect: effect.name.clone(),
+                            other_effect: operation_effect.name.clone(),
+                        },
+                    });
+                    continue;
+                }
+            }
+            operation_clauses.push((clause, operation, constructor.type_));
+        }
+
+        let outer_effects = self.ambient_effects.clone();
+        let Some(effect) = effect else {
+            if operation_clauses.is_empty() {
+                self.problems.error(Error::InvalidHandler {
+                    location,
+                    problem: HandlerProblem::NoOperations,
+                });
+            }
+            return self.error_expr(location);
+        };
+
+        // Every operation must be handled exactly once.
+        let mut handled = HashSet::new();
+        for (clause, operation, _) in &operation_clauses {
+            if !handled.insert(operation.name.clone()) {
+                self.problems.error(Error::InvalidHandler {
+                    location: clause.name.location(),
+                    problem: HandlerProblem::DuplicateClause {
+                        name: operation.name.clone(),
+                    },
+                });
+            }
+        }
+        let missing = effect
+            .operations
+            .iter()
+            .filter(|operation| !handled.contains(&operation.name))
+            .map(|operation| operation.name.clone())
+            .collect_vec();
+        if !missing.is_empty() {
+            self.problems.error(Error::InvalidHandler {
+                location,
+                problem: HandlerProblem::MissingOperations {
+                    effect: effect.name.clone(),
+                    missing,
+                },
+            });
+        }
+        if let Some(duplicate) = return_clauses.get(1) {
+            self.problems.error(Error::InvalidHandler {
+                location: duplicate.name.location(),
+                problem: HandlerProblem::DuplicateClause {
+                    name: "return".into(),
+                },
+            });
+        }
+
+        // The body runs with the effect handled.
+        let label = effect.label(
+            effect
+                .parameters
+                .iter()
+                .map(|_| self.new_unbound_var())
+                .collect(),
+        );
+        let body_effects = effects::row(vec![label.clone()], Some(outer_effects.clone()));
+        self.ambient_effects = body_effects;
+        let body = self.value_in_new_scope(|this| this.infer_statements(body));
+        self.ambient_effects = outer_effects.clone();
+        let body_type = body.last().type_();
+
+        // The type of the whole expression is the type of the return clause,
+        // or of the body if there is none.
+        let return_clause = return_clauses.into_iter().next().map(|clause| {
+            let UntypedHandlerClause {
+                location: clause_location,
+                arguments,
+                body: clause_body,
+                ..
+            } = clause;
+            let (mut arguments, body) = self.infer_handler_clause(
+                arguments,
+                &[body_type.clone()],
+                None,
+                clause_location,
+                clause_body,
+            );
+            if arguments.len() != 1 {
+                self.problems.error(Error::InvalidHandler {
+                    location: clause_location,
+                    problem: HandlerProblem::IncorrectArity {
+                        operation: "return".into(),
+                        expected: 1,
+                        given: arguments.len(),
+                    },
+                });
+            }
+            let argument = if arguments.is_empty() {
+                Arg {
+                    names: ArgNames::Discard {
+                        name: "_".into(),
+                        location: clause_location,
+                    },
+                    location: clause_location,
+                    annotation: None,
+                    type_: body_type.clone(),
+                }
+            } else {
+                arguments.swap_remove(0)
+            };
+            TypedReturnClause {
+                location: clause_location,
+                argument,
+                body,
+            }
+        });
+        let type_ = match &return_clause {
+            Some(clause) => clause.body.type_(),
+            None => body_type,
+        };
+
+        // Each operation clause is given the operation's arguments and, for
+        // `ctl` operations, the continuation as `resume`.
+        let mut typed_clauses = Vec::with_capacity(operation_clauses.len());
+        for (clause, operation, operation_type) in operation_clauses {
+            let UntypedHandlerClause {
+                location: clause_location,
+                name: clause_name,
+                arguments,
+                body: clause_body,
+            } = clause;
+
+            let Some((parameter_types, result_type)) = operation_type.fn_types() else {
+                continue;
+            };
+            // Tie the instantiated operation's effect to the one handled here.
+            if let Some(operation_effects) = operation_type.fn_effects() {
+                let operation_row = effects::flatten(&operation_effects);
+                if let Some(operation_label) = operation_row.labels.first() {
+                    for (a, b) in operation_label.arguments.iter().zip(&label.arguments) {
+                        if let Err(error) = unify(a.clone(), b.clone()) {
+                            self.problems
+                                .error(convert_unify_error(error, clause_location));
+                        }
+                    }
+                }
+            }
+
+            if arguments.len() != parameter_types.len() {
+                self.problems.error(Error::InvalidHandler {
+                    location: clause_name.location(),
+                    problem: HandlerProblem::IncorrectArity {
+                        operation: operation.name.clone(),
+                        expected: parameter_types.len(),
+                        given: arguments.len(),
+                    },
+                });
+            }
+
+            let resume_type = fn_with_effects(
+                vec![result_type.clone()],
+                type_.clone(),
+                outer_effects.clone(),
+            );
+            let (resume, clause_type) = match operation.kind {
+                OperationKind::Ctl => (Some(resume_type.clone()), type_.clone()),
+                // A `fn` operation's clause produces the operation's result,
+                // and the handler resumes with it.
+                OperationKind::Fn => (None, result_type.clone()),
+            };
+            let (arguments, body) = self.infer_handler_clause(
+                arguments,
+                &parameter_types,
+                resume,
+                clause_location,
+                clause_body,
+            );
+            if let Err(error) = unify(clause_type, body.type_()) {
+                self.problems
+                    .error(convert_unify_error(error, body.type_defining_location()));
+            }
+
+            typed_clauses.push(TypedOperationClause {
+                location: clause_location,
+                name_location: clause_name.location(),
+                operation: operation.name,
+                kind: operation.kind,
+                arguments,
+                resume_type,
+                body,
+            });
+        }
+
+        TypedExpr::Handle {
+            location,
+            type_,
+            effect: label,
+            body,
+            clauses: typed_clauses,
+            return_clause: return_clause.map(Box::new),
+            outer_effects,
+        }
+    }
+
+    /// Type the body of a handler clause with its arguments, and `resume` if
+    /// given, in scope. `resume` is defined at the location of the clause,
+    /// which effect lowering relies on.
+    fn infer_handler_clause(
+        &mut self,
+        arguments: Vec<UntypedArg>,
+        argument_types: &[Arc<Type>],
+        resume: Option<Arc<Type>>,
+        clause_location: SrcSpan,
+        body: UntypedExpr,
+    ) -> (Vec<TypedArg>, TypedExpr) {
+        self.value_in_new_scope(|this| {
+            let mut typed_arguments = Vec::with_capacity(arguments.len());
+            for (index, argument) in arguments.into_iter().enumerate() {
+                check_argument_names(&argument.names, this.problems);
+                let type_ = argument_types
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| this.new_unbound_var());
+                if let ArgNames::Named { name, location }
+                | ArgNames::NamedLabelled {
+                    name,
+                    name_location: location,
+                    ..
+                } = &argument.names
+                {
+                    let origin = VariableOrigin {
+                        syntax: VariableSyntax::Variable(name.clone()),
+                        declaration: VariableDeclaration::ClausePattern,
+                    };
+                    this.environment.insert_local_variable(
+                        name.clone(),
+                        *location,
+                        origin.clone(),
+                        type_.clone(),
+                    );
+                    this.environment
+                        .init_usage(name.clone(), origin, *location, this.problems);
+                }
+                typed_arguments.push(argument.set_type(type_));
+            }
+
+            if let Some(resume) = resume {
+                this.environment.insert_local_variable(
+                    crate::effects::RESUME_VARIABLE.into(),
+                    clause_location,
+                    VariableOrigin::generated(),
+                    resume,
+                );
+            }
+
+            let body = this.infer(body);
+            (typed_arguments, body)
+        })
+    }
+
     fn infer_block(&mut self, statements: Vec1<UntypedStatement>, location: SrcSpan) -> TypedExpr {
         self.expr_in_new_scope(|typer| {
             let statements = typer.infer_statements(statements);
@@ -4578,6 +4992,9 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             | TypedExpr::RecordUpdate { .. }
             | TypedExpr::NegateBool { .. }
             | TypedExpr::NegateInt { .. }
+            | TypedExpr::Handle { .. }
+            | TypedExpr::Perform { .. }
+            | TypedExpr::EffectBind { .. }
             | TypedExpr::Invalid { .. } => (),
         }
     }
@@ -5015,6 +5432,9 @@ fn check_subject_for_redundant_match(
         | TypedExpr::RecordUpdate { .. }
         | TypedExpr::NegateBool { .. }
         | TypedExpr::NegateInt { .. }
+        | TypedExpr::Handle { .. }
+        | TypedExpr::Perform { .. }
+        | TypedExpr::EffectBind { .. }
         | TypedExpr::Invalid { .. } => match subject.record_constructor_arity() {
             // We make sure to not emit warnings if the case is being used like an
             // if expression:

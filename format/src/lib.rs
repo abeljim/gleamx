@@ -433,6 +433,8 @@ impl<'a, 'doc> Formatter<'a> {
 
             Definition::CustomType(custom_type) => self.custom_type(arena, custom_type),
 
+            Definition::Effect(effect) => self.effect_definition(arena, effect),
+
             Definition::Import(Import {
                 module,
                 as_name,
@@ -920,17 +922,29 @@ impl<'a, 'doc> Formatter<'a> {
                 arguments,
                 return_,
                 location,
-            }) => FN_DOCUMENT
-                .append(arena, self.type_arguments(arena, arguments, location))
-                .group(arena)
-                .append(arena, SPACE_RIGHT_ARROW_DOCUMENT)
-                .append(
-                    arena,
-                    BREAKABLE_SPACE_DOCUMENT
-                        .append(arena, self.type_ast(arena, return_))
-                        .group(arena)
-                        .nest(arena, INDENT),
-                ),
+                effects,
+            }) => {
+                // Arguments come first so their comments are printed in order.
+                let arguments = self.type_arguments(arena, arguments, location);
+                let return_ = self.type_ast(arena, return_);
+                let return_ = match effects {
+                    Some(effects) => {
+                        docvec![arena, return_, " ! ", self.effect_row(arena, effects)]
+                    }
+                    None => return_,
+                };
+                FN_DOCUMENT
+                    .append(arena, arguments)
+                    .group(arena)
+                    .append(arena, SPACE_RIGHT_ARROW_DOCUMENT)
+                    .append(
+                        arena,
+                        BREAKABLE_SPACE_DOCUMENT
+                            .append(arena, return_)
+                            .group(arena)
+                            .nest(arena, INDENT),
+                    )
+            }
 
             TypeAst::Var(TypeAstVar { name, .. }) => name.to_doc(arena),
 
@@ -1099,6 +1113,12 @@ impl<'a, 'doc> Formatter<'a> {
             Some(annotation) => signature
                 .append(arena, SPACE_RIGHT_ARROW_SPACE_DOCUMENT)
                 .append(arena, self.type_ast(arena, annotation)),
+            None => signature,
+        };
+
+        // Add effects annotation
+        let signature = match &effects_annotation {
+            Some(effects) => docvec![arena, signature, " ! ", self.effect_row(arena, effects)],
             None => signature,
         };
 
@@ -1371,6 +1391,12 @@ impl<'a, 'doc> Formatter<'a> {
                 location,
             ),
 
+            UntypedExpr::Handle {
+                location,
+                body,
+                clauses,
+            } => self.handle(arena, body, clauses, location),
+
             UntypedExpr::FieldAccess {
                 label, container, ..
             } => self
@@ -1607,6 +1633,7 @@ impl<'a, 'doc> Formatter<'a> {
             | UntypedExpr::List { .. }
             | UntypedExpr::Call { .. }
             | UntypedExpr::Case { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::FieldAccess { .. }
             | UntypedExpr::Tuple { .. }
             | UntypedExpr::TupleIndex { .. }
@@ -1771,6 +1798,211 @@ impl<'a, 'doc> Formatter<'a> {
                 LINE_DOCUMENT.append(arena, clauses_doc).nest(arena, INDENT),
             )
             .append(arena, closing_bracket)
+            .force_break(arena)
+    }
+
+    /// ```gleam
+    /// handle {
+    ///   body
+    /// } with {
+    ///   raise(message) -> Error(message)
+    /// }
+    /// ```
+    fn handle(
+        &mut self,
+        arena: &'doc DocumentArena<'a, 'doc>,
+        body: &'a Vec1<UntypedStatement>,
+        clauses: &'a [UntypedHandlerClause],
+        location: &'a SrcSpan,
+    ) -> Document<'a, 'doc> {
+        let body_end = clauses
+            .first()
+            .map_or(body.last().location().end, |clause| clause.location.start);
+        let body_location = SrcSpan::new(location.start, body.last().location().end);
+        let _ = body_end;
+        let body = self.block(arena, &body_location, body, true);
+
+        let clauses_doc = arena.concat(clauses.iter().enumerate().map(|(index, clause)| {
+            let space_before = self.pop_empty_lines(clause.location.start);
+            let comments = self.pop_comments(clause.location.start);
+            let name = match &clause.name {
+                HandlerClauseName::Return { .. } => "return".to_doc(arena),
+                HandlerClauseName::Operation {
+                    module: Some((module, _)),
+                    name,
+                    ..
+                } => docvec![arena, module, ".", name],
+                HandlerClauseName::Operation {
+                    module: None, name, ..
+                } => name.to_doc(arena),
+            };
+            let arguments = clause
+                .arguments
+                .iter()
+                .map(|argument| self.fn_arg(arena, argument))
+                .collect_vec();
+            let clause_doc = docvec![
+                arena,
+                name,
+                "(",
+                arena.join(arguments, ", ".to_doc(arena)),
+                ")",
+                SPACE_DOCUMENT,
+                RIGHT_ARROW_DOCUMENT
+            ]
+            .group(arena)
+            .append(arena, self.case_clause_value(arena, &clause.body))
+            .group(arena);
+            let clause_doc = match printed_comments(arena, comments, false) {
+                Some(comments) => comments
+                    .append(arena, LINE_DOCUMENT)
+                    .append(arena, clause_doc),
+                None => clause_doc,
+            };
+            if index == 0 {
+                clause_doc
+            } else if space_before {
+                TWO_LINES_DOCUMENT.append(arena, clause_doc)
+            } else {
+                LINE_DOCUMENT.append(arena, clause_doc)
+            }
+        }));
+
+        let comments = self.pop_comments(location.end);
+        let closing_bracket = match printed_comments(arena, comments, false) {
+            None => docvec![arena, LINE_DOCUMENT, CLOSE_CURLY_DOCUMENT],
+            Some(comment) => docvec![arena, LINE_DOCUMENT, comment]
+                .nest(arena, INDENT)
+                .append(arena, LINE_DOCUMENT)
+                .append(arena, CLOSE_CURLY_DOCUMENT),
+        };
+
+        docvec![arena, "handle ", body, " with {"]
+            .append(
+                arena,
+                LINE_DOCUMENT.append(arena, clauses_doc).nest(arena, INDENT),
+            )
+            .append(arena, closing_bracket)
+            .force_break(arena)
+    }
+
+    /// `{A, B(Int) | e}` or `e`
+    fn effect_row(
+        &mut self,
+        arena: &'doc DocumentArena<'a, 'doc>,
+        row: &'a TypeAstEffectRow,
+    ) -> Document<'a, 'doc> {
+        let TypeAstEffectRow {
+            effects,
+            tail,
+            braces,
+            ..
+        } = row;
+        if !braces && let Some(tail) = tail {
+            return self.type_ast(arena, tail);
+        }
+        let effects = effects
+            .iter()
+            .map(|effect| {
+                self.type_ast_constructor(arena, &effect.name, &effect.arguments, &effect.location)
+            })
+            .collect_vec();
+        let effects = arena.join(effects, ", ".to_doc(arena));
+        match tail {
+            Some(tail) if !row.effects.is_empty() => {
+                docvec![arena, "{", effects, " | ", self.type_ast(arena, tail), "}"]
+            }
+            Some(tail) => docvec![arena, "{", self.type_ast(arena, tail), "}"],
+            None => docvec![arena, "{", effects, "}"],
+        }
+    }
+
+    /// ```gleam
+    /// pub effect State(s) {
+    ///   ctl get() -> s
+    /// }
+    /// ```
+    fn effect_definition(
+        &mut self,
+        arena: &'doc DocumentArena<'a, 'doc>,
+        effect: &'a EffectDefinition<()>,
+    ) -> Document<'a, 'doc> {
+        let EffectDefinition {
+            location,
+            end_position,
+            name,
+            publicity,
+            parameters,
+            operations,
+            deprecation,
+            ..
+        } = effect;
+
+        let _ = self.pop_empty_lines(location.end);
+        let attributes = AttributesPrinter::new()
+            .set_deprecation(deprecation)
+            .set_internal(*publicity)
+            .to_doc(arena);
+        let name = if parameters.is_empty() {
+            name.clone().to_doc(arena)
+        } else {
+            let parameters = parameters
+                .iter()
+                .map(|(_, parameter)| parameter.to_doc(arena))
+                .collect_vec();
+            name.clone()
+                .to_doc(arena)
+                .append(arena, self.wrap_arguments(arena, parameters, location.end))
+                .group(arena)
+        };
+        let doc = docvec![arena, attributes, pub_(*publicity), "effect ", name, " {"];
+
+        let inner = arena.concat(operations.iter().map(|operation| {
+            let separator = if self.pop_empty_lines(operation.location.start) {
+                TWO_LINES_DOCUMENT
+            } else {
+                LINE_DOCUMENT
+            };
+            let comments = self.pop_comments(operation.location.start);
+            let doc_comments = self.doc_comments(arena, operation.location.start);
+            let keyword = match operation.kind {
+                OperationKind::Fn => "fn ",
+                OperationKind::Ctl => "ctl ",
+            };
+            let arguments = operation
+                .arguments
+                .iter()
+                .map(|argument| self.fn_arg(arena, argument))
+                .collect_vec();
+            let signature = docvec![
+                arena,
+                keyword,
+                operation.name.clone(),
+                self.wrap_arguments(
+                    arena,
+                    arguments,
+                    operation.return_annotation.location().start
+                ),
+                SPACE_RIGHT_ARROW_SPACE_DOCUMENT,
+                self.type_ast(arena, &operation.return_annotation)
+            ]
+            .group(arena);
+            separator.append(
+                arena,
+                commented(arena, doc_comments.append(arena, signature), comments),
+            )
+        }));
+
+        let inner = match printed_comments(arena, self.pop_comments(*end_position), false) {
+            Some(comments) => inner.append(arena, LINE_DOCUMENT).append(arena, comments),
+            None => inner,
+        }
+        .nest(arena, INDENT)
+        .group(arena);
+
+        doc.append(arena, inner)
+            .append(arena, LINE_DOCUMENT)
+            .append(arena, CLOSE_CURLY_DOCUMENT)
             .force_break(arena)
     }
 
@@ -1990,6 +2222,7 @@ impl<'a, 'doc> Formatter<'a> {
             | UntypedExpr::Call { .. }
             | UntypedExpr::Pipeline { .. }
             | UntypedExpr::Case { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::FieldAccess { .. }
             | UntypedExpr::Tuple { .. }
             | UntypedExpr::TupleIndex { .. }
@@ -2591,7 +2824,7 @@ impl<'a, 'doc> Formatter<'a> {
                 }
             }
 
-            UntypedExpr::Case { .. } => LINE_DOCUMENT
+            UntypedExpr::Case { .. } | UntypedExpr::Handle { .. } => LINE_DOCUMENT
                 .append(arena, self.expr(arena, expression))
                 .nest(arena, INDENT),
 
@@ -2629,7 +2862,7 @@ impl<'a, 'doc> Formatter<'a> {
         expression: &'a UntypedExpr,
     ) -> Document<'a, 'doc> {
         match expression {
-            UntypedExpr::Case { .. } => SPACE_DOCUMENT
+            UntypedExpr::Case { .. } | UntypedExpr::Handle { .. } => SPACE_DOCUMENT
                 .append(arena, self.expr(arena, expression))
                 .group(arena),
             UntypedExpr::Int { .. }
@@ -3054,6 +3287,7 @@ impl<'a, 'doc> Formatter<'a> {
             | UntypedExpr::BinOp { .. }
             | UntypedExpr::Pipeline { .. }
             | UntypedExpr::Case { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::FieldAccess { .. }
             | UntypedExpr::Tuple { .. }
             | UntypedExpr::TupleIndex { .. }
@@ -3439,6 +3673,7 @@ impl<'a, 'doc> Formatter<'a> {
             | UntypedExpr::Call { .. }
             | UntypedExpr::Pipeline { .. }
             | UntypedExpr::Case { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::FieldAccess { .. }
             | UntypedExpr::Tuple { .. }
             | UntypedExpr::TupleIndex { .. }
@@ -3481,6 +3716,7 @@ impl<'a, 'doc> Formatter<'a> {
             | UntypedExpr::Call { .. }
             | UntypedExpr::Pipeline { .. }
             | UntypedExpr::Case { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::FieldAccess { .. }
             | UntypedExpr::Tuple { .. }
             | UntypedExpr::TupleIndex { .. }
@@ -3647,6 +3883,7 @@ impl<'a, 'doc> Formatter<'a> {
             | UntypedExpr::Call { .. }
             | UntypedExpr::Pipeline { .. }
             | UntypedExpr::Case { .. }
+            | UntypedExpr::Handle { .. }
             | UntypedExpr::FieldAccess { .. }
             | UntypedExpr::Tuple { .. }
             | UntypedExpr::TupleIndex { .. }
@@ -4242,6 +4479,7 @@ fn is_breakable_argument(expression: &UntypedExpr, arity: usize) -> bool {
         UntypedExpr::Fn { .. }
         | UntypedExpr::Block { .. }
         | UntypedExpr::Case { .. }
+        | UntypedExpr::Handle { .. }
         | UntypedExpr::List { .. }
         | UntypedExpr::Tuple { .. }
         | UntypedExpr::BitArray { .. } => true,
