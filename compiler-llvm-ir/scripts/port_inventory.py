@@ -15,6 +15,8 @@ Status comes from the Rust sources:
   marks the port of a fn or decl that only the reference has; anywhere else
   (a field, a match arm, a statement in a fn body) it marks a hunk Roc added
   to an upstream item, and `<name>` is that item or the added field or tag;
+  `(gleamx fix)` in place of `(Roc addition...)` marks the same for a fix
+  made in the reference (see "gleamx fixes" in `UPSTREAM.md`);
 - `todo!("port: <File>.zig:<line> <name>")` marks a stub.
 
 Declarations (types and consts) without a marker are matched by their
@@ -35,7 +37,7 @@ FILES = ['Builder.zig', 'ir.zig', 'bitcode_writer.zig']
 SRC = os.path.join(os.path.dirname(__file__), '..', 'src')
 
 MARKER = re.compile(r'^\s*// zig: (\w+\.zig):(\d+) (\S+)\s*$')
-REF_MARKER = re.compile(r'^\s*// zig: reference/(\w+\.zig):(\d+) (\S+) \(Roc addition[^)]*\)\s*$')
+REF_MARKER = re.compile(r'^\s*// zig: reference/(\w+\.zig):(\d+) (\S+) \((?:Roc addition[^)]*|gleamx fix)\)\s*$')
 MACRO_LINE = re.compile(r'^\s*crate::\w+!\s*[{(]')
 STUB = re.compile(r'todo!\("port: (\w+\.zig):(\d+) (\S+)"\)')
 ITEM = re.compile(
@@ -338,7 +340,7 @@ def main():
     w('| **total** | ' + ' | '.join(str(tot[k]) for k in ['p', 's', 'l', 'dp', 'ds', 'dc']) + ' |\n\n')
     if reference:
         c = ref_counts
-        w('Roc additions (`oracle/reference/`, see `UPSTREAM.md`): ')
+        w('Roc additions and gleamx fixes (`oracle/reference/`, see `UPSTREAM.md`): ')
         w(f'{c["ported"]} reference-only fns ported, {c["MISSING"] + c["DUPLICATE"]} missing, ')
         w(f'{c["local"]} local; {c["decl ported"]} reference-only decls ported, ')
         w(f'{c["decl CHECK"]} to check; {c["hunks"]} marked hunks in upstream items.\n\n')
@@ -352,7 +354,7 @@ def main():
             w(f'- {e}\n')
         w('\n')
     if reference:
-        w('## Roc additions\n\n')
+        w('## Roc additions and gleamx fixes\n\n')
         w('Fns and decls only the reference has (line numbers in `oracle/reference/`):\n\n')
         w('| File | Line | Zig name | Kind | Rust path | Status |\n')
         w('|---|---|---|---|---|---|\n')

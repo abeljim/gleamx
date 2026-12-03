@@ -28,6 +28,8 @@ test {
     _ = bitcode_writer;
     // Roc's tests for its additions.
     _ = @import("upgrade_test.zig");
+    // Tests for the gleamx fixes (`UPSTREAM.md`, "gleamx fixes").
+    _ = @import("gleamx_test.zig");
 }
 
 test "every public declaration compiles" {

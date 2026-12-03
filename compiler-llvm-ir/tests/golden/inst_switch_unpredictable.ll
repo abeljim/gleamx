@@ -6,13 +6,13 @@ target triple = "x86_64-unknown-linux-gnu"
 define i32 @unpredictable_switch(i64 %0, i64 %1) {
 entry:
   switch i64 %0, label %next [
-  ]!unpredictable !{}
+  ], !unpredictable !{}
 
 next:
   switch i64 %1, label %default [
     i64 1, label %one
     i64 2, label %default
-  ]!unpredictable !{}
+  ], !unpredictable !{}
 
 one:
   ret i32 1

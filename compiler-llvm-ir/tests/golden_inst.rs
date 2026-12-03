@@ -1838,6 +1838,27 @@ fn intrinsics_metadata_params() {
     check("intrinsics_metadata_params", b);
 }
 
+#[test]
+fn intrinsics_metadata_string_operand() {
+    let mut b = init("intrinsics_metadata_string_operand");
+    let f = add_normal_fn(&mut b, Type::I1, &[Type::PTR], "type_test");
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let type_id = ms(wip.builder, "_ZTS1A");
+    let a0 = wip.arg(0);
+    let ok = wip.call_intrinsic(
+        FastMathKind::Normal,
+        FunctionAttributes::NONE,
+        Intrinsic::TypeTest,
+        &[],
+        &[a0, type_id.to_metadata().to_value()],
+        b"ok",
+    );
+    wip.ret(ok);
+    finish(wip);
+    check("intrinsics_metadata_string_operand", b);
+}
+
 // combined.zig
 
 /// `metadataTuple(&.{ metadataConstant(intConst(.i32, behavior)),

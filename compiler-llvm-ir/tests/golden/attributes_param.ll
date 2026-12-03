@@ -47,9 +47,9 @@ declare void @p_swifterror(ptr swifterror %0)
 
 declare void @p_noundef(i32 noundef %0)
 
-declare void @p_nofpclass_nan(double nofpclass( nan) %0)
+declare void @p_nofpclass_nan(double nofpclass(nan) %0)
 
-declare void @p_nofpclass_pinf(float nofpclass( pinf) %0)
+declare void @p_nofpclass_pinf(float nofpclass(pinf) %0)
 
 declare void @p_alignstack(ptr alignstack(8) %0)
 

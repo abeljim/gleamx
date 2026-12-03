@@ -360,8 +360,9 @@ pub fn module_named_metadata(gpa: Allocator) !Builder {
     return b;
 }
 
-/// Named metadata whose name is not a valid identifier. Known reference bug:
-/// the name is printed as a quoted string, which LLVM does not accept.
+/// Named metadata whose name is not a valid identifier: LLVM escapes it
+/// (`!needs\5Cescape`). (gleamx fix: upstream printed a quoted string, which
+/// LLVM does not accept.)
 pub fn module_named_metadata_escaped(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "module_named_metadata_escaped");
     errdefer b.deinit();

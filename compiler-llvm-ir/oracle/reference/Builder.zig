@@ -2112,9 +2112,13 @@ pub const Attribute = union(Kind) {
                 .nocf_check,
                 .shadowcallstack,
                 .mustprogress,
-                .nooutline,
                 .nocreateundeforpoison,
                 => try w.print(" {s}", .{@tagName(attribute)}),
+                // gleamx fix: the `nooutline` enum attribute is LLVM 23's;
+                // LLVM 22 spells it as the string attribute "nooutline" (which
+                // LLVM 23 upgrades to the enum), so it is printed, like other
+                // string attributes, only when quoting.
+                .nooutline => if (data.flags.quote) try w.writeAll(" \"nooutline\""),
                 .byval,
                 .byref,
                 .preallocated,
@@ -2173,10 +2177,11 @@ pub const Attribute = union(Kind) {
                     inline for (@typeInfo(FpClass).@"struct".decl_names) |decl_name| {
                         const pattern: Int = @bitCast(@field(FpClass, decl_name));
                         if (remaining & pattern == pattern) {
-                            if (!any) {
-                                try w.writeByte(' ');
-                                any = true;
-                            }
+                            // gleamx fix: LLVM separates the class names with
+                            // spaces (`nofpclass(inf zero)`); upstream wrote a
+                            // space before the first name and none after it.
+                            if (any) try w.writeByte(' ');
+                            any = true;
                             try w.writeAll(decl_name);
                             remaining &= ~pattern;
                         }
@@ -2201,10 +2206,11 @@ pub const Attribute = union(Kind) {
                     inline for (@typeInfo(AllocKind).@"struct".field_names) |field_name| {
                         if (comptime std.mem.eql(u8, field_name, "_")) continue;
                         if (@field(allockind, field_name)) {
-                            if (!any) {
-                                try w.writeByte(',');
-                                any = true;
-                            }
+                            // gleamx fix: LLVM separates the kinds with commas
+                            // (`allockind("alloc,uninitialized")`); upstream
+                            // wrote a comma before the first kind only.
+                            if (any) try w.writeByte(',');
+                            any = true;
                             try w.writeAll(field_name);
                         }
                     }
@@ -3248,7 +3254,6 @@ pub const CallConv = enum(u10) {
             .fastcc,
             .coldcc,
             .ghccc,
-            .webkit_jscc,
             .anyregcc,
             .preserve_mostcc,
             .preserve_allcc,
@@ -3278,7 +3283,6 @@ pub const CallConv = enum(u10) {
             .x86_intrcc,
             .avr_intrcc,
             .avr_signalcc,
-            .avr_builtincc,
             .amdgpu_vs,
             .amdgpu_gs,
             .amdgpu_ps,
@@ -3286,18 +3290,26 @@ pub const CallConv = enum(u10) {
             .amdgpu_kernel,
             .x86_regcallcc,
             .amdgpu_hs,
-            .msp430_builtincc,
             .amdgpu_ls,
             .amdgpu_es,
             .aarch64_vector_pcs,
             .aarch64_sve_vector_pcs,
             .amdgpu_gfx,
-            .m68k_intrcc,
             .aarch64_sme_preservemost_from_x0,
             .aarch64_sme_preservemost_from_x2,
             .m68k_rtdcc,
-            .riscv_vectorcallcc,
             => try w.print(" {s}", .{@tagName(self)}),
+            // gleamx fix: LLVM 22's parser has no keyword for these (WebKit_JS
+            // is obsolete; AVR_BUILTIN, MSP430_BUILTIN and M68k_INTR never had
+            // one; RISCV_VectorCall is spelled `riscv_vector_cc`), so they are
+            // printed in the numeric form `cc<N>` LLVM accepts for any
+            // convention. The numbers are LLVM's `CallingConv::ID`s, which the
+            // bitcode already records.
+            .webkit_jscc,
+            .avr_builtincc,
+            .msp430_builtincc,
+            .m68k_intrcc,
+            .riscv_vectorcallcc,
             _ => try w.print(" cc{d}", .{@backingInt(self)}),
         }
     }
@@ -3610,13 +3622,36 @@ pub const Global = struct {
             if (!old_name.isAnon()) return;
             builder.next_unnamed_global = @fromBackingInt(@backingInt(builder.next_unnamed_global) - 1);
             if (builder.next_unnamed_global == old_name) return;
-            builder.getGlobal(builder.next_unnamed_global).?.renameAssumeCapacity(old_name, builder);
+            // gleamx fix: move the global with the last unnamed id into the
+            // freed id directly. Upstream renamed it recursively, which freed
+            // its id a second time (decrementing `next_unnamed_global` again)
+            // and cascaded until the counter underflowed, whenever an unnamed
+            // global other than the last was renamed (e.g. by `takeName`).
+            const last = builder.getGlobal(builder.next_unnamed_global).?;
+            builder.globals.setKey(@backingInt(last), old_name);
         }
 
         fn takeNameAssumeCapacity(self: Index, other: Index, builder: *Builder) void {
+            // gleamx fix: like LLVM's `Value::takeName`, `other` ends up
+            // unnamed (numbered, `@N`), not named "" (printed `@`, which is
+            // not valid IR), and taking the name of an unnamed global leaves
+            // `self` unnamed.
             const other_name = other.name(builder);
-            other.renameAssumeCapacity(.empty, builder);
-            self.renameAssumeCapacity(other_name, builder);
+            other.makeAnonAssumeCapacity(builder);
+            if (other_name.isAnon() or other_name == .empty)
+                self.makeAnonAssumeCapacity(builder)
+            else
+                self.renameAssumeCapacity(other_name, builder);
+        }
+
+        /// gleamx fix: gives a named global the next unnamed id, as
+        /// `addGlobal` does for `.empty`. Unnamed globals keep their id.
+        fn makeAnonAssumeCapacity(self: Index, builder: *Builder) void {
+            if (self.name(builder).isAnon()) return;
+            const id = builder.next_unnamed_global;
+            assert(id != builder.next_replaced_global);
+            builder.next_unnamed_global = @fromBackingInt(@backingInt(id) + 1);
+            self.renameAssumeCapacity(id, builder);
         }
 
         fn replaceAssumeCapacity(self: Index, other: Index, builder: *Builder) void {
@@ -10034,6 +10069,8 @@ pub const Metadata = packed struct(u32) {
                 local_metadata: ValueData,
                 local_inline: Metadata,
                 local_index: u32,
+                /// gleamx fix: a metadata string operand (`metadata !"..."`).
+                local_string: Metadata.String,
 
                 string: Metadata.String,
                 bool: bool,
@@ -10098,7 +10135,9 @@ pub const Metadata = packed struct(u32) {
                         else => unreachable,
                     },
                 }, w),
-                inline .local_inline, .local_index => |node, node_tag| {
+                // gleamx fix: `.local_string` prints like the other local
+                // metadata operands, as `metadata !"..."`.
+                inline .local_inline, .local_index, .local_string => |node, node_tag| {
                     if (data.specialized) |flags| {
                         if (flags.onlyPercent()) {
                             try w.print("{f} ", .{Type.metadata.fmt(builder, .percent)});
@@ -10190,7 +10229,11 @@ pub const Metadata = packed struct(u32) {
                     .metadata => |metadata| if (value == .none) .none else {
                         const unwrapped = metadata.unwrap(formatter.builder);
                         break :node switch (unwrapped.kind) {
-                            .string, .node => switch (try formatter.refUnwrapped(unwrapped)) {
+                            // gleamx fix: a string is not a node, so it has no
+                            // number to refer to (`refUnwrapped` asserted on
+                            // its tag); it is printed inline.
+                            .string => .{ .local_string = unwrapped.toString() },
+                            .node => switch (try formatter.refUnwrapped(unwrapped)) {
                                 .@"inline" => |node| .{ .local_inline = node },
                                 .index => |node| .{ .local_index = node },
                                 else => unreachable,
@@ -10257,11 +10300,29 @@ pub const Metadata = packed struct(u32) {
             var fmt_args: @Struct(.auto, null, field_names, &field_types, &@splat(.{})) = undefined;
             fmt_args.distinct = @tagName(distinct);
             fmt_args.node = @tagName(node);
-            inline for (names) |name| @field(fmt_args, name) = try formatter.fmt(
-                name ++ ": ",
-                @field(nodes, name),
-                null,
-            );
+            inline for (names) |name| {
+                @field(fmt_args, name) = try formatter.fmt(
+                    name ++ ": ",
+                    @field(nodes, name),
+                    null,
+                );
+                // gleamx fix: LLVM's parser requires these fields
+                // (`REQUIRED(...)` in `LLParser`) even when they are null, so
+                // a missing value is printed the way LLVM prints a null one
+                // instead of being left out.
+                const required_none: ?[]const u8 = switch (node) {
+                    .DIFile => if (comptime std.mem.eql(u8, name, "filename") or
+                        std.mem.eql(u8, name, "directory")) "\"\"" else null,
+                    .DIDerivedType => if (comptime std.mem.eql(u8, name, "baseType")) "null" else null,
+                    .DISubroutineType => if (comptime std.mem.eql(u8, name, "types")) "null" else null,
+                    .DIEnumerator => if (comptime std.mem.eql(u8, name, "name")) "\"\"" else null,
+                    else => null,
+                };
+                if (required_none) |text| {
+                    if (@field(fmt_args, name).data.node == .none)
+                        @field(fmt_args, name).data.node = .{ .raw = text };
+                }
+            }
             try w.print(fmt_str, fmt_args);
         }
     };
@@ -10649,6 +10710,13 @@ pub fn namedTypeSetBody(
 }
 
 pub fn attr(self: *Builder, attribute: Attribute) Allocator.Error!Attribute.Index {
+    // gleamx fix: `denormal_fpenv` is an LLVM 23 attribute (an int attribute
+    // holding the denormal modes, which this payload-less tag cannot express).
+    // LLVM 22 rejects it in both text and bitcode and has no equivalent without
+    // a mode, so the builder refuses it. Use the LLVM 22 string attributes
+    // "denormal-fp-math" / "denormal-fp-math-f32" instead.
+    if (attribute == .denormal_fpenv)
+        @panic("denormal_fpenv is not an LLVM 22 attribute; use the \"denormal-fp-math\" string attribute");
     try self.attributes.ensureUnusedCapacity(self.gpa, 1);
 
     const gop = self.attributes.getOrPutAssumeCapacity(attribute.toStorage());
@@ -11670,8 +11738,10 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                         switch (extra.weights) {
                             .none => {},
                             .unpredictable => try w.writeAll(", !unpredictable !{}"),
+                            // gleamx fix: the formatter writes the ", " itself
+                            // (`need_comma`); a ", " in the prefix doubled it.
                             _ => try w.print("{f}", .{
-                                try metadata_formatter.fmt(", !prof ", extra.weights.toMetadata(), null),
+                                try metadata_formatter.fmt("!prof ", extra.weights.toMetadata(), null),
                             }),
                         }
                     },
@@ -11952,7 +12022,9 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                         defer metadata_formatter.need_comma = undefined;
                         switch (extra.data.weights) {
                             .none => {},
-                            .unpredictable => try w.writeAll("!unpredictable !{}"),
+                            // gleamx fix: metadata attachments follow the
+                            // instruction after a comma (`], !unpredictable !{}`).
+                            .unpredictable => try w.writeAll(", !unpredictable !{}"),
                             _ => try w.print("{f}", .{
                                 try metadata_formatter.fmt("!prof ", extra.data.weights.toMetadata(), null),
                             }),
@@ -11994,7 +12066,9 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
             const elements: []const Metadata =
                 @ptrCast(self.metadata_extra.items[data.index..][0..data.len]);
             try w.writeByte('!');
-            try printEscapedString(name.slice(self).?, .quote_unless_valid_identifier, w);
+            // gleamx fix: LLVM has no quoted form for named metadata names
+            // (`!"name"` is a parse error); it escapes them instead.
+            try printMetadataIdentifier(name.slice(self).?, w);
             try w.writeAll(" = !{");
             metadata_formatter.need_comma = false;
             defer metadata_formatter.need_comma = undefined;
@@ -12113,7 +12187,10 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                 },
                 .lexical_block => {
                     const extra = self.metadataExtraData(Metadata.LexicalBlock, metadata_item.data);
-                    try metadata_formatter.specialized(.@"distinct !", .DILexicalBlock, .{
+                    // gleamx fix: `debugLexicalBlock` interns the node (equal
+                    // arguments give the same node) and the bitcode records
+                    // it as uniqued, so the text must not say `distinct`.
+                    try metadata_formatter.specialized(.@"!", .DILexicalBlock, .{
                         .scope = extra.scope,
                         .file = extra.file,
                         .line = extra.line,
@@ -12178,13 +12255,16 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                         }),
                         .name = extra.name,
                         .scope = extra.scope,
-                        .file = null,
-                        .line = null,
+                        // gleamx fix: print the file, line and vector flag
+                        // the node holds and the bitcode records (upstream
+                        // printed none of them). Like LLVM, line 0 is left out.
+                        .file = extra.file,
+                        .line = if (extra.line == 0) null else extra.line,
                         .baseType = extra.underlying_type,
                         .size = extra.bitSize(),
                         .@"align" = extra.bitAlign(),
                         .offset = null,
-                        .flags = null,
+                        .flags = @as(?Metadata.DIFlags, if (kind == .composite_vector_type) .{ .Vector = true } else null),
                         .elements = extra.fields_tuple,
                         .runtimeLang = null,
                         .vtableHolder = null,
@@ -12216,8 +12296,11 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                         }),
                         .name = extra.name,
                         .scope = extra.scope,
-                        .file = null,
-                        .line = null,
+                        // gleamx fix: print the file and line the node holds
+                        // and the bitcode records (upstream printed neither).
+                        // Like LLVM, line 0 is left out.
+                        .file = extra.file,
+                        .line = if (extra.line == 0) null else extra.line,
                         .baseType = extra.underlying_type,
                         .size = extra.bitSize(),
                         .@"align" = extra.bitAlign(),
@@ -12298,10 +12381,17 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                 },
                 .tuple => {
                     var extra = self.metadataExtraDataTrail(Metadata.Tuple, metadata_item.data);
-                    const elements = extra.trail.next(extra.data.elements_len, Metadata, self);
+                    // gleamx fix: elements are `Metadata.Optional` (see
+                    // `metadataTupleOptionals`); reading them as `Metadata`
+                    // dropped the `is_none` bit, so a none entry printed as
+                    // the node its index happened to name. LLVM spells a
+                    // missing operand `null`.
+                    const elements = extra.trail.next(extra.data.elements_len, Metadata.Optional, self);
                     try w.writeAll("!{");
-                    for (elements) |element| try w.print("{[element]f}", .{
-                        .element = try metadata_formatter.fmt("", element, .{ .percent = true }),
+                    for (elements) |element| if (element.unwrap()) |some| try w.print("{[element]f}", .{
+                        .element = try metadata_formatter.fmt("", some, .{ .percent = true }),
+                    }) else try w.print("{[element]f}", .{
+                        .element = try metadata_formatter.fmt("", @as([]const u8, "null"), null),
                     });
                     try w.writeAll("}\n");
                 },
@@ -12402,6 +12492,18 @@ fn printEscapedString(slice: []const u8, quotes: QuoteBehavior, w: *Writer) Writ
         else => try w.print("\\{X:0>2}", .{byte}),
     };
     if (need_quotes) try w.writeByte('"');
+}
+
+/// gleamx fix: prints a named metadata name the way LLVM's
+/// `printMetadataIdentifier` does: letters, `-`, `$`, `.` and `_` (and digits
+/// after the first byte) as is, every other byte as `\XX`. The LLVM lexer
+/// unescapes `\XX` in `!name` tokens; a quoted name is not valid syntax.
+fn printMetadataIdentifier(slice: []const u8, w: *Writer) Writer.Error!void {
+    for (slice, 0..) |byte, index| switch (byte) {
+        '$', '-', '.', 'A'...'Z', '_', 'a'...'z' => try w.writeByte(byte),
+        '0'...'9' => if (index == 0) try w.print("\\{X:0>2}", .{byte}) else try w.writeByte(byte),
+        else => try w.print("\\{X:0>2}", .{byte}),
+    };
 }
 
 fn ensureUnusedGlobalCapacity(self: *Builder, name: StrtabString) Allocator.Error!void {
@@ -15271,12 +15373,21 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             .nocf_check,
                             .shadowcallstack,
                             .mustprogress,
-                            .nooutline,
                             .nocreateundeforpoison,
                             => {
                                 try record.ensureUnusedCapacity(self.gpa, 2);
                                 record.appendAssumeCapacity(0);
                                 record.appendAssumeCapacity(@backingInt(kind));
+                            },
+                            // gleamx fix: LLVM 22 has no ATTR_KIND_NOOUTLINE
+                            // (107, LLVM 23); write the string attribute
+                            // "nooutline" it uses instead (kind 3: key only).
+                            .nooutline => {
+                                const key = "nooutline";
+                                try record.ensureUnusedCapacity(self.gpa, 2 + key.len);
+                                record.appendAssumeCapacity(3);
+                                for (key) |c| record.appendAssumeCapacity(c);
+                                record.appendAssumeCapacity(0);
                             },
                             .byval,
                             .byref,

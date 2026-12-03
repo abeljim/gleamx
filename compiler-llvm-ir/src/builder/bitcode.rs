@@ -414,7 +414,7 @@ const fn array_fixed_width(ops: &[AbbrevOp], index: usize) -> u16 {
 
 impl Builder {
     /// A global's bitcode COMDAT field: the group's 1-based id, or 0 for none.
-    // zig: reference/Builder.zig:14990 comdatId (Roc addition)
+    // zig: reference/Builder.zig:15092 comdatId (Roc addition)
     pub(crate) fn comdat_id(comdat: ComdatIndex) -> u32 {
         if comdat == ComdatIndex::NONE {
             0
@@ -719,11 +719,22 @@ impl Builder {
                                 | Attribute::NocfCheck
                                 | Attribute::Shadowcallstack
                                 | Attribute::Mustprogress
-                                | Attribute::Nooutline
                                 | Attribute::Nocreateundeforpoison => {
                                     record.reserve(2);
                                     record.push(0);
                                     record.push(kind.0 as u64);
+                                }
+                                // gleamx fix: LLVM 22 has no ATTR_KIND_NOOUTLINE
+                                // (107, LLVM 23); write the string attribute
+                                // "nooutline" it uses instead (kind 3: key only).
+                                Attribute::Nooutline => {
+                                    let key = b"nooutline";
+                                    record.reserve(2 + key.len());
+                                    record.push(3);
+                                    for &c in key {
+                                        record.push(c as u64);
+                                    }
+                                    record.push(0);
                                 }
                                 Attribute::Byval(ty)
                                 | Attribute::Byref(ty)
@@ -916,7 +927,7 @@ impl Builder {
                 globals.insert(alias.global);
             }
 
-            // zig: reference/Builder.zig:15485 toBitcode (Roc addition)
+            // zig: reference/Builder.zig:15596 toBitcode (Roc addition)
             // Comdats
             for comdat in &self.comdats {
                 let name_index = comdat.name.to_index().unwrap();
@@ -993,7 +1004,7 @@ impl Builder {
                         unnamed_addr: global.unnamed_addr,
                         externally_initialized: global.externally_initialized,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:15549 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:15660 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(variable.comdat),
                         preemption: global.preemption,
                     });
@@ -1046,7 +1057,7 @@ impl Builder {
                         visibility: global.visibility,
                         unnamed_addr: global.unnamed_addr,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:15594 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:15705 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(func.comdat),
                         preemption: global.preemption,
                         addr_space: global.addr_space,
@@ -1540,7 +1551,7 @@ impl Builder {
                             let extra = self.metadata_extra_data::<MetadataCompileUnit>(data);
                             metadata_block.write_abbrev_adapted(
                                 &ModuleBlockMetadataBlockCompileUnit {
-                                    // zig: reference/Builder.zig:16009 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:16120 toBitcode (Roc addition)
                                     source_language: self.dwarf_source_language,
                                     file: extra.file,
                                     producer: extra.producer,
@@ -2589,7 +2600,7 @@ impl Builder {
                                 for (&val, &block) in vals.iter().zip(&blocks) {
                                     let offset_value = adapter.get_offset_value_signed_index(val);
                                     let abs_value = offset_value.unsigned_abs();
-                                    // zig: reference/Builder.zig:16920 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:17031 toBitcode (Roc addition)
                                     // A phi naming itself has offset zero, which sign rotation encodes
                                     // as 0: the encoding 1 means the most negative value.
                                     let signed_vbr = if offset_value >= 0 {

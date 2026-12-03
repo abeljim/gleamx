@@ -5,10 +5,10 @@ target triple = "x86_64-unknown-linux-gnu"
 
 define i32 @weighted(i1 %0, i1 %1) {
 entry:
-  br i1 %0, label %b1, label %exit, , !prof !0
+  br i1 %0, label %b1, label %exit, !prof !0
 
 b1:
-  br i1 %1, label %other, label %exit, , !prof !1
+  br i1 %1, label %other, label %exit, !prof !1
 
 exit:
   ret i32 0

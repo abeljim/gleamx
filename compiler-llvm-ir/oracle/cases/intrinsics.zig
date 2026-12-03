@@ -306,8 +306,8 @@ pub fn intrinsics_misc(gpa: Allocator) !Builder {
 
 /// Intrinsics with metadata parameters: `type.test`, `type.checked.load`
 /// and `codeview.annotation`. (`dbg.declare` and `dbg.value` are covered in
-/// the debug cases.) The type id is a tuple node: a bare metadata string as
-/// a call operand makes `print` panic (see UPSTREAM.md).
+/// the debug cases.) The type id is a tuple node; a bare metadata string
+/// operand is `intrinsics_metadata_string_operand`.
 pub fn intrinsics_metadata_params(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "intrinsics_metadata_params");
     errdefer b.deinit();
@@ -321,6 +321,23 @@ pub fn intrinsics_metadata_params(gpa: Allocator) !Builder {
     _ = try wip.extractValue(loaded, &.{0}, "fn_ptr");
     const annotation = try b.metadataTuple(&.{(try b.metadataString("annotation text")).toMetadata()});
     _ = try wip.callIntrinsic(.normal, .none, .@"codeview.annotation", &.{}, &.{annotation.toValue()}, "");
+    _ = try wip.ret(ok);
+    try wip.finish();
+    return b;
+}
+
+/// A bare metadata string as a call operand, the usual form of a type id:
+/// `call i1 @llvm.type.test(ptr %0, metadata !"_ZTS1A")`. (gleamx fix:
+/// upstream `print` asserted on it; only tuples worked.)
+pub fn intrinsics_metadata_string_operand(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "intrinsics_metadata_string_operand");
+    errdefer b.deinit();
+    const f = try b.addFunction(try b.fnType(.i1, &.{.ptr}, .normal), try b.strtabString("type_test"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    const type_id = try b.metadataString("_ZTS1A");
+    const ok = try wip.callIntrinsic(.normal, .none, .@"type.test", &.{}, &.{ wip.arg(0), type_id.toMetadata().toValue() }, "ok");
     _ = try wip.ret(ok);
     try wip.finish();
     return b;

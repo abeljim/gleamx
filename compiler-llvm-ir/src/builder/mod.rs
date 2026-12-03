@@ -133,7 +133,7 @@ impl Builder {
     pub fn init(options: Options<'_>) -> Builder {
         let mut self_ = Builder {
             strip: options.strip,
-            // zig: reference/Builder.zig:10274 init (Roc addition)
+            // zig: reference/Builder.zig:10335 init (Roc addition)
             dwarf_source_language: options.dwarf_source_language,
 
             source_filename: String::NONE,
@@ -175,7 +175,7 @@ impl Builder {
             aliases: Vec::new(),
             variables: Vec::new(),
             functions: Vec::new(),
-            // zig: reference/Builder.zig:10315 init (Roc addition)
+            // zig: reference/Builder.zig:10376 init (Roc addition)
             comdats: Vec::new(),
 
             strtab_string_map: InternMap::new(),
@@ -205,7 +205,7 @@ impl Builder {
 
         let llvm_triple = Builder::triple_for_target(options.target);
         self_.target_triple = self_.string(&llvm_triple);
-        // zig: reference/Builder.zig:10346 init (Roc addition)
+        // zig: reference/Builder.zig:10407 init (Roc addition)
         let data_layout = if !options.data_layout.is_empty() {
             options.data_layout
         } else {
@@ -221,7 +221,7 @@ impl Builder {
             self_.source_filename = self_.string(options.name);
         }
 
-        // zig: reference/Builder.zig:10357 init (Roc addition)
+        // zig: reference/Builder.zig:10418 init (Roc addition)
         if !options.triple.is_empty() {
             self_.target_triple = self_.string(options.triple);
         }
@@ -307,7 +307,7 @@ impl Builder {
             function.deinit();
         }
         clear_and_free_vec(&mut self.functions);
-        // zig: reference/Builder.zig:10427 clearAndFree (Roc addition)
+        // zig: reference/Builder.zig:10488 clearAndFree (Roc addition)
         clear_and_free_vec(&mut self.comdats);
 
         self.strtab_string_map.clear_and_free();
@@ -348,7 +348,7 @@ impl Builder {
     /// module assembly).
     // zig: Builder.zig:10174 finishModuleAsm
     pub fn finish_module_asm(&mut self, aw: Vec<u8>) {
-        // zig: reference/Builder.zig:10508 finishModuleAsm (Roc addition)
+        // zig: reference/Builder.zig:10569 finishModuleAsm (Roc addition)
         if self.module_asm.is_empty() {
             self.module_asm = aw;
         } else {

@@ -16,4 +16,4 @@ entry:
 !2 = !{i32 2, !"Debug Info Version", i32 3}
 !3 = !{i32 7, !"Dwarf Version", i32 4}
 !4 = !DIFile(filename: "sub.gleam", directory: "/src")
-!5 = !DISubroutineType()
+!5 = !DISubroutineType(types: null)

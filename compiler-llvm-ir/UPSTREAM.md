@@ -62,65 +62,65 @@ Line numbers are in `oracle/reference/Builder.zig` unless another file is named.
 15 functional additions, all merged:
 
 1. **`Options.triple`** (115): overrides the triple derived from `target`;
-   applied in `init` (10357).
+   applied in `init` (10418).
 2. **`Options.data_layout`** (117): overrides the data layout derived from
-   `target`; `init` parses it with `DataLayout.parseString` (10346).
+   `target`; `init` parses it with `DataLayout.parseString` (10407).
 3. **Comdats.**
-   - `Builder.comdats` field (75), initialised in `init` (10315), freed in
-     `deinit` (10480). `clearAndFree` also clears it (10427); Roc deleted
+   - `Builder.comdats` field (75), initialised in `init` (10376), freed in
+     `deinit` (10541). `clearAndFree` also clears it (10488); Roc deleted
      `clearAndFree`, so this line is a merge-time addition.
    - `Builder.Comdat` with `SelectionKind` (`any`=1 ... `samesize`=5) and
-     `Comdat.Index` (3771).
-   - `Variable.comdat` (3686) and `Variable.Index.setComdat` (3763);
-     `Function.comdat` (5387) and `Function.Index.setComdat` (5442).
-   - `addComdat` (10810).
-   - Printing: `$name = comdat <kind>` lines (11333); `printComdat` (12383),
-     called for variables (11373) and functions (11474), printing `comdat` or
+     `Comdat.Index` (3806).
+   - `Variable.comdat` (3721) and `Variable.Index.setComdat` (3798);
+     `Function.comdat` (5422) and `Function.Index.setComdat` (5477).
+   - `addComdat` (10878).
+   - Printing: `$name = comdat <kind>` lines (11401); `printComdat` (12473),
+     called for variables (11441) and functions (11542), printing `comdat` or
      `comdat($other)`.
-   - Bitcode: `comdatId` (14990); one MODULE_CODE_COMDAT record per comdat
-     (15485); the comdat id in GLOBALVAR (15549) and FUNCTION (15594) records.
+   - Bitcode: `comdatId` (15092); one MODULE_CODE_COMDAT record per comdat
+     (15596); the comdat id in GLOBALVAR (15660) and FUNCTION (15705) records.
    - `ir.zig`: `ModuleBlock.Comdat` abbreviation (314) registered in
      `ModuleBlock.abbrevs` (162); the comdat operand of `Variable` and
      `Function` changed from `literal 0` to `vbr 16` with a `comdat: u32` field
      (253/270, 291/309); COMDAT doc comment.
 4. **`lifetime.start` / `lifetime.end` intrinsics** in LLVM 22's
-   pointer-only shape (enum 3820, signatures 4191, 4198).
-5. **Entry allocas**: `WipFunction.entry_allocas` (6552), `allocaInEntry`
-   (7021), `flushEntryAllocas` (7040), flushed at the start of `finish` (7828),
-   freed in `deinit` (8363).
+   pointer-only shape (enum 3855, signatures 4226, 4233).
+5. **Entry allocas**: `WipFunction.entry_allocas` (6587), `allocaInEntry`
+   (7056), `flushEntryAllocas` (7075), flushed at the start of `finish` (7863),
+   freed in `deinit` (8369).
 6. **`shuffleVector` interns its result type** before `typeOfWip` needs it
-   (6900).
-7. **Open phis**: `WipFunction.openPhi` (7445), `WipPhi.finishOpen` (7412),
-   `WipFunction.abandoned_extra_len` (6555) subtracted when `finish` sizes the
-   final extra array (7915).
-8. **Reverse-postorder block layout** in `finish`: `blockSuccessor` (7701),
-   `layoutBlocksInReversePostorder` (7737), called from `finish` (7829). This
+   (6935).
+7. **Open phis**: `WipFunction.openPhi` (7480), `WipPhi.finishOpen` (7447),
+   `WipFunction.abandoned_extra_len` (6590) subtracted when `finish` sizes the
+   final extra array (7950).
+8. **Reverse-postorder block layout** in `finish`: `blockSuccessor` (7736),
+   `layoutBlocksInReversePostorder` (7772), called from `finish` (7864). This
    changes output order whenever blocks are not created in reverse postorder.
 9. **Phi self-reference fix** in the bitcode phi record: a zero relative
-   offset is encoded as 0, not as "minus zero" (16920).
+   offset is encoded as 0, not as "minus zero" (17031).
 10. **Forced debug locations on debug intrinsics**: `callInner` takes
-    `force_debug_location` (7492); `callIntrinsic` sets it for `dbg.declare` and
-    `dbg.value` when a location is set (7568); `addInst` delegates to
-    `addInstInner` (8507) which honours it (8529). `call` and
+    `force_debug_location` (7527); `callIntrinsic` sets it for `dbg.declare` and
+    `dbg.value` when a location is set (7603); `addInst` delegates to
+    `addInstInner` (8542) which honours it (8564). `call` and
     `callIntrinsicAssumeCold` (an upstream function Roc deleted) pass `false`.
-11. **`WipFunction.extraData` is `pub`** (8622).
+11. **`WipFunction.extraData` is `pub`** (8657).
 12. **`finishModuleAsm` accumulates** successive contributions, inserting
-    newlines between them (10508).
+    newlines between them (10569).
 13. **Explicit `Allocator.Error || error{WriteFailed}` error sets** on
-    `Metadata.Formatter` (10123, 10181, 10211, 10245). Type-level only.
+    `Metadata.Formatter` (10162, 10220, 10254, 10288). Type-level only.
 14. **DWARF source language** (Roc hardcoded `0x49`, DW_LANG_Roc; upstream
     `std.dwarf.LANG.C99`), generalised as requested:
     `Options.dwarf_source_language: u16 = std.dwarf.LANG.C99` (120), stored in
-    `Builder.dwarf_source_language` (43, set in `init` at 10274). Text: C99
+    `Builder.dwarf_source_language` (43, set in `init` at 10335). Text: C99
     prints as upstream did (`DW_LANG_C99`), any other code as a decimal integer
-    (12049), which LLVM accepts. Bitcode: the COMPILE_UNIT abbreviation's
+    (12123), which LLVM accepts. Bitcode: the COMPILE_UNIT abbreviation's
     source-language operand changed from a literal to `fixed 16` with a
-    `source_language` field (`ir.zig` 1688/1712; written at 16009). The
+    `source_language` field (`ir.zig` 1688/1712; written at 16120). The
     compile-unit abbreviation definition therefore differs, byte for byte, from
     both upstream and Roc.
 15. **`nanConst` compile fix** for `ppc_fp128`: `@splat(std.math.nan(f64))`
-    (10972). Upstream 0.17.1 does not compile when `nanConst` is referenced; Roc
-    fixed it (`6a4c57518a`) and later deleted the function, so the fix is
+    (11040). Upstream 0.17.1 does not compile when `nanConst` is referenced; Roc
+    fixed it (`6a4c57524a`) and later deleted the function, so the fix is
     carried over without the deletion.
 
 Also brought over: Roc's MIT attribution header (one per file, rewritten to
@@ -156,38 +156,93 @@ The bitcode targets **LLVM 22**. Verified three ways:
 - Roc builds Zig 0.17.1 against `llvmPackages_22` (`roc-src/src/zig-0.17.nix`).
 - The Zig 0.17.1 binary embeds Clang/LLVM **22.1.8** (`zig cc --version`).
 - `oracle/llvm_check.sh` runs every golden through LLVM **22.1.8**
-  (`nix shell nixpkgs#llvmPackages_22.llvm`); 123 of 146 cases pass, and the
+  (`nix shell nixpkgs#llvmPackages_22.llvm`); 138 of 148 cases pass, and the
   failures are the reference bugs below.
 
 The bitcode itself carries no LLVM version: the IDENTIFICATION block holds the
 caller's `Producer` string and epoch 0, and the module block is version 2.
-A few encodings predate LLVM 22 (the `memory` attribute layout) or postdate it
-(`denormal_fpenv`, `nooutline`); see below.
+A few encodings predate LLVM 22 (the `memory` attribute layout); the two
+attributes that postdate it (`denormal_fpenv`, `nooutline`) are handled by
+the gleamx fixes below.
+
+## gleamx fixes
+
+Bugs in the reference that gleamx fixes **in the reference itself**
+(`oracle/reference/Builder.zig`) and, the same way, in the Rust port, so the
+reference stays the specification and the goldens it writes are valid LLVM 22
+IR. Every changed spot carries a `gleamx fix:` comment in both languages; the
+two new reference fns are marked `// zig: reference/Builder.zig:<line> <name>
+(gleamx fix)` in Rust, which `scripts/port_inventory.py` checks like a Roc
+addition. When merging a new upstream release (below), keep these fixes unless
+upstream fixed the same bug.
+
+### Text (`print`) fixes
+
+Each was found by `oracle/llvm_check.sh` (LLVM 22.1.8); the case now passes
+it. "Rule" is the LLVM 22 behaviour the old output violated.
+
+| Case | Bug | LLVM 22 rule | Fix |
+|---|---|---|---|
+| `module_named_metadata_escaped` | A named-metadata name that is not a valid identifier was printed as a quoted string (`!"needs\\escape" = ...`). | Named metadata is a `!name` token (`[-a-zA-Z$._][-a-zA-Z$._0-9]*`, with `\XX` escapes the lexer decodes); there is no quoted form, so `llvm-as` failed with "expected integer". | New `printMetadataIdentifier` (Rust `Builder::print_metadata_identifier`), the equivalent of LLVM's `printMetadataIdentifier`: `!needs\5Cescape`. |
+| `globals_take_name` | `Global.Index.takeName` renamed the donor to the empty string, printed as `@ = ...`. | `@` alone is not a global name ("expected top-level entity"). LLVM's `Value::takeName` leaves the donor *unnamed*, which LLVM numbers (`@0`), and if the donor has no name the receiver ends up unnamed too. | `takeNameAssumeCapacity` gives the donor the next unnamed id with the new `makeAnonAssumeCapacity` (the same id assignment `addGlobal` does for `.empty`; unnamed globals keep theirs) and makes the receiver unnamed when the donor was unnamed (or named ""). Bitcode unchanged (both forms have no name). Renaming an unnamed receiver exposed a second bug, fixed in `renameAssumeCapacity`: releasing an unnamed id moved the last unnamed global into it with a recursive rename, which released that id again and cascaded until `next_unnamed_global` underflowed (a panic whenever an unnamed global other than the last was renamed). It now moves the last global with one `setKey`. No golden can show the unnamed-receiver case as valid IR (see the numbering limitation below), so `reference/gleamx_test.zig` and the Rust test `take_name_leaves_donor_unnamed` pin it. |
+| `attributes_nofpclass_multiple` | `nofpclass( infzero)`: a space before the first class name and none between names. | `nofpclass(...)` takes space-separated class names (LLVM prints `nofpclass(inf zero)`); "expected nofpclass test mask". | Write the space between names, not before the first. |
+| `attributes_allockind` | `allockind(",allocuninitialized")`: a comma before the first kind and none between kinds. | The string is a comma-separated kind list (`allockind("alloc,uninitialized")`); "unknown allockind". | Write the comma between kinds, not before the first. |
+| `attributes_call_conv_not_in_llvm22` | `webkit_jscc`, `avr_builtincc`, `msp430_builtincc`, `m68k_intrcc`, `riscv_vectorcallcc` were printed by Zig tag name. | LLVM 22 has no such keywords (`WebKit_JS` is obsolete, `AVR_BUILTIN`/`MSP430_BUILTIN`/`M68k_INTR` never had one, `RISCV_VectorCall` is `riscv_vector_cc`); "expected type". Any convention can be written as `cc<N>`. | Print these five as `cc12`, `cc86`, `cc94`, `cc101`, `cc110`. The numbers are the enum values, which match LLVM 22's `CallingConv::ID`s (`IR/CallingConv.h`: `WebKit_JS = 12` (commented out, obsolete), `AVR_BUILTIN = 86`, `MSP430_BUILTIN = 94`, `M68k_INTR = 101`, `RISCV_VectorCall = 110`) and are what the bitcode already writes; `llvm_check.sh` confirms text and bitcode agree. |
+| `inst_br_weights` | `br ..., , !prof !0`: a doubled comma. | A metadata attachment follows one comma ("expected metadata after comma"). | The prefix was `", !prof "` while the metadata formatter already writes `", "` (`need_comma`); use `"!prof "` as `switch` does. |
+| `inst_switch_unpredictable` | `]!unpredictable !{}`: no comma. | Attachments are `, !kind !node` ("expected instruction opcode"). | Write `", !unpredictable !{}"`, as `br` does. |
+| `debug_file_no_directory` | `DIFile` without a directory left out `directory:`. | `filename:` and `directory:` are `REQUIRED` in `LLParser` ("missing required field"); `""` parses as null. | `Metadata.Formatter.specialized` prints a required field whose value is none as LLVM prints null: `directory: ""` (also `filename: ""`). |
+| `debug_subroutine_type_null` | `DISubroutineType` without a types tuple printed `!DISubroutineType()`. | `types:` is required; `null` is allowed. | Same mechanism: `types: null`. |
+| `debug_types_file_line` | `DICompositeType`/`DIDerivedType` printed no `file:`/`line:`, and vector types no `flags: DIFlagVector`, while the bitcode records all three, so text and bitcode described different nodes. | Text and bitcode must describe the same module (`llvm_check.sh` compares their disassemblies). | Print `file:` and `line:` from the node (line 0 is left out, as LLVM does) and `flags: DIFlagVector` for `composite_vector_type`, matching the bitcode record. |
+| `debug_lexical_block` | `DILexicalBlock` was printed `distinct` while the bitcode records it uniqued. | `DILexicalBlock` may be uniqued or distinct (`GET_OR_DISTINCT`); the two forms are different nodes, so text and bitcode disagreed. | `debugLexicalBlock` creates the node uniqued (`metadataSimple`: equal arguments return the same node), so the text now prints it uniqued, `!DILexicalBlock(...)`, which LLVM 22 accepts and verifies; the bitcode (distinct bit 0) is unchanged. (LLVM's own `DIBuilder` makes lexical blocks distinct; a caller that needs two blocks at the same scope, line and column must currently vary one of them.) |
+| `debug_tuple_none_entries` | A `none` entry of `metadataTupleOptionals` printed as some other element (`!{!"a", !"a", ...}`). | A missing tuple operand is `null`, as the bitcode records. | `print` read the tuple elements as `Metadata`, dropping the `is_none` bit of `Metadata.Optional`; read them as `Metadata.Optional` and print `null` for none. |
+| `debug_required_fields_none` (new) | Same class as `debug_file_no_directory`: `DIFile` without a filename, `DIDerivedType` without a base type (`void *`) and `DIEnumerator` without a name left out their fields. | `filename:`, `baseType:` and `DIEnumerator`'s `name:` are `REQUIRED` (checked with `llvm-as`: "missing required field"). | Printed as `filename: ""`, `baseType: null`, `name: ""` by the same `specialized` table. |
+| `intrinsics_metadata_string_operand` (new) | A bare metadata string as a call operand (`metadataString(...).toMetadata().toValue()`, the usual form of a `llvm.type.test` type id) made `print` assert: `fmtLocal` passed it to `refUnwrapped`, whose `Metadata.tag` only accepts nodes. No golden could exist. | `call i1 @llvm.type.test(ptr %0, metadata !"_ZTS1A")` is valid IR. | `fmtLocal` maps a string to the new node kind `local_string`, printed like the other local metadata operands: `metadata !"_ZTS1A"`. The bitcode already handled it. |
+
+### LLVM 23 attributes (`attributes_function_not_in_llvm22`)
+
+The reference (like upstream Zig 0.17.1) has two attribute kinds LLVM 22 does
+not know: `denormal_fpenv` (`ATTR_KIND_DENORMAL_FPENV = 106`) and `nooutline`
+(`ATTR_KIND_NOOUTLINE = 107`). LLVM 22.1.8's `LLVMBitCodes.h` ends at
+`ATTR_KIND_NO_CREATE_UNDEF_OR_POISON = 105`; both kinds were added on LLVM's
+main branch after `release/22.x` branched, so they are LLVM 23 features, not
+attributes that never existed:
+
+- `denormal_fpenv`: llvm/llvm-project#174293 "IR: Promote "denormal-fp-math"
+  to a first class attribute" (commit `2502e3b`, February 2026). In LLVM 23 it
+  is an **int** attribute carrying the denormal modes
+  (`denormal_fpenv(preservesign,preservesign)`,
+  `denormal_fpenv(float: ...)`); LLVM 22 expresses the same thing with the
+  string attributes `"denormal-fp-math"` and `"denormal-fp-math-f32"`.
+- `nooutline`: llvm/llvm-project#163665 "[outliners] Turn nooutline into an
+  Enum Attribute". LLVM 22 (since 2022, D140438) uses the string attribute
+  `"nooutline"` with the same meaning, and LLVM 23 auto-upgrades that string
+  to the enum attribute.
+
+LLVM 22 rejected both in the text (parse error) and the bitcode ("Unknown
+attribute kind (106)"). Decision, the most faithful fix per attribute:
+
+- `nooutline` keeps its kind (so the API, `getKind` and attribute sets are
+  unchanged) and is **emitted in its LLVM 22 spelling**, the string attribute
+  `"nooutline"`: printed like a string attribute (only in attribute groups,
+  `{ "nooutline" }`) and written as a kind-3 string record. This preserves the
+  meaning on LLVM 22 and upgrades to the enum on LLVM 23.
+- `denormal_fpenv` is **refused**: `Builder.attr` panics on it. The tag has no
+  payload, so it cannot express the modes LLVM 23's int attribute carries
+  (the reference would need a new payload to target LLVM 23 too), and LLVM 22
+  has no mode-less equivalent. Removing the kind was rejected because it changes the
+  upstream enum and its numbering for no gain; refusing keeps upstream's
+  declarations intact and fails loudly. Use the `"denormal-fp-math"` string
+  attributes instead.
+
+`attributes_function_not_in_llvm22` now declares only `f_nooutline` and
+passes `llvm_check.sh`; a Rust test checks that `attr(DenormalFpenv)` panics.
 
 ## Known reference bugs
 
-Found by `oracle/llvm_check.sh` against LLVM 22.1.8. The goldens are still
-generated and committed exactly as the reference produces them, and the Rust
-port must reproduce them byte for byte; fixing a bug is a deliberate,
-documented divergence from the reference. Each case is listed in
+Found by `oracle/llvm_check.sh` against LLVM 22.1.8 and not fixed yet. The
+goldens are generated and committed exactly as the reference produces them,
+and the Rust port must reproduce them byte for byte. Each case is listed in
 `oracle/known_failures.txt` and reported as XFAIL.
-
-Text (`print`) bugs:
-
-| Case | Bug |
-|---|---|
-| `module_named_metadata_escaped` | A named-metadata name that is not a valid identifier is printed as a quoted string (`!"needs\\escape" = ...`). LLVM's syntax escapes it (`!needs\5Cescape`). Bitcode is correct. |
-| `globals_take_name` | `Global.Index.takeName` renames the donor to the empty string instead of making it anonymous; it prints as `@ = ...`. Bitcode reads it as unnamed. |
-| `attributes_nofpclass_multiple` | Several `nofpclass` groups are printed without separators: `nofpclass( infzero)`. Bitcode is correct. |
-| `attributes_allockind` | `allockind` writes a comma before the first kind and none between kinds: `allockind(",allocuninitialized")`. Bitcode is correct. |
-| `attributes_call_conv_not_in_llvm22` | `webkit_jscc`, `avr_builtincc`, `msp430_builtincc`, `m68k_intrcc` and `riscv_vectorcallcc` are not LLVM 22 keywords (LLVM prints `cc12`, `cc86`, `cc94`, `cc101`, `riscv_vector_cc`). Bitcode is correct. |
-| `inst_br_weights` | `br` with `then_likely`/`else_likely` prints a doubled comma before `!prof`. |
-| `inst_switch_unpredictable` | `switch` with `unpredictable` prints `]!unpredictable !{}` without the comma. (`br` with `unpredictable` is fine.) |
-| `debug_file_no_directory` | `DIFile` with no directory omits `directory:`, which LLVM requires. |
-| `debug_subroutine_type_null` | `DISubroutineType` with no types tuple omits `types:`, which LLVM requires. |
-| `debug_types_file_line` | `DICompositeType`/`DIDerivedType` never print `file:`/`line:` and vectors never print `flags: DIFlagVector`; the bitcode records all three. |
-| `debug_lexical_block` | `DILexicalBlock` is created uniqued but printed as `distinct !DILexicalBlock`; the bitcode records it as uniqued. |
-| `debug_tuple_none_entries` | A `none` entry in `metadataTupleOptionals` prints as the previous element instead of `null`. Bitcode is correct. |
 
 Bitcode (`toBitcode`) bugs:
 
@@ -205,7 +260,6 @@ Rejected by LLVM 22 in both forms:
 | Case | Bug |
 |---|---|
 | `types_x86_mmx` | `x86_mmx` was removed in LLVM 20; the text is rejected and the bitcode reads as `<1 x i64>`. |
-| `attributes_function_not_in_llvm22` | `denormal_fpenv` and `nooutline` are not LLVM 22 attributes (text: parse error; bitcode: "Unknown attribute kind (106)"). |
 | `constants_binary_shl` | `shl` constant expressions were removed in LLVM 19. |
 
 Invalid IR by construction (not reference bugs; kept to pin printing and
@@ -222,8 +276,6 @@ Reference bugs that panic, so no golden can exist:
   `toBitcode` unwraps their missing name.
 - Basic blocks with an empty name when not stripped print as numbered labels
   but `toBitcode` unwraps their missing name in the value symbol table.
-- A bare metadata string as a call operand (`metadataString(...).toMetadata()
-  .toValue()`) makes `print` assert; tuples work.
 - `initializes`, `dead_on_return` and `range` attributes `@panic("TODO")` in
   `attr`, `print` and `toBitcode`.
 
@@ -236,6 +288,14 @@ Limitations that are not LLVM-visible bugs:
   `FloatCondition` reaches `fcmp false`/`fcmp true`, so those tags cannot be
   produced.
 - `gepConst`'s `inrange` and `Global.partition` are stored but never emitted.
+- Unnamed globals print with the id the builder assigned (`@N`), in print
+  order (variables, then aliases, then functions), but LLVM requires numbered
+  globals to appear in increasing order ("global expected to be numbered '@2'
+  or greater"). Ids are assigned on creation, so the text is only valid when
+  unnamed globals are created in print order; a `takeName` donor gets the next
+  id, which is in order when it is the last unnamed global printed (as in
+  LLVM's usual `takeName` then `replace` sequence, where `replace` releases
+  the id again). LLVM's own printer renumbers in module order instead.
 - There is no `freeze`, `invoke`, `landingpad` or target-extension-type
   constructor.
 
@@ -252,8 +312,9 @@ When a new Zig release (or a new Roc commit) changes the builder:
    `@import("../../std.zig")` with `@import("std")`), then three-way merge:
    `git merge-file oracle/reference/Builder.zig old/Builder.zig new/Builder.zig`
    (same for `ir.zig` and `bitcode_writer.zig`). Conflicts can only touch the
-   Roc additions listed above; resolve them keeping both behaviours, and update
-   the line numbers in this file.
+   Roc additions listed above or the gleamx fixes (`gleamx fix:` comments);
+   resolve them keeping both behaviours (drop a gleamx fix only if upstream
+   fixed the same bug), and update the line numbers in this file.
 3. **Roc into the reference.** Diff Roc's previous and new `vendor/llvm_ir/`
    commit by commit (`gh api repos/roc-lang/roc/commits?path=vendor/llvm_ir/Builder.zig`).
    Classify every hunk: Roc addition or fix (merge it, add it to the list

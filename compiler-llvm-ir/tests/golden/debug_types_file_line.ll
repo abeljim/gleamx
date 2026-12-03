@@ -18,12 +18,12 @@ entry:
 !4 = !DIFile(filename: "types.gleam", directory: "/src")
 !5 = !DISubroutineType(types: !6)
 !6 = !{!7, !8}
-!7 = !DIDerivedType(tag: DW_TAG_typedef, name: "Coord", scope: !1, baseType: !9, size: 0, align: 0)
-!8 = !DICompositeType(tag: DW_TAG_array_type, baseType: !10, size: 256, align: 256, elements: !11)
-!9 = !DICompositeType(tag: DW_TAG_structure_type, name: "Point", scope: !1, size: 128, align: 64, elements: !12)
+!7 = !DIDerivedType(tag: DW_TAG_typedef, name: "Coord", scope: !1, file: !4, line: 9, baseType: !9, size: 0, align: 0)
+!8 = !DICompositeType(tag: DW_TAG_array_type, baseType: !10, size: 256, align: 256, flags: DIFlagVector, elements: !11)
+!9 = !DICompositeType(tag: DW_TAG_structure_type, name: "Point", scope: !1, file: !4, line: 5, size: 128, align: 64, elements: !12)
 !10 = !DIBasicType(name: "Float", size: 64, encoding: DW_ATE_float)
 !11 = !{!13}
 !12 = !{!14, !15}
 !13 = !DISubrange(count: 4, lowerBound: 0)
-!14 = !DIDerivedType(tag: DW_TAG_member, name: "x", baseType: !10, size: 64, align: 64)
-!15 = !DIDerivedType(tag: DW_TAG_member, name: "y", baseType: !10, size: 64, align: 64, offset: 64)
+!14 = !DIDerivedType(tag: DW_TAG_member, name: "x", file: !4, line: 6, baseType: !10, size: 64, align: 64)
+!15 = !DIDerivedType(tag: DW_TAG_member, name: "y", file: !4, line: 7, baseType: !10, size: 64, align: 64, offset: 64)

@@ -23,4 +23,4 @@ declare align 64 ptr @r_align()
 
 declare noundef i64 @r_noundef()
 
-declare nofpclass( all) double @r_nofpclass()
+declare nofpclass(all) double @r_nofpclass()

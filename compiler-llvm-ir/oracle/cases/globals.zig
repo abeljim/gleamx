@@ -477,9 +477,9 @@ pub fn globals_manipulation(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `takeName`: `taker` ends up named `donor`. Known reference bug: the donor
-/// is renamed to the empty string rather than made anonymous, and is printed
-/// as `@`, which LLVM rejects.
+/// `takeName`: `taker` ends up named `donor` and the donor unnamed (`@0`).
+/// (gleamx fix: upstream renamed the donor to the empty string, printed as
+/// `@`, which LLVM rejects.)
 pub fn globals_take_name(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "globals_take_name");
     errdefer b.deinit();

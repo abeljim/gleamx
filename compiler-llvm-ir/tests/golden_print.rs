@@ -1266,7 +1266,6 @@ fn attributes_function() {
 #[test]
 fn attributes_function_not_in_llvm22() {
     let mut b = init("attributes_function_not_in_llvm22");
-    declare_fn(&mut b, "f_denormal_fpenv", Attribute::DenormalFpenv);
     declare_fn(&mut b, "f_nooutline", Attribute::Nooutline);
     check("attributes_function_not_in_llvm22", b);
 }

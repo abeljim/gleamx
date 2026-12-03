@@ -23,6 +23,15 @@ fn lossy(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     std::string::String::from_utf8_lossy(bytes)
 }
 
+/// gleamx fix: `if (line == 0) null else line`, the `line:` field of
+/// `DICompositeType` and `DIDerivedType`, which LLVM leaves out when it is 0.
+fn line_unless_zero(line: u32) -> MetadataFormatterFmtNode<'static> {
+    match line {
+        0 => MetadataFormatterFmtNode::Null,
+        line => MetadataFormatterFmtNode::Int(line as u64),
+    }
+}
+
 impl Builder {
     /// `dump`: prints the module to stderr, ignoring errors. Upstream's `io`
     /// parameter is dropped.
@@ -116,7 +125,7 @@ impl Builder {
             }
         }
 
-        // zig: reference/Builder.zig:11333 print (Roc addition)
+        // zig: reference/Builder.zig:11401 print (Roc addition)
         if !self.comdats.is_empty() {
             separate_section(&mut need_newline, w)?;
             for comdat in &self.comdats {
@@ -182,7 +191,7 @@ impl Builder {
                 if variable.section != String::NONE {
                     write!(w, ", section {}", variable.section.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11373 print (Roc addition)
+                // zig: reference/Builder.zig:11441 print (Roc addition)
                 self.print_comdat(variable.comdat, variable.global, b", ", w)?;
                 write!(w, "{}", variable.alignment.fmt(b", "))?;
                 writeln!(
@@ -340,7 +349,7 @@ impl Builder {
                 if function.section != String::NONE {
                     write!(w, " section {}", function.section.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11474 print (Roc addition)
+                // zig: reference/Builder.zig:11542 print (Roc addition)
                 self.print_comdat(function.comdat, function.global, b" ", w)?;
                 write!(w, "{}", function.alignment.fmt(b" "))?;
                 write!(
@@ -594,12 +603,15 @@ impl Builder {
                                 FunctionInstructionBrCondWeights::UNPREDICTABLE => {
                                     w.write_str(", !unpredictable !{}")?
                                 }
+                                // gleamx fix: the formatter writes the ", "
+                                // itself (`need_comma`); a ", " in the prefix
+                                // doubled it.
                                 weights => write!(
                                     w,
                                     "{}",
                                     metadata_formatter.fmt(
                                         self,
-                                        b", !prof ",
+                                        b"!prof ",
                                         MetadataFormatterFmtNode::Metadata(weights.to_metadata()),
                                         None
                                     )
@@ -935,8 +947,10 @@ impl Builder {
                             metadata_formatter.need_comma.set(true);
                             match extra.data.weights {
                                 FunctionInstructionBrCondWeights::NONE => {}
+                                // gleamx fix: metadata attachments follow the
+                                // instruction after a comma (`], !unpredictable !{}`).
                                 FunctionInstructionBrCondWeights::UNPREDICTABLE => {
-                                    w.write_str("!unpredictable !{}")?
+                                    w.write_str(", !unpredictable !{}")?
                                 }
                                 weights => write!(
                                     w,
@@ -1001,11 +1015,9 @@ impl Builder {
                     .map(|&word| Metadata::from_bits(word))
                     .collect();
                 w.write_char('!')?;
-                Builder::print_escaped_string(
-                    name.slice(self).unwrap(),
-                    QuoteBehavior::QuoteUnlessValidIdentifier,
-                    w,
-                )?;
+                // gleamx fix: LLVM has no quoted form for named metadata names
+                // (`!"name"` is a parse error); it escapes them instead.
+                Builder::print_metadata_identifier(name.slice(self).unwrap(), w)?;
                 w.write_str(" = !{")?;
                 metadata_formatter.need_comma.set(false);
                 for element in elements {
@@ -1095,7 +1107,7 @@ impl Builder {
             }
             kind @ (MetadataTag::CompileUnit | MetadataTag::CompileUnitOptimized) => {
                 let extra = self.metadata_extra_data::<MetadataCompileUnit>(metadata_item.data);
-                // zig: reference/Builder.zig:12046 print (Roc addition)
+                // zig: reference/Builder.zig:12120 print (Roc addition)
                 // Upstream prints `DW_LANG_C99`; any other language code is
                 // printed as a decimal integer, which LLVM also accepts.
                 let language_buf;
@@ -1184,9 +1196,12 @@ impl Builder {
             }
             MetadataTag::LexicalBlock => {
                 let extra = self.metadata_extra_data::<MetadataLexicalBlock>(metadata_item.data);
+                // gleamx fix: `debugLexicalBlock` interns the node (equal
+                // arguments give the same node) and the bitcode records it as
+                // uniqued, so the text must not say `distinct`.
                 metadata_formatter.specialized(
                     self,
-                    DistinctBang,
+                    Bang,
                     S::DILexicalBlock,
                     &[
                         ("scope", N::MetadataOptional(extra.scope)),
@@ -1266,13 +1281,26 @@ impl Builder {
                         ),
                         ("name", N::StringOptional(extra.name)),
                         ("scope", N::MetadataOptional(extra.scope)),
-                        ("file", N::Null),
-                        ("line", N::Null),
+                        // gleamx fix: print the file, line and vector flag the
+                        // node holds and the bitcode records (upstream printed
+                        // none of them). Like LLVM, line 0 is left out.
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("line", line_unless_zero(extra.line)),
                         ("baseType", N::MetadataOptional(extra.underlying_type)),
                         ("size", N::Int(extra.bit_size())),
                         ("align", N::Int(extra.bit_align())),
                         ("offset", N::Null),
-                        ("flags", N::Null),
+                        (
+                            "flags",
+                            if kind == MetadataTag::CompositeVectorType {
+                                N::DiFlags(MetadataDIFlags {
+                                    vector: true,
+                                    ..MetadataDIFlags::default()
+                                })
+                            } else {
+                                N::Null
+                            },
+                        ),
                         ("elements", N::MetadataOptional(extra.fields_tuple)),
                         ("runtimeLang", N::Null),
                         ("vtableHolder", N::Null),
@@ -1308,8 +1336,11 @@ impl Builder {
                         ),
                         ("name", N::StringOptional(extra.name)),
                         ("scope", N::MetadataOptional(extra.scope)),
-                        ("file", N::Null),
-                        ("line", N::Null),
+                        // gleamx fix: print the file and line the node holds
+                        // and the bitcode records (upstream printed neither).
+                        // Like LLVM, line 0 is left out.
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("line", line_unless_zero(extra.line)),
                         ("baseType", N::MetadataOptional(extra.underlying_type)),
                         ("size", N::Int(extra.bit_size())),
                         ("align", N::Int(extra.bit_align())),
@@ -1395,22 +1426,34 @@ impl Builder {
             }
             MetadataTag::Tuple => {
                 let mut extra = self.metadata_extra_data_trail::<MetadataTuple>(metadata_item.data);
-                let elements: Vec<Metadata> = extra.trail.next(extra.data.elements_len, self);
+                // gleamx fix: elements are `Metadata.Optional` (see
+                // `metadataTupleOptionals`); reading them as `Metadata` dropped
+                // the `is_none` bit, so a none entry printed as the node its
+                // index happened to name. LLVM spells a missing operand `null`.
+                let elements: Vec<MetadataOptional> =
+                    extra.trail.next(extra.data.elements_len, self);
                 w.write_str("!{")?;
                 for element in elements {
-                    write!(
-                        w,
-                        "{}",
-                        metadata_formatter.fmt(
-                            self,
-                            b"",
-                            N::Metadata(element),
-                            Some(FormatFlags {
-                                percent: true,
-                                ..FormatFlags::default()
-                            })
-                        )
-                    )?;
+                    match element.unwrap() {
+                        Some(some) => write!(
+                            w,
+                            "{}",
+                            metadata_formatter.fmt(
+                                self,
+                                b"",
+                                N::Metadata(some),
+                                Some(FormatFlags {
+                                    percent: true,
+                                    ..FormatFlags::default()
+                                })
+                            )
+                        )?,
+                        None => write!(
+                            w,
+                            "{}",
+                            metadata_formatter.fmt(self, b"", N::Raw(b"null"), None)
+                        )?,
+                    }
                 }
                 w.write_str("}\n")
             }
@@ -1518,7 +1561,7 @@ impl Builder {
         true
     }
 
-    // zig: reference/Builder.zig:12383 printComdat (Roc addition)
+    // zig: reference/Builder.zig:12473 printComdat (Roc addition)
     pub(crate) fn print_comdat(
         &self,
         comdat: ComdatIndex,
@@ -1565,6 +1608,28 @@ impl Builder {
         }
         if need_quotes {
             w.write_char('"')?;
+        }
+        Ok(())
+    }
+
+    /// gleamx fix: prints a named metadata name the way LLVM's
+    /// `printMetadataIdentifier` does: letters, `-`, `$`, `.` and `_` (and
+    /// digits after the first byte) as is, every other byte as `\XX`. The
+    /// LLVM lexer unescapes `\XX` in `!name` tokens; a quoted name is not
+    /// valid syntax.
+    // zig: reference/Builder.zig:12501 printMetadataIdentifier (gleamx fix)
+    pub fn print_metadata_identifier(
+        slice: &[u8],
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
+        for (index, &byte) in slice.iter().enumerate() {
+            match byte {
+                b'$' | b'-' | b'.' | b'A'..=b'Z' | b'_' | b'a'..=b'z' => {
+                    w.write_char(byte as char)?
+                }
+                b'0'..=b'9' if index != 0 => w.write_char(byte as char)?,
+                _ => write!(w, "\\{byte:02X}")?,
+            }
         }
         Ok(())
     }
@@ -1736,13 +1801,13 @@ mod tests {
             "!things = !{!0, !1, !2, !3, !4}\n\
              \n\
              !0 = !DISubroutineType(types: !5)\n\
-             !1 = !DISubroutineType()\n\
+             !1 = !DISubroutineType(types: null)\n\
              !2 = !DILocation(line: 4, column: 5, scope: !6, isImplicitCode: false)\n\
              !3 = !DISubrange()\n\
              !4 = !{!7}\n\
              !5 = !{!8, !9}\n\
-             !6 = distinct !DILexicalBlock(scope: !10, file: !10, line: 2, column: 3)\n\
-             !7 = !DIFile(filename: \"b.gleam\")\n\
+             !6 = !DILexicalBlock(scope: !10, file: !10, line: 2, column: 3)\n\
+             !7 = !DIFile(filename: \"b.gleam\", directory: \"\")\n\
              !8 = !DIBasicType(name: \"Int\", size: 64, encoding: DW_ATE_signed)\n\
              !9 = !DIBasicType(size: 8, encoding: DW_ATE_unsigned)\n\
              !10 = !DIFile(filename: \"a.gleam\", directory: \"/src\")\n"
@@ -1883,7 +1948,7 @@ mod tests {
             ),
             (
                 Attribute::Nofpclass(AttributeFpClass::NAN),
-                " nofpclass( nan)",
+                " nofpclass(nan)",
             ),
             (
                 Attribute::Nofpclass(AttributeFpClass {
@@ -1893,7 +1958,7 @@ mod tests {
                     negative_infinity: true,
                     ..AttributeFpClass::default()
                 }),
-                " nofpclass( infzero)",
+                " nofpclass(inf zero)",
             ),
             (
                 Attribute::Allockind(AttributeAllocKind {
@@ -1905,7 +1970,7 @@ mod tests {
                     aligned: false,
                     _padding: 0,
                 }),
-                " allockind(\",allocuninitialized\")",
+                " allockind(\"alloc,uninitialized\")",
             ),
             (
                 Attribute::Captures(AttributeCaptures::NONE),
@@ -1928,6 +1993,7 @@ mod tests {
                 " captures(address, provenance, ret: address, provenance)",
             ),
             (Attribute::String(AttributeString { kind: key, value }), ""),
+            (Attribute::Nooutline, ""),
         ] {
             assert_eq!(attribute_text(&mut b, attribute, false, false), expected);
         }
@@ -1956,6 +2022,30 @@ mod tests {
             ),
             " \"odd \\22key\\22\""
         );
+        assert_eq!(
+            attribute_text(&mut b, Attribute::Nooutline, false, true),
+            " \"nooutline\""
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "denormal_fpenv is not an LLVM 22 attribute")]
+    fn attr_refuses_denormal_fpenv() {
+        builder().attr(Attribute::DenormalFpenv);
+    }
+
+    #[test]
+    fn metadata_identifiers() {
+        let identifier = |slice: &[u8]| {
+            let mut out = std::string::String::new();
+            Builder::print_metadata_identifier(slice, &mut out).unwrap();
+            out
+        };
+        assert_eq!(identifier(b"llvm.dbg.cu"), "llvm.dbg.cu");
+        assert_eq!(identifier(b"a-$_9"), "a-$_9");
+        assert_eq!(identifier(b"9a"), "\\39a");
+        assert_eq!(identifier(b"needs\\escape"), "needs\\5Cescape");
+        assert_eq!(identifier(b"a b\"\xff"), "a\\20b\\22\\FF");
     }
 
     #[test]

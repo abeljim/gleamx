@@ -2438,3 +2438,44 @@ fn debug_lexical_block() {
     wip.deinit();
     check("debug_lexical_block", b);
 }
+
+#[test]
+fn debug_required_fields_none() {
+    let mut b = init("debug_required_fields_none");
+    let (file, cu) = debug_preamble(&mut b, "required.gleam");
+    let nameless_file = b.debug_file(None, None);
+    let void_ptr = b.debug_pointer_type(None, None, None, 0, None, 64, 64, 0);
+    let name = ms(&mut b, "Int");
+    let int_ty = b.debug_signed_type(Some(name), 32);
+    let name = ms(&mut b, "Kind");
+    let enumerator = b.debug_enumerator(None, false, 32, &BigInt::from(1));
+    let fields = b.metadata_tuple(&[enumerator]);
+    let kind = b.debug_enumeration_type(
+        Some(name),
+        Some(nameless_file),
+        Some(cu),
+        3,
+        Some(int_ty),
+        32,
+        32,
+        Some(fields),
+    );
+    let types = b.metadata_tuple(&[void_ptr, kind]);
+    let fn_ty = b.debug_subroutine_type(Some(types));
+    let ty = void_fn(&mut b);
+    let f = add_fn(&mut b, ty, "uses_nulls");
+    let name = ms(&mut b, "uses_nulls");
+    let sp = b.debug_subprogram(
+        Some(file),
+        Some(name),
+        None,
+        1,
+        1,
+        Some(fn_ty),
+        sp_options(MetadataDIFlags::default(), definition()),
+        Some(cu),
+    );
+    f.set_subprogram(sp, &mut b);
+    define_ret_void(&mut b, f);
+    check("debug_required_fields_none", b);
+}

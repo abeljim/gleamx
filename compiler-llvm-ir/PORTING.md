@@ -179,6 +179,10 @@ entry allocas and open phis in `wip.rs`, ...).
   only the reference has, and on the field, tag, match arm or statement for a
   hunk Roc added to an upstream item (then `<zigName>` is that item, or the
   added field or tag).
+- Fixes gleamx made to the reference (`UPSTREAM.md`, "gleamx fixes") carry a
+  `gleamx fix:` comment at every changed spot in both languages; a fn only the
+  fixed reference has is marked
+  `// zig: reference/<File>.zig:<line> <zigName> (gleamx fix)`.
 - `PORT_INVENTORY.md` is generated from these by
   `scripts/port_inventory.py ../../tools/upstream oracle/reference > PORT_INVENTORY.md`
   (it fails on a missing, duplicated or misnamed marker, and on a reference

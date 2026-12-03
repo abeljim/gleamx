@@ -960,6 +960,8 @@ pub(crate) enum MetadataFormatterFormatDataNode<'a> {
     LocalMetadata(MetadataFormatterFormatDataNodeValueData),
     LocalInline(Metadata),
     LocalIndex(u32),
+    /// gleamx fix: a metadata string operand (`metadata !"..."`).
+    LocalString(MetadataString),
 
     String(MetadataString),
     Bool(bool),
@@ -1131,7 +1133,9 @@ impl MetadataFormatter {
                     },
                     w,
                 ),
-                Node::LocalInline(_) | Node::LocalIndex(_) => {
+                // gleamx fix: `LocalString` prints like the other local
+                // metadata operands, as `metadata !"..."`.
+                Node::LocalInline(_) | Node::LocalIndex(_) | Node::LocalString(_) => {
                     if let Some(flags) = specialized
                         && flags.only_percent()
                     {
@@ -1148,6 +1152,7 @@ impl MetadataFormatter {
                         match node {
                             Node::LocalInline(node) => Node::Inline(node),
                             Node::LocalIndex(node) => Node::Index(node),
+                            Node::LocalString(node) => Node::String(node),
                             _ => unreachable!(),
                         },
                         Some(FormatFlags {
@@ -1249,13 +1254,15 @@ impl MetadataFormatter {
                 } else {
                     let unwrapped = metadata.unwrap(builder);
                     match unwrapped.kind {
-                        MetadataKind::String | MetadataKind::Node => {
-                            match self.ref_unwrapped(builder, unwrapped) {
-                                Node::Inline(node) => Node::LocalInline(node),
-                                Node::Index(node) => Node::LocalIndex(node),
-                                _ => unreachable!(),
-                            }
-                        }
+                        // gleamx fix: a string is not a node, so it has no
+                        // number to refer to (`refUnwrapped` asserted on its
+                        // tag); it is printed inline.
+                        MetadataKind::String => Node::LocalString(unwrapped.to_string()),
+                        MetadataKind::Node => match self.ref_unwrapped(builder, unwrapped) {
+                            Node::Inline(node) => Node::LocalInline(node),
+                            Node::Index(node) => Node::LocalIndex(node),
+                            _ => unreachable!(),
+                        },
                         MetadataKind::Forward => unreachable!(),
                         MetadataKind::Local => {
                             Node::LocalMetadata(MetadataFormatterFormatDataNodeValueData {
@@ -1318,7 +1325,28 @@ impl MetadataFormatter {
         // (numbering the referenced nodes, in field order) before printing.
         let fmt_args: Vec<(std::string::String, MetadataFormatterFormatDataNode<'_>)> = nodes
             .iter()
-            .map(|&(name, node)| (format!("{name}: "), self.fmt_node(builder, node)))
+            .map(|&(name, field)| {
+                let mut fmt_node = self.fmt_node(builder, field);
+                // gleamx fix: LLVM's parser requires these fields
+                // (`REQUIRED(...)` in `LLParser`) even when they are null, so a
+                // missing value is printed the way LLVM prints a null one
+                // instead of being left out.
+                let required_none: Option<&'static [u8]> = match (node, name) {
+                    (MetadataFormatterSpecializedNode::DIFile, "filename" | "directory") => {
+                        Some(b"\"\"")
+                    }
+                    (MetadataFormatterSpecializedNode::DIDerivedType, "baseType") => Some(b"null"),
+                    (MetadataFormatterSpecializedNode::DISubroutineType, "types") => Some(b"null"),
+                    (MetadataFormatterSpecializedNode::DIEnumerator, "name") => Some(b"\"\""),
+                    _ => None,
+                };
+                if let Some(text) = required_none
+                    && fmt_node == MetadataFormatterFormatDataNode::None
+                {
+                    fmt_node = MetadataFormatterFormatDataNode::Raw(text);
+                }
+                (format!("{name}: "), fmt_node)
+            })
             .collect();
         write!(w, "{}{}(", distinct.name(), node.name())?;
         for (prefix, node) in fmt_args {

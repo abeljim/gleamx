@@ -747,9 +747,22 @@ impl CallConv {
         if self == CallConv::DEFAULT {
             return Ok(());
         }
-        match self.name() {
-            Some(name) => write!(w, " {name}"),
-            None => write!(w, " cc{}", self.0),
+        match self {
+            // gleamx fix: LLVM 22's parser has no keyword for these (WebKit_JS
+            // is obsolete; AVR_BUILTIN, MSP430_BUILTIN and M68k_INTR never had
+            // one; RISCV_VectorCall is spelled `riscv_vector_cc`), so they are
+            // printed in the numeric form `cc<N>` LLVM accepts for any
+            // convention. The numbers are LLVM's `CallingConv::ID`s, which the
+            // bitcode already records.
+            CallConv::WEBKIT_JSCC
+            | CallConv::AVR_BUILTINCC
+            | CallConv::MSP430_BUILTINCC
+            | CallConv::M68K_INTRCC
+            | CallConv::RISCV_VECTORCALLCC => write!(w, " cc{}", self.0),
+            _ => match self.name() {
+                Some(name) => write!(w, " {name}"),
+                None => write!(w, " cc{}", self.0),
+            },
         }
     }
 }
@@ -1054,17 +1067,43 @@ impl GlobalIndex {
         if builder.next_unnamed_global == old_name {
             return;
         }
+        // gleamx fix: move the global with the last unnamed id into the freed
+        // id directly. Upstream renamed it recursively, which freed its id a
+        // second time (decrementing `next_unnamed_global` again) and cascaded
+        // until the counter underflowed, whenever an unnamed global other than
+        // the last was renamed (e.g. by `takeName`).
+        let last = builder.get_global(builder.next_unnamed_global).unwrap();
         builder
-            .get_global(builder.next_unnamed_global)
-            .unwrap()
-            .rename_assume_capacity(old_name, builder);
+            .globals
+            .replace_index(last.0 as usize, old_name)
+            .unwrap_or_else(|_| panic!("global name already in use"));
     }
 
     // zig: Builder.zig:3582 takeNameAssumeCapacity
     pub(crate) fn take_name_assume_capacity(self, other: GlobalIndex, builder: &mut Builder) {
+        // gleamx fix: like LLVM's `Value::takeName`, `other` ends up unnamed
+        // (numbered, `@N`), not named "" (printed `@`, which is not valid IR),
+        // and taking the name of an unnamed global leaves `self` unnamed.
         let other_name = other.name(builder);
-        other.rename_assume_capacity(StrtabString::EMPTY, builder);
-        self.rename_assume_capacity(other_name, builder);
+        other.make_anon_assume_capacity(builder);
+        if other_name.is_anon() || other_name == StrtabString::EMPTY {
+            self.make_anon_assume_capacity(builder);
+        } else {
+            self.rename_assume_capacity(other_name, builder);
+        }
+    }
+
+    /// gleamx fix: gives a named global the next unnamed id, as `addGlobal`
+    /// does for `.empty`. Unnamed globals keep their id.
+    // zig: reference/Builder.zig:3649 makeAnonAssumeCapacity (gleamx fix)
+    pub(crate) fn make_anon_assume_capacity(self, builder: &mut Builder) {
+        if self.name(builder).is_anon() {
+            return;
+        }
+        let id = builder.next_unnamed_global;
+        assert!(id != builder.next_replaced_global);
+        builder.next_unnamed_global = StrtabString(id.0 + 1);
+        self.rename_assume_capacity(id, builder);
     }
 
     // zig: Builder.zig:3588 replaceAssumeCapacity
@@ -1157,7 +1196,7 @@ pub struct Variable {
     pub mutability: Mutability,
     pub init: Constant,
     pub section: String,
-    // zig: reference/Builder.zig:3686 Variable.comdat (Roc addition)
+    // zig: reference/Builder.zig:3721 Variable.comdat (Roc addition)
     pub comdat: ComdatIndex,
     pub alignment: Alignment,
 }
@@ -1256,7 +1295,7 @@ impl VariableIndex {
         self.ptr_const(builder).global.get_debug_metadata(builder)
     }
 
-    // zig: reference/Builder.zig:3763 setComdat (Roc addition)
+    // zig: reference/Builder.zig:3798 setComdat (Roc addition)
     pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
         self.ptr(builder).comdat = comdat;
     }
@@ -1264,7 +1303,7 @@ impl VariableIndex {
 
 /// A COMDAT group: the linker keeps one group per name across all objects and
 /// discards the sections of every other group with that name.
-// zig: reference/Builder.zig:3771 Comdat (Roc addition)
+// zig: reference/Builder.zig:3806 Comdat (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Comdat {
     pub name: StrtabString,
@@ -1273,7 +1312,7 @@ pub struct Comdat {
 
 crate::zig_enum! {
     /// `Comdat.SelectionKind`.
-    // zig: reference/Builder.zig:3775 Comdat.SelectionKind (Roc addition)
+    // zig: reference/Builder.zig:3810 Comdat.SelectionKind (Roc addition)
     pub enum ComdatSelectionKind: u8, bits = 3 {
         Any = 1 => "any",
         Exactmatch = 2 => "exactmatch",
@@ -1284,7 +1323,7 @@ crate::zig_enum! {
 }
 
 /// `Comdat.Index`: an index into `Builder.comdats`.
-// zig: reference/Builder.zig:3783 Comdat.Index (Roc addition)
+// zig: reference/Builder.zig:3818 Comdat.Index (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(transparent)]
 pub struct ComdatIndex(pub u32);
@@ -1292,7 +1331,7 @@ pub struct ComdatIndex(pub u32);
 impl ComdatIndex {
     pub const NONE: ComdatIndex = ComdatIndex(u32::MAX);
 
-    // zig: reference/Builder.zig:3787 ptrConst (Roc addition)
+    // zig: reference/Builder.zig:3822 ptrConst (Roc addition)
     pub fn ptr_const(self, builder: &Builder) -> &Comdat {
         &builder.comdats[self.0 as usize]
     }
@@ -1491,7 +1530,7 @@ impl Builder {
     }
 
     /// Adds a COMDAT group to the module.
-    // zig: reference/Builder.zig:10810 addComdat (Roc addition)
+    // zig: reference/Builder.zig:10878 addComdat (Roc addition)
     pub fn add_comdat(
         &mut self,
         name: StrtabString,
@@ -1685,6 +1724,48 @@ mod tests {
             Some(s) => write!(out, "\"{}\"", std::str::from_utf8(s).unwrap()).unwrap(),
             None => write!(out, "anon{}", name.0).unwrap(),
         }
+    }
+
+    /// gleamx fix: `takeName` leaves the donor unnamed, and taking the name of
+    /// an unnamed global leaves the receiver unnamed. Unnamed ids stay dense.
+    /// Mirrors the test in `oracle/reference/gleamx_test.zig`.
+    #[test]
+    fn take_name_leaves_donor_unnamed() {
+        let mut b = builder();
+        let b = &mut b;
+        let names = |b: &Builder, globals: &[VariableIndex]| {
+            let mut out = std::string::String::new();
+            for &v in globals {
+                global_name(&mut out, b, v.ptr_const(b).global);
+                out.push(' ');
+            }
+            out
+        };
+        let a_name = b.strtab_string(b"a");
+        let a = b.add_variable(a_name, Type::I32, AddrSpace::DEFAULT);
+        let anon = b.add_variable(StrtabString::EMPTY, Type::I32, AddrSpace::DEFAULT);
+        let taker_name = b.strtab_string(b"taker");
+        let taker = b.add_variable(taker_name, Type::I32, AddrSpace::DEFAULT);
+        let all = [a, anon, taker];
+        assert_eq!(names(b, &all), "\"a\" anon0 \"taker\" ");
+
+        // A named donor: the donor gets the next id, the receiver its name.
+        let a_global = a.ptr_const(b).global;
+        taker.ptr_const(b).global.take_name(a_global, b);
+        assert_eq!(names(b, &all), "anon1 anon0 \"a\" ");
+
+        // An unnamed donor: both end up unnamed; the donor keeps its id.
+        let anon_global = anon.ptr_const(b).global;
+        taker.ptr_const(b).global.take_name(anon_global, b);
+        assert_eq!(names(b, &all), "anon1 anon0 anon2 ");
+
+        // An unnamed receiver: its id is released and the last id moves into it.
+        let x_name = b.strtab_string(b"x");
+        let x = b.add_variable(x_name, Type::I32, AddrSpace::DEFAULT);
+        let x_global = x.ptr_const(b).global;
+        anon.ptr_const(b).global.take_name(x_global, b);
+        assert_eq!(names(b, &[a, anon, taker, x]), "anon1 \"x\" anon2 anon0 ");
+        assert_eq!(b.next_unnamed_global, StrtabString(3));
     }
 
     /// The probe's `globals` section: name uniquification, anonymous names,

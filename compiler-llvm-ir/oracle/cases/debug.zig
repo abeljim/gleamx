@@ -451,8 +451,8 @@ pub fn debug_strip(gpa: Allocator) !Builder {
     return b;
 }
 
-/// A `DIFile` with no directory. Known reference bug: the text omits the
-/// `directory:` field, which LLVM requires.
+/// A `DIFile` with no directory, printed as `directory: ""` (LLVM's null).
+/// (gleamx fix: upstream omitted the field, which LLVM requires.)
 pub fn debug_file_no_directory(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "debug_file_no_directory");
     errdefer b.deinit();
@@ -463,8 +463,8 @@ pub fn debug_file_no_directory(gpa: Allocator) !Builder {
     return b;
 }
 
-/// A `DISubroutineType` with no types tuple. Known reference bug: the text
-/// omits the `types:` field, which LLVM requires.
+/// A `DISubroutineType` with no types tuple, printed as `types: null`.
+/// (gleamx fix: upstream omitted the field, which LLVM requires.)
 pub fn debug_subroutine_type_null(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "debug_subroutine_type_null");
     errdefer b.deinit();
@@ -487,9 +487,9 @@ pub fn debug_subroutine_type_null(gpa: Allocator) !Builder {
 }
 
 /// Composite and derived types with a file and line, and a vector type.
-/// Known reference bug: the text never prints `file:`/`line:` on
+/// (gleamx fix: upstream never printed `file:`/`line:` on
 /// `DICompositeType`/`DIDerivedType` nor `DIFlagVector` on vectors, while
-/// the bitcode records them.
+/// the bitcode records them.)
 pub fn debug_types_file_line(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "debug_types_file_line");
     errdefer b.deinit();
@@ -522,8 +522,9 @@ pub fn debug_types_file_line(gpa: Allocator) !Builder {
 }
 
 /// A lexical block as a debug-location scope and as the scope of an
-/// inlined call site. Known reference bug: the text prints the block as
-/// `distinct !DILexicalBlock`, the bitcode as non-distinct.
+/// inlined call site. The block is uniqued, like the node `debugLexicalBlock`
+/// interns. (gleamx fix: upstream printed `distinct !DILexicalBlock` while the
+/// bitcode records it as uniqued.)
 pub fn debug_lexical_block(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "debug_lexical_block");
     errdefer b.deinit();
@@ -551,13 +552,49 @@ pub fn debug_lexical_block(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `metadataTupleOptionals` with `none` entries. Known reference bug: the
-/// text repeats the previous element where the bitcode has `null`.
+/// `metadataTupleOptionals` with `none` entries, printed as `null`.
+/// (gleamx fix: upstream printed another element in their place.)
 pub fn debug_tuple_none_entries(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "debug_tuple_none_entries");
     errdefer b.deinit();
     const a = try b.metadataString("a");
     const tuple = try b.metadataTupleOptionals(&.{ .none, a.toMetadata().toOptional(), .none, .none });
     try b.addNamedMetadata(try b.string("with_nulls"), &.{tuple});
+    return b;
+}
+
+/// Fields LLVM requires even when null, given none: a `DIFile` with neither
+/// filename nor directory, a pointer type with no base type (`void *`) and an
+/// enumerator with no name. They print as `filename: ""`, `directory: ""`,
+/// `baseType: null` and `name: ""`, LLVM's spelling of null. (gleamx fix:
+/// upstream left them out, which LLVM rejects.)
+pub fn debug_required_fields_none(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "debug_required_fields_none");
+    errdefer b.deinit();
+    const file = try b.debugFile(try b.metadataString("required.gleam"), try b.metadataString("/src"));
+    const cu = try b.debugCompileUnit(file, try b.metadataString("gleam"), null, null, .{ .optimized = false });
+    try b.addNamedMetadata(try b.string("llvm.dbg.cu"), &.{cu});
+    try addDebugModuleFlags(&b);
+    const nameless_file = try b.debugFile(null, null);
+    const void_ptr = try b.debugPointerType(null, null, null, 0, null, 64, 64, 0);
+    const int_ty = try b.debugSignedType(try b.metadataString("Int"), 32);
+    var big: std.math.big.int.Managed = try .init(gpa);
+    defer big.deinit();
+    try big.set(1);
+    const kind = try b.debugEnumerationType(try b.metadataString("Kind"), nameless_file, cu, 3, int_ty, 32, 32, try b.metadataTuple(&.{
+        try b.debugEnumerator(null, false, 32, big.toConst()),
+    }));
+    const fn_ty = try b.debugSubroutineType(try b.metadataTuple(&.{ void_ptr, kind }));
+    const f = try b.addFunction(try b.fnType(.void, &.{}, .normal), try b.strtabString("uses_nulls"), .default);
+    const sp = try b.debugSubprogram(file, try b.metadataString("uses_nulls"), null, 1, 1, fn_ty, .{
+        .di_flags = .{},
+        .sp_flags = .{ .Definition = true },
+    }, cu);
+    f.setSubprogram(sp, &b);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.retVoid();
+    try wip.finish();
     return b;
 }

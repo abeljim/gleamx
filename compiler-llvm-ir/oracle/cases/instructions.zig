@@ -67,9 +67,9 @@ pub fn inst_br(gpa: Allocator) !Builder {
     return b;
 }
 
-/// Conditional branches with `then_likely` and `else_likely` weights. Known
-/// reference bug: the `!prof` attachment is printed after a doubled comma
-/// (`label %exit, , !prof !0`).
+/// Conditional branches with `then_likely` and `else_likely` weights.
+/// (gleamx fix: upstream printed the `!prof` attachment after a doubled comma,
+/// `label %exit, , !prof !0`.)
 pub fn inst_br_weights(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "inst_br_weights");
     errdefer b.deinit();
@@ -134,9 +134,8 @@ pub fn inst_switch(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `switch` with `unpredictable` weights and no cases. Known reference bug:
-/// the attachment is printed without its separating comma
-/// (`]!unpredictable !{}`).
+/// `switch` with `unpredictable` weights and no cases. (gleamx fix: upstream
+/// printed the attachment without its separating comma, `]!unpredictable !{}`.)
 pub fn inst_switch_unpredictable(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "inst_switch_unpredictable");
     errdefer b.deinit();

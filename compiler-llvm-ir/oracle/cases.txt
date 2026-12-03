@@ -129,6 +129,7 @@ intrinsics_call_overloaded
 intrinsics_mem
 intrinsics_misc
 intrinsics_metadata_params
+intrinsics_metadata_string_operand
 debug_compile_unit
 debug_dwarf_language
 debug_subprogram
@@ -143,6 +144,7 @@ debug_subroutine_type_null
 debug_types_file_line
 debug_lexical_block
 debug_tuple_none_entries
+debug_required_fields_none
 combined_program
 combined_program_stripped
 combined_large

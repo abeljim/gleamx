@@ -4,27 +4,14 @@
 # generated and committed: the Rust port must reproduce them byte for byte.
 #
 # <case name>  <short reason>
-module_named_metadata_escaped  named metadata name printed as a quoted string
-globals_take_name  takeName renames the donor to the empty string, printed as `@`
 types_x86_mmx  x86_mmx type was removed in LLVM 20
 types_scalable_vector  bitcode VECTOR record omits the scalable flag
 # Invalid IR by construction (not a reference bug): kept to pin printing and encoding.
 types_x86_amx  x86_amx is only allowed in AMX intrinsics, which the builder does not define
-attributes_nofpclass_multiple  nofpclass class names printed without separators
-attributes_function_not_in_llvm22  denormal_fpenv and nooutline are not LLVM 22 attributes
-attributes_allockind  allockind kinds printed with a leading comma and no separators
-attributes_call_conv_not_in_llvm22  five calling convention names LLVM 22 does not accept
 attributes_captures  captures(...) bitcode swaps the other/ret nibbles
 attributes_memory_other  memory(...) bitcode lacks LLVM 22's target_mem locations when other != none
 constants_bfloat  bitcode writes the low (zero) half of the f32, so bfloat constants read back as 0
 constants_binary_flags  bitcode CE_BINOP records drop nsw/nuw
 constants_binary_shl  shl constant expressions were removed in LLVM 19
 constants_none  (invalid by construction) a token-typed global
-inst_br_weights  br with !prof weights printed with a doubled comma
-inst_switch_unpredictable  switch !unpredictable printed without its comma
 inst_phi_fast  bitcode phi record always has empty fast-math flags
-debug_file_no_directory  DIFile without directory omits the required field
-debug_subroutine_type_null  DISubroutineType without types omits the required field
-debug_types_file_line  composite/derived types print no file/line and vectors no DIFlagVector
-debug_lexical_block  DILexicalBlock is distinct in the text but not in the bitcode
-debug_tuple_none_entries  none tuple entries print as the previous element instead of null

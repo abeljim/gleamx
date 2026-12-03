@@ -5,4 +5,4 @@ target triple = "x86_64-unknown-linux-gnu"
 
 !with_nulls = !{!0}
 
-!0 = !{!"a", !"a", !"a", !"a"}
+!0 = !{null, !"a", null, null}

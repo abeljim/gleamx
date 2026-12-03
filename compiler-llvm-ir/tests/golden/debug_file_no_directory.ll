@@ -9,4 +9,4 @@ target triple = "x86_64-unknown-linux-gnu"
 !0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !3, producer: "gleam", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug, splitDebugInlining: false)
 !1 = !{i32 2, !"Debug Info Version", i32 3}
 !2 = !{i32 7, !"Dwarf Version", i32 4}
-!3 = !DIFile(filename: "lonely.gleam")
+!3 = !DIFile(filename: "lonely.gleam", directory: "")

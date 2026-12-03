@@ -87,8 +87,8 @@ pub fn attributes_param(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `nofpclass` with several class groups. Known reference bug: the group
-/// names are printed without separators (`nofpclass( infzero)`).
+/// `nofpclass` with several class groups, separated by spaces
+/// (`nofpclass(inf zero)`). (gleamx fix: upstream printed `nofpclass( infzero)`.)
 pub fn attributes_nofpclass_multiple(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "attributes_nofpclass_multiple");
     errdefer b.deinit();
@@ -283,19 +283,20 @@ pub fn attributes_function(gpa: Allocator) !Builder {
     return b;
 }
 
-/// Function attributes the reference defines but LLVM 22 does not know.
-/// Known reference bug: `denormal_fpenv` and `nooutline` are rejected by the
-/// LLVM 22 parser.
+/// Function attributes the reference defines but LLVM 22 does not know as
+/// attribute kinds. (gleamx fix: `nooutline` is LLVM 23's enum attribute and
+/// is emitted as LLVM 22's string attribute `"nooutline"`; `denormal_fpenv`,
+/// an LLVM 23 int attribute, is refused by `attr` and cannot appear here.)
 pub fn attributes_function_not_in_llvm22(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "attributes_function_not_in_llvm22");
     errdefer b.deinit();
-    try declareFn(&b, "f_denormal_fpenv", .denormal_fpenv);
     try declareFn(&b, "f_nooutline", .nooutline);
     return b;
 }
 
-/// `allockind`. Known reference bug: the kinds are printed with a leading
-/// comma and no separators (`allockind(",allocuninitialized")`).
+/// `allockind`, with the kinds separated by commas
+/// (`allockind("alloc,uninitialized")`). (gleamx fix: upstream printed
+/// `allockind(",allocuninitialized")`.)
 pub fn attributes_allockind(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "attributes_allockind");
     errdefer b.deinit();
@@ -444,10 +445,10 @@ pub fn attributes_call_conv(gpa: Allocator) !Builder {
     return b;
 }
 
-/// Calling conventions whose printed names LLVM 22 does not accept. Known
-/// reference bug: `webkit_jscc`, `avr_builtincc`, `msp430_builtincc`,
-/// `m68k_intrcc` and `riscv_vectorcallcc` are not LLVM 22 keywords (LLVM
-/// prints these as `cc12`, `cc86`, `cc94`, `cc101` and `riscv_vector_cc`).
+/// Calling conventions LLVM 22 has no keyword for, printed by number:
+/// `webkit_jscc`, `avr_builtincc`, `msp430_builtincc`, `m68k_intrcc` and
+/// `riscv_vectorcallcc` as `cc12`, `cc86`, `cc94`, `cc101` and `cc110`.
+/// (gleamx fix: upstream printed the Zig tag names, which LLVM 22 rejects.)
 pub fn attributes_call_conv_not_in_llvm22(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "attributes_call_conv_not_in_llvm22");
     errdefer b.deinit();

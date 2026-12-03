@@ -475,8 +475,17 @@ impl AttributeIndex {
             | Attribute::NocfCheck
             | Attribute::Shadowcallstack
             | Attribute::Mustprogress
-            | Attribute::Nooutline
             | Attribute::Nocreateundeforpoison => write!(w, " {tag_name}"),
+            // gleamx fix: the `nooutline` enum attribute is LLVM 23's; LLVM 22
+            // spells it as the string attribute "nooutline" (which LLVM 23
+            // upgrades to the enum), so it is printed, like other string
+            // attributes, only when quoting.
+            Attribute::Nooutline => {
+                if data.flags.quote {
+                    w.write_str(" \"nooutline\"")?;
+                }
+                Ok(())
+            }
             Attribute::Byval(ty)
             | Attribute::Byref(ty)
             | Attribute::Preallocated(ty)
@@ -549,10 +558,13 @@ impl AttributeIndex {
                 for &(decl_name, decl) in AttributeFpClass::DECLS {
                     let pattern = decl.to_bits();
                     if remaining & pattern == pattern {
-                        if !any {
+                        // gleamx fix: LLVM separates the class names with
+                        // spaces (`nofpclass(inf zero)`); upstream wrote a
+                        // space before the first name and none after it.
+                        if any {
                             w.write_char(' ')?;
-                            any = true;
                         }
+                        any = true;
                         w.write_str(decl_name)?;
                         remaining &= !pattern;
                     }
@@ -586,10 +598,13 @@ impl AttributeIndex {
                 ];
                 for (&field_name, set) in AttributeAllocKind::FIELD_NAMES.iter().zip(fields) {
                     if set {
-                        if !any {
+                        // gleamx fix: LLVM separates the kinds with commas
+                        // (`allockind("alloc,uninitialized")`); upstream wrote
+                        // a comma before the first kind only.
+                        if any {
                             w.write_char(',')?;
-                            any = true;
                         }
+                        any = true;
                         w.write_str(field_name)?;
                     }
                 }
@@ -1875,6 +1890,17 @@ impl FunctionAttributesWip {
 impl Builder {
     // zig: Builder.zig:10307 attr
     pub fn attr(&mut self, attribute: Attribute) -> AttributeIndex {
+        // gleamx fix: `denormal_fpenv` is an LLVM 23 attribute (an int
+        // attribute holding the denormal modes, which this payload-less tag
+        // cannot express). LLVM 22 rejects it in both text and bitcode and has
+        // no equivalent without a mode, so the builder refuses it. Use the
+        // LLVM 22 string attributes "denormal-fp-math" /
+        // "denormal-fp-math-f32" instead.
+        if attribute == Attribute::DenormalFpenv {
+            panic!(
+                "denormal_fpenv is not an LLVM 22 attribute; use the \"denormal-fp-math\" string attribute"
+            );
+        }
         self.attributes.reserve(1);
 
         let (index, _) = self.attributes.insert_full(attribute.to_storage(), ());
