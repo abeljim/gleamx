@@ -2325,37 +2325,10 @@ mod tests {
         })
     }
 
-    /// Adds a function the way `Builder::add_function` does as far as
-    /// `WipFunction` can observe (a `Global` of kind `.function` named `name`
-    /// and a `Function` pointing at it). `add_function_assume_capacity` is
-    /// ported by another phase 2 agent; once it lands, this can call
-    /// `add_function` directly.
+    /// Adds a function through `Builder::add_function`.
     fn add_test_function(builder: &mut Builder, ty: Type, name: &[u8]) -> FunctionIndex {
-        assert!(ty.is_function(builder));
         let name = builder.strtab_string(name);
-        let function_index = FunctionIndex(u32::try_from(builder.functions.len()).unwrap());
-        let (global_index, previous) = builder.globals.insert_full(
-            name,
-            Global {
-                linkage: Linkage::External,
-                preemption: Preemption::DsoPreemptable,
-                visibility: Visibility::Default,
-                dll_storage_class: DllStorageClass::Default,
-                unnamed_addr: UnnamedAddr::Default,
-                addr_space: AddrSpace::DEFAULT,
-                externally_initialized: ExternallyInitialized::Default,
-                type_: ty,
-                partition: String::NONE,
-                dbg: MetadataOptional::NONE,
-                kind: GlobalKind::Function(function_index),
-            },
-        );
-        assert!(previous.is_none());
-        builder.functions.push(Function::new(
-            GlobalIndex(u32::try_from(global_index).unwrap()),
-            false,
-        ));
-        function_index
+        builder.add_function(ty, name, AddrSpace::DEFAULT)
     }
 
     fn loc(line: u32, column: u32) -> DebugLocation {
@@ -3003,7 +2976,6 @@ debug_values:\n\
     }
 
     #[test]
-    #[ignore = "needs Constant::type_of, Type::is_sized_visited, Type::format, Builder::get_intrinsic, Builder::metadata_constant_assume_capacity (phase 2)"]
     fn finish_matches_zig_phi_switch_weights_intrinsics() {
         let mut b = test_builder();
         build_fa(&mut b);

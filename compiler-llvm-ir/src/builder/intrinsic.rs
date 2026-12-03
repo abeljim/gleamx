@@ -1963,7 +1963,6 @@ mod tests {
     /// floats, `vN`/`nxvN` vectors, `aN` arrays, `sl_...s` literal structs),
     /// the function type, the attributes and the caching of the declaration.
     #[test]
-    #[ignore = "needs Type::format, Builder::add_function_assume_capacity, Builder::add_global_assume_capacity (phase 2)"]
     fn get_intrinsic_every_variant() {
         let mut b = builder();
         let i1 = Type::I1;

@@ -1,9 +1,6 @@
 //! Textual IR goldens: each test rebuilds one oracle case (see
 //! `oracle/cases/*.zig`, same name) and compares `Builder::print` byte for byte
 //! with `tests/golden/<case>.ll`, which the Zig reference builder printed.
-//!
-//! Cases that need functions other phase 2 ports have not filled in yet are
-//! `#[ignore]`d with the missing function named.
 
 use gleam_llvm_ir::builder::*;
 use num_bigint::BigInt;
@@ -90,7 +87,6 @@ fn module_named_metadata_escaped() {
 }
 
 #[test]
-#[ignore = "needs metadataConstantAssumeCapacity (phase 2)"]
 fn module_named_metadata() {
     let mut b = init("module_named_metadata");
     let s = ms(&mut b, "hello").to_metadata();
@@ -107,7 +103,6 @@ fn module_named_metadata() {
 }
 
 #[test]
-#[ignore = "needs metadataConstantAssumeCapacity (phase 2)"]
 fn module_flags() {
     let mut b = init("module_flags");
     let flag = |b: &mut Builder, behavior: i64, name: &str, value: Option<i64>| {
@@ -155,7 +150,6 @@ fn module_asm_single() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn module_basic() {
     let mut b = init_with(b"module_basic.c", TRIPLE, DATA_LAYOUT, false);
     let answer = b.int_const(Type::I32, 42);
@@ -164,7 +158,6 @@ fn module_basic() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn module_no_source_filename() {
     let mut b = init_with(b"", TRIPLE, DATA_LAYOUT, false);
     let x = s(&mut b, "x");
@@ -173,7 +166,6 @@ fn module_no_source_filename() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn module_source_filename_escaped() {
     let mut b = init_with(
         "dir with space/quote\"back\\slash\ttab\u{e9}.c".as_bytes(),
@@ -187,7 +179,6 @@ fn module_source_filename_escaped() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn module_data_layout_all_specs() {
     let mut b = init_with(
         b"module_data_layout_all_specs",
@@ -227,7 +218,6 @@ fn add_doubled_sum(b: &mut Builder, strip: bool) {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity and WipFunction (phase 2)"]
 fn module_strip() {
     let mut b = init_with(b"module_strip", TRIPLE, DATA_LAYOUT, true);
     add_doubled_sum(&mut b, true);
@@ -235,7 +225,6 @@ fn module_strip() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity and WipFunction (phase 2)"]
 fn module_no_strip() {
     let mut b = init("module_no_strip");
     add_doubled_sum(&mut b, false);
@@ -245,7 +234,6 @@ fn module_no_strip() {
 // globals.zig
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and arrayConstAssumeCapacity (phase 2)"]
 fn globals_linkage() {
     let mut b = init("globals_linkage");
     let one = b.int_const(Type::I32, 1);
@@ -291,7 +279,6 @@ fn globals_linkage() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_visibility() {
     let mut b = init("globals_visibility");
     let zero = b.int_const(Type::I32, 0);
@@ -321,7 +308,6 @@ fn globals_visibility() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_dll_storage() {
     let mut b = init_with(
         b"globals_dll_storage",
@@ -348,7 +334,6 @@ fn globals_dll_storage() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_thread_local() {
     let mut b = init("globals_thread_local");
     let zero = b.int_const(Type::I32, 0);
@@ -371,7 +356,6 @@ fn globals_thread_local() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_unnamed_addr() {
     let mut b = init("globals_unnamed_addr");
     let zero = b.int_const(Type::I8, 0);
@@ -396,7 +380,6 @@ fn globals_unnamed_addr() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_addr_space() {
     let mut b = init("globals_addr_space");
     let name = s(&mut b, "in_as1");
@@ -420,7 +403,6 @@ fn globals_addr_space() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_externally_initialized() {
     let mut b = init("globals_externally_initialized");
     let five = b.int_const(Type::I32, 5);
@@ -432,7 +414,6 @@ fn globals_externally_initialized() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_partition() {
     let mut b = init("globals_partition");
     let one = b.int_const(Type::I32, 1);
@@ -443,7 +424,6 @@ fn globals_partition() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_preemption() {
     let mut b = init("globals_preemption");
     let zero = b.int_const(Type::I32, 0);
@@ -475,7 +455,6 @@ fn globals_preemption() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_mutability() {
     let mut b = init("globals_mutability");
     let one = b.int_const(Type::I32, 1);
@@ -491,7 +470,6 @@ fn globals_mutability() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_all_properties() {
     let mut b = init("globals_all_properties");
     let name = s(&mut b, "everything");
@@ -513,7 +491,6 @@ fn globals_all_properties() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn globals_names() {
     let mut b = init("globals_names");
     for value in 0..2 {
@@ -542,7 +519,6 @@ fn globals_names() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity, addFunctionAssumeCapacity and WipFunction (phase 2)"]
 fn globals_functions() {
     let mut b = init("globals_functions");
     let ty = void_fn(&mut b);
@@ -582,7 +558,6 @@ fn globals_functions() {
 // types.zig
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity, addFunctionAssumeCapacity and Constant.typeOf (phase 2)"]
 fn types_simple() {
     let mut b = init("types_simple");
     let ty = b.fn_type(
@@ -624,7 +599,6 @@ fn declare_taking(b: &mut Builder, name: &str, params: &[Type]) -> FunctionIndex
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn types_x86_amx() {
     let mut b = init("types_x86_amx");
     declare_taking(&mut b, "takes_amx", &[Type::X86_AMX]);
@@ -632,7 +606,6 @@ fn types_x86_amx() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn types_x86_mmx() {
     let mut b = init("types_x86_mmx");
     declare_taking(&mut b, "takes_mmx", &[Type::X86_MMX]);
@@ -640,7 +613,6 @@ fn types_x86_mmx() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and addFunctionAssumeCapacity (phase 2)"]
 fn types_integer() {
     let mut b = init("types_integer");
     declare_taking(
@@ -669,7 +641,6 @@ fn types_integer() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn types_pointer() {
     let mut b = init("types_pointer");
     let params = [
@@ -686,7 +657,6 @@ fn types_pointer() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn types_vector() {
     let mut b = init("types_vector");
     let normal = TypeVectorKind::Normal;
@@ -707,7 +677,6 @@ fn types_vector() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn types_scalable_vector() {
     let mut b = init("types_scalable_vector");
     let scalable = TypeVectorKind::Scalable;
@@ -725,7 +694,6 @@ fn types_scalable_vector() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity (phase 2)"]
 fn types_array() {
     let mut b = init("types_array");
     let empty = b.array_type(0, Type::I8);
@@ -749,7 +717,6 @@ fn types_array() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and addFunctionAssumeCapacity (phase 2)"]
 fn types_struct() {
     let mut b = init("types_struct");
     let normal = TypeStructureKind::Normal;
@@ -777,7 +744,6 @@ fn types_struct() {
 }
 
 #[test]
-#[ignore = "needs opaqueTypeAssumeCapacity, addGlobalAssumeCapacity and addFunctionAssumeCapacity (phase 2)"]
 fn types_named_struct() {
     let mut b = init("types_named_struct");
     let normal = TypeStructureKind::Normal;
@@ -848,7 +814,6 @@ fn align(bytes: u64) -> AlignmentLazy {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_param() {
     let mut b = init("attributes_param");
     let big = b.struct_type(
@@ -942,7 +907,6 @@ fn attributes_param() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_nofpclass_multiple() {
     let mut b = init("attributes_nofpclass_multiple");
     let inf_zero = AttributeFpClass {
@@ -974,7 +938,6 @@ fn attributes_nofpclass_multiple() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_captures() {
     let mut b = init("attributes_captures");
     let none = AttributeCapturesComponents::NONE;
@@ -1044,7 +1007,6 @@ fn memory(
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_memory_other() {
     use AttributeMemoryEffect::{None, Read, Readwrite, Write};
     let mut b = init("attributes_memory_other");
@@ -1059,7 +1021,6 @@ fn attributes_memory_other() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_return() {
     let mut b = init("attributes_return");
     for (name, ty, attribute) in [
@@ -1093,7 +1054,6 @@ fn attributes_return() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_function() {
     use AttributeMemoryEffect::{None, Read, Readwrite, Write};
     let mut b = init("attributes_function");
@@ -1265,7 +1225,6 @@ fn attributes_function() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_function_not_in_llvm22() {
     let mut b = init("attributes_function_not_in_llvm22");
     declare_fn(&mut b, "f_denormal_fpenv", Attribute::DenormalFpenv);
@@ -1274,7 +1233,6 @@ fn attributes_function_not_in_llvm22() {
 }
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity (phase 2)"]
 fn attributes_allockind() {
     let mut b = init("attributes_allockind");
     let kind = |alloc, uninitialized, free| {
@@ -1296,7 +1254,6 @@ fn attributes_allockind() {
 // constants.zig
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_int() {
     let mut b = init("constants_int");
     global(&mut b, "i1_false", Constant::FALSE);
@@ -1332,7 +1289,6 @@ fn constants_int() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_bigint() {
     let mut b = init("constants_bigint");
     let i65 = b.int_type(65);
@@ -1378,7 +1334,6 @@ fn constants_bigint() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_half() {
     let mut b = init("constants_half");
     for (name, bits) in [
@@ -1398,7 +1353,6 @@ fn constants_half() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_float() {
     let mut b = init("constants_float");
     for (name, value) in [
@@ -1422,7 +1376,6 @@ fn constants_float() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_double() {
     let mut b = init("constants_double");
     for (name, value) in [
@@ -1444,7 +1397,6 @@ fn constants_double() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_fp128() {
     let mut b = init("constants_fp128");
     for (name, bits) in [
@@ -1462,7 +1414,6 @@ fn constants_fp128() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_x86_fp80() {
     let mut b = init("constants_x86_fp80");
     for (name, bits) in [
@@ -1480,7 +1431,6 @@ fn constants_x86_fp80() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_ppc_fp128() {
     let mut b = init("constants_ppc_fp128");
     for (name, value) in [
@@ -1497,7 +1447,6 @@ fn constants_ppc_fp128() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity, Constant.typeOf and zeroInitConstAssumeCapacity (phase 2)"]
 fn constants_special() {
     let mut b = init("constants_special");
     let s_ty = b.struct_type(TypeStructureKind::Normal, &[Type::I32, Type::PTR]);
@@ -1534,7 +1483,6 @@ fn constants_special() {
 }
 
 #[test]
-#[ignore = "needs addGlobalAssumeCapacity and Constant.typeOf (phase 2)"]
 fn constants_none() {
     let mut b = init("constants_none");
     let c = b.none_const(Type::TOKEN);
@@ -1558,7 +1506,6 @@ fn debug_tuple_none_entries() {
 // instructions.zig
 
 #[test]
-#[ignore = "needs addFunctionAssumeCapacity and WipFunction (phase 2)"]
 fn inst_br_weights() {
     let mut b = init("inst_br_weights");
     let ty = b.fn_type(Type::I32, &[Type::I1, Type::I1], TypeFunctionKind::Normal);
