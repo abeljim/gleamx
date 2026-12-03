@@ -8,10 +8,10 @@
 #   4. llvm-bcanalyzer -dump <case>.bc         (the bitstream is well formed)
 #   5. disassembly of <case>.bc == disassembly of llvm-as(<case>.ll)
 #      (text and bitcode agree), after normalising what legitimately differs:
-#      the `; ModuleID` line, the source_filename LLVM invents from the input
-#      path when the module sets none, and local value names (discarded on
-#      both sides with `opt -discard-value-names`, because the reference
-#      bitcode writer only emits basic-block names; see UPSTREAM.md)
+#      the `; ModuleID` line and the source_filename LLVM invents from the
+#      input path when the module sets none. Value names are compared too:
+#      the bitcode's function value symbol tables name arguments,
+#      instructions and blocks (a gleamx fix; see UPSTREAM.md).
 #
 # Cases listed in oracle/known_failures.txt are reference-builder bugs
 # documented in UPSTREAM.md; they are reported as XFAIL (or XPASS if they
@@ -50,13 +50,10 @@ else
     done < "$here/cases.txt"
 fi
 
-# Re-print a module with local value names discarded: the reference bitcode
-# writer only records basic-block names in function value symbol tables (an
-# upstream TODO), so instruction and argument names exist only in the text.
-# Then drop the ModuleID line and the source_filename LLVM invents from the
-# input path when the module has none.
+# Re-print a module, dropping the ModuleID line and the source_filename LLVM
+# invents from the input path when the module has none.
 normalise() {
-    opt -S -discard-value-names -passes=verify "$1" -o - |
+    opt -S -passes=verify "$1" -o - |
         grep -v '^; ModuleID = ' |
         sed -E 's#^source_filename = ".*/[^/"]+\.(ll|bc)"$#source_filename = <input path>#'
 }

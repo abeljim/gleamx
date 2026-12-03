@@ -824,6 +824,10 @@ impl GlobalIndex {
         let mut cur = self;
         loop {
             match builder.globals[cur.0 as usize].kind {
+                // gleamx fix: a deleted global is `Replaced(NONE)`; it unwraps to
+                // itself, so the loops over variables, functions and aliases see a
+                // `Replaced` kind and skip it instead of indexing `globals` with `NONE`.
+                GlobalKind::Replaced(GlobalIndex::NONE) => return cur,
                 GlobalKind::Replaced(replacement) => cur = replacement,
                 _ => return cur,
             }
@@ -1157,7 +1161,7 @@ pub struct Variable {
     pub mutability: Mutability,
     pub init: Constant,
     pub section: String,
-    // zig: reference/Builder.zig:3686 Variable.comdat (Roc addition)
+    // zig: reference/Builder.zig:3805 Variable.comdat (Roc addition)
     pub comdat: ComdatIndex,
     pub alignment: Alignment,
 }
@@ -1256,7 +1260,7 @@ impl VariableIndex {
         self.ptr_const(builder).global.get_debug_metadata(builder)
     }
 
-    // zig: reference/Builder.zig:3763 setComdat (Roc addition)
+    // zig: reference/Builder.zig:3882 setComdat (Roc addition)
     pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
         self.ptr(builder).comdat = comdat;
     }
@@ -1264,7 +1268,7 @@ impl VariableIndex {
 
 /// A COMDAT group: the linker keeps one group per name across all objects and
 /// discards the sections of every other group with that name.
-// zig: reference/Builder.zig:3771 Comdat (Roc addition)
+// zig: reference/Builder.zig:3890 Comdat (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Comdat {
     pub name: StrtabString,
@@ -1273,7 +1277,7 @@ pub struct Comdat {
 
 crate::zig_enum! {
     /// `Comdat.SelectionKind`.
-    // zig: reference/Builder.zig:3775 Comdat.SelectionKind (Roc addition)
+    // zig: reference/Builder.zig:3894 Comdat.SelectionKind (Roc addition)
     pub enum ComdatSelectionKind: u8, bits = 3 {
         Any = 1 => "any",
         Exactmatch = 2 => "exactmatch",
@@ -1284,7 +1288,7 @@ crate::zig_enum! {
 }
 
 /// `Comdat.Index`: an index into `Builder.comdats`.
-// zig: reference/Builder.zig:3783 Comdat.Index (Roc addition)
+// zig: reference/Builder.zig:3902 Comdat.Index (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(transparent)]
 pub struct ComdatIndex(pub u32);
@@ -1292,7 +1296,7 @@ pub struct ComdatIndex(pub u32);
 impl ComdatIndex {
     pub const NONE: ComdatIndex = ComdatIndex(u32::MAX);
 
-    // zig: reference/Builder.zig:3787 ptrConst (Roc addition)
+    // zig: reference/Builder.zig:3906 ptrConst (Roc addition)
     pub fn ptr_const(self, builder: &Builder) -> &Comdat {
         &builder.comdats[self.0 as usize]
     }
@@ -1491,7 +1495,7 @@ impl Builder {
     }
 
     /// Adds a COMDAT group to the module.
-    // zig: reference/Builder.zig:10810 addComdat (Roc addition)
+    // zig: reference/Builder.zig:10962 addComdat (Roc addition)
     pub fn add_comdat(
         &mut self,
         name: StrtabString,

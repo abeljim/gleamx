@@ -88,9 +88,9 @@ pub fn constants_half(gpa: Allocator) !Builder {
 }
 
 /// `bfloat` constants (given as `f32` with a zero low half), including
-/// `fpConst`, `nanConst` and `bfloatValue`. Known reference bug: the bitcode
-/// writes the low 16 bits of the `f32`, which are always zero, so every
-/// `bfloat` constant reads back as `0xR0000`.
+/// `fpConst`, `nanConst` and `bfloatValue`. gleamx fix: the bitcode wrote
+/// the low 16 bits of the `f32`, which are always zero, so every `bfloat`
+/// constant read back as `0xR0000`.
 pub fn constants_bfloat(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "constants_bfloat");
     errdefer b.deinit();
@@ -387,8 +387,8 @@ pub fn constants_binary(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `add`/`sub` constant expressions with `nsw`/`nuw`. Known reference bug:
-/// the bitcode CE_BINOP records omit the flags operand, so the flags are lost.
+/// `add`/`sub` constant expressions with `nsw`/`nuw`. gleamx fix: the
+/// bitcode CE_BINOP records omitted the flags operand, so the flags were lost.
 pub fn constants_binary_flags(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "constants_binary_flags");
     errdefer b.deinit();
@@ -402,15 +402,23 @@ pub fn constants_binary_flags(gpa: Allocator) !Builder {
     return b;
 }
 
-/// The `shl` constant expression. Known reference bug: LLVM 19 removed
-/// `shl` constant expressions, so LLVM 22 rejects it.
+/// A shift of a constant expression. LLVM 19 removed `shl` constant
+/// expressions, so the builder has no `shl` constant (gleamx fix; the
+/// reference's `binConst(.shl, ...)` produced IR LLVM 22 rejects): the shift
+/// is an `shl` instruction whose operands are constants.
 pub fn constants_binary_shl(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "constants_binary_shl");
     errdefer b.deinit();
     const x = try b.addVariable(try b.strtabString("x"), .i8, .default);
     try x.setInitializer(try b.intConst(.i8, 0), &b);
     const px = try b.castConst(.ptrtoint, x.toConst(&b), .i64);
-    try global(&b, "b_shl", try b.binConst(.shl, px, try b.intConst(.i64, 3)));
+    const f = try b.addFunction(try b.fnType(.i64, &.{}, .normal), try b.strtabString("b_shl"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    const shifted = try wip.bin(.shl, px.toValue(), try b.intValue(.i64, 3), "shifted");
+    _ = try wip.ret(shifted);
+    try wip.finish();
     return b;
 }
 

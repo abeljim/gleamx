@@ -1551,6 +1551,7 @@ crate::block!(
     id = BlockId::ValueSymtab as u32,
     abbrevs = [
         ModuleBlockFunctionBlockValueSymtabBlockBlockEntry<'a>,
+        ModuleBlockFunctionBlockValueSymtabBlockEntry<'a>,
     ],
 );
 
@@ -1561,6 +1562,20 @@ crate::abbrev! {
     }
     ops = [
         AbbrevOp::Literal(ModuleBlockFunctionBlockValueSymtabBlockCode::Bbentry as u32),
+        VALUE_ABBREV,
+        AbbrevOp::ArrayFixed(8),
+    ];
+}
+
+crate::abbrev! {
+    /// gleamx fix: VST_ENTRY for a named argument or instruction, like
+    /// LLVM's VST_ENTRY_8_ABBREV. `value_id` is the absolute value ID.
+    pub struct ModuleBlockFunctionBlockValueSymtabBlockEntry<'a> {
+        pub value_id: u32,
+        pub string: &'a [u8],
+    }
+    ops = [
+        AbbrevOp::Literal(ModuleBlockFunctionBlockValueSymtabBlockCode::Entry as u32),
         VALUE_ABBREV,
         AbbrevOp::ArrayFixed(8),
     ];

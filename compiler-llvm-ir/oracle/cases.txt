@@ -41,6 +41,7 @@ globals_all_properties
 globals_alias
 globals_functions
 globals_names
+globals_delete
 globals_manipulation
 globals_take_name
 types_simple
@@ -53,6 +54,7 @@ types_scalable_vector
 types_array
 types_struct
 types_named_struct
+types_unnamed_struct
 types_function
 types_layout_x86_64
 types_layout_custom
@@ -61,6 +63,9 @@ attributes_param
 attributes_nofpclass_multiple
 attributes_captures
 attributes_memory_other
+attributes_initializes
+attributes_dead_on_return
+attributes_range
 attributes_elementtype
 attributes_return
 attributes_function
@@ -124,6 +129,8 @@ inst_call
 inst_va_arg
 inst_block_order
 inst_unnamed_values
+inst_unnamed_blocks
+inst_value_names
 intrinsics_declare_all
 intrinsics_call_overloaded
 intrinsics_mem

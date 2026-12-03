@@ -1,9 +1,6 @@
 //! Every `Attribute` kind on parameters, return values and functions, call
 //! site attributes, `FunctionAttributes.Wip`, alignment forward references,
 //! and every `CallConv`.
-//!
-//! Not covered: `initializes`, `dead_on_return` and `range`, which the
-//! reference cannot intern, print or encode (`@panic("TODO")`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -108,8 +105,10 @@ pub fn attributes_nofpclass_multiple(gpa: Allocator) !Builder {
 
 /// `captures(...)` with every component, in LLVM's valid combinations
 /// (`address` implies `address_is_null`, `provenance` implies
-/// `read_provenance`). Known reference bug: the bitcode swaps the `other`
-/// and `ret` nibbles, so LLVM reads different capture components.
+/// `read_provenance`), and `address`/`provenance` without the component
+/// they imply. gleamx fix: the bitcode had the `other` and `ret` nibbles
+/// swapped, and the text omitted `ret: none`, which LLVM reads as "`ret` is
+/// the same as the other components".
 pub fn attributes_captures(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "attributes_captures");
     errdefer b.deinit();
@@ -123,11 +122,19 @@ pub fn attributes_captures(gpa: Allocator) !Builder {
         .other = .{ .address_is_null = true },
         .ret = .{ .address_is_null = true, .address = true, .read_provenance = true, .provenance = true },
     } });
+    try declareParam(&b, "p_captures_same", .ptr, .{ .captures = .{
+        .other = .{ .address_is_null = true, .address = true },
+        .ret = .{ .address_is_null = true, .address = true },
+    } });
+    try declareParam(&b, "p_captures_implied", .ptr, .{ .captures = .{
+        .other = .{ .address = true, .provenance = true },
+        .ret = .{ .address_is_null = true, .address = true, .read_provenance = true, .provenance = true },
+    } });
     return b;
 }
 
-/// `memory(...)` where the `other` location is not `none`. Known reference
-/// bug: the bitcode uses the pre-LLVM-22 location layout, so LLVM 22 reads
+/// `memory(...)` where the `other` location is not `none`. gleamx fix: the
+/// bitcode used the pre-LLVM-22 location layout, so LLVM 22 read
 /// `target_mem0: none, target_mem1: none` into it.
 pub fn attributes_memory_other(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "attributes_memory_other");
@@ -135,6 +142,61 @@ pub fn attributes_memory_other(gpa: Allocator) !Builder {
     try declareFn(&b, "f_memory_read", .{ .memory = .{ .argmem = .read, .inaccessiblemem = .read, .other = .read } });
     try declareFn(&b, "f_memory_readwrite", .{ .memory = .{ .argmem = .readwrite, .inaccessiblemem = .readwrite, .other = .readwrite } });
     try declareFn(&b, "f_memory_mixed", .{ .memory = .{ .argmem = .read, .inaccessiblemem = .none, .other = .write } });
+    return b;
+}
+
+/// `initializes`: one range, several (including negative offsets), the
+/// widest, and a repeat that interns to the same attribute. gleamx fix: the
+/// reference panicked ("TODO") when interning, printing or encoding it.
+pub fn attributes_initializes(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "attributes_initializes");
+    errdefer b.deinit();
+    try declareParam(&b, "p_initializes_one", .ptr, .{ .initializes = try b.initializesRanges(&.{.{ 0, 4 }}) });
+    try declareParam(&b, "p_initializes_many", .ptr, .{
+        .initializes = try b.initializesRanges(&.{ .{ -16, -8 }, .{ 0, 4 }, .{ 8, 24 } }),
+    });
+    try declareParam(&b, "p_initializes_widest", .ptr, .{
+        .initializes = try b.initializesRanges(&.{.{ std.math.minInt(i64), std.math.maxInt(i64) }}),
+    });
+    try declareParam(&b, "p_initializes_one_again", .ptr, .{ .initializes = try b.initializesRanges(&.{.{ 0, 4 }}) });
+    return b;
+}
+
+/// `dead_on_return`. gleamx fix: the reference panicked ("TODO") when
+/// interning, printing or encoding it.
+pub fn attributes_dead_on_return(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "attributes_dead_on_return");
+    errdefer b.deinit();
+    try declareParam(&b, "p_dead_on_return", .ptr, .{ .dead_on_return = null });
+    return b;
+}
+
+/// `range` on parameters and a return value: small, negative, wrapping,
+/// `i1`, the `i64` extremes, a vector of integers, and wide bounds (one with
+/// a width that is not a multiple of 64 bits). gleamx fix: the reference
+/// panicked ("TODO") when interning, printing or encoding it.
+pub fn attributes_range(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "attributes_range");
+    errdefer b.deinit();
+    try declareParam(&b, "p_range_i8", .i8, .{ .range = .{ try b.intConst(.i8, 0), try b.intConst(.i8, 10) } });
+    try declareParam(&b, "p_range_negative", .i32, .{ .range = .{ try b.intConst(.i32, -5), try b.intConst(.i32, 5) } });
+    try declareParam(&b, "p_range_wrapping", .i8, .{ .range = .{ try b.intConst(.i8, 100), try b.intConst(.i8, -100) } });
+    try declareParam(&b, "p_range_i1", .i1, .{ .range = .{ .false, .true } });
+    try declareParam(&b, "p_range_i64", .i64, .{ .range = .{
+        try b.intConst(.i64, std.math.minInt(i64)),
+        try b.intConst(.i64, std.math.maxInt(i64)),
+    } });
+    try declareParam(&b, "p_range_vector", try b.vectorType(.normal, 4, .i32), .{ .range = .{
+        try b.intConst(.i32, 1),
+        try b.intConst(.i32, 100),
+    } });
+    try declareParam(&b, "p_range_i128", .i128, .{ .range = .{
+        try b.intConst(.i128, -(1 << 100)),
+        try b.intConst(.i128, (1 << 120) + 5),
+    } });
+    const int100 = try b.intType(100);
+    try declareParam(&b, "p_range_i100", int100, .{ .range = .{ try b.intConst(int100, -1), try b.intConst(int100, 7) } });
+    try declareRet(&b, "r_range_i16", .i16, .{ .range = .{ try b.intConst(.i16, 1), try b.intConst(.i16, 256) } });
     return b;
 }
 

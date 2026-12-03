@@ -1457,6 +1457,7 @@ pub const ModuleBlock = struct {
 
             pub const abbrevs = [_]type{
                 ModuleBlock.FunctionBlock.ValueSymtabBlock.BlockEntry,
+                ModuleBlock.FunctionBlock.ValueSymtabBlock.Entry,
             };
 
             /// Value symbol table codes.
@@ -1474,6 +1475,18 @@ pub const ModuleBlock = struct {
             pub const BlockEntry = struct {
                 pub const ops = [_]AbbrevOp{
                     .{ .literal = @backingInt(ModuleBlock.FunctionBlock.ValueSymtabBlock.Code.BBENTRY) },
+                    ValueAbbrev,
+                    .{ .array_fixed = 8 },
+                };
+                value_id: u32,
+                string: []const u8,
+            };
+
+            /// gleamx fix: VST_ENTRY for a named argument or instruction, like
+            /// LLVM's VST_ENTRY_8_ABBREV. `value_id` is the absolute value ID.
+            pub const Entry = struct {
+                pub const ops = [_]AbbrevOp{
+                    .{ .literal = @backingInt(ModuleBlock.FunctionBlock.ValueSymtabBlock.Code.ENTRY) },
                     ValueAbbrev,
                     .{ .array_fixed = 8 },
                 };

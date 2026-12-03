@@ -1509,7 +1509,8 @@ pub const Type = enum(u32) {
                     .x86_fp80 => "f80",
                     .ppc_fp128 => "ppcf128",
                     .x86_amx => "x86amx",
-                    .x86_mmx => "x86mmx",
+                    // gleamx fix: x86_mmx is `<1 x i64>` (see below).
+                    .x86_mmx => "v1i64",
                     .label, .token => unreachable,
                     .metadata => "Metadata",
                 }),
@@ -1571,6 +1572,10 @@ pub const Type = enum(u32) {
             }
             return;
         }
+        // gleamx fix: LLVM 20 removed the x86_mmx type. Its bitcode record
+        // (TYPE_CODE_X86_MMX, still written for the predefined type) is read as
+        // `<1 x i64>`, so the text names that type too.
+        if (data.type == .x86_mmx) return w.writeAll("<1 x i64>");
         if (std.enums.tagName(Type, data.type)) |name| return w.writeAll(name);
         const item = data.builder.type_items.items[@backingInt(data.type)];
         switch (item.tag) {
@@ -1909,9 +1914,14 @@ pub const Attribute = union(Kind) {
     readonly,
     writeonly,
     writable,
-    initializes: []const [2]u64,
+    /// gleamx fix: interned ranges (`Builder.initializesRanges`) instead of a
+    /// slice, so the attribute can be read back from its storage.
+    initializes: Initializes,
     dead_on_unwind,
+    /// gleamx fix: must be null; LLVM 22's dead_on_return takes no argument.
     dead_on_return: ?u32,
+    /// gleamx fix: the bounds [lower, upper): integer constants of the
+    /// argument's or result's (scalar) integer type.
     range: [2]Constant,
 
     // Function Attributes
@@ -2010,16 +2020,21 @@ pub const Attribute = union(Kind) {
                     return @unionInit(Attribute, field_name, switch (field_type) {
                         void => {},
                         u32 => storage.value,
-                        Alignment.Lazy, String, Type, UwTable => @fromBackingInt(storage.value),
+                        // gleamx fix: `Initializes` is an index like the others.
+                        Alignment.Lazy, String, Type, UwTable, Initializes => @fromBackingInt(storage.value),
                         AllocKind, AllocSize, Captures, FpClass, Memory, VScaleRange => @bitCast(storage.value),
                         else => @compileError("bad payload type: " ++ field_name ++ ": " ++
                             @typeName(field_type)),
                     });
                 },
-                .initializes,
-                .dead_on_return,
-                .range,
-                => @panic("TODO"),
+                // gleamx fix: LLVM 22's dead_on_return has no argument (see toStorage).
+                .dead_on_return => .{ .dead_on_return = null },
+                // gleamx fix: the bounds are interned in `attributes_extra` (see `Builder.attr`).
+                .range => {
+                    const start = builder.attributes_indices.items[storage.value];
+                    const bounds = builder.attributes_extra.items[start..][0..2];
+                    return .{ .range = .{ @fromBackingInt(bounds[0]), @fromBackingInt(bounds[1]) } };
+                },
                 .string, .none, _ => unreachable,
             };
         }
@@ -2126,42 +2141,21 @@ pub const Attribute = union(Kind) {
                 .dereferenceable,
                 .dereferenceable_or_null,
                 => |size| try w.print(" {s}({d})", .{ @tagName(attribute), size }),
+                // gleamx fix: printed like LLVM's operator<<(CaptureInfo). When `ret:`
+                // is missing, LLVM's parser gives `ret` the other components, so
+                // `ret:` must be printed whenever the two differ (also as
+                // `ret: none`), and the other components when they are not none or
+                // equal `ret`. Upstream omitted `ret: none`, so `captures(address)`
+                // with `ret = none` read back with `ret = address`.
                 .captures => |captures| {
                     try w.print(" {s}(", .{@tagName(attribute)});
-                    var need_comma = false;
-                    if (captures == Captures.none) {
-                        if (need_comma) try w.writeAll(", ");
-                        try w.writeAll("none");
-                        need_comma = true;
-                    }
-                    inline for (@typeInfo(Captures).@"struct".field_names) |field_name| {
-                        if (comptime std.mem.eql(u8, field_name, "_")) continue;
-                        const components = @field(captures, field_name);
-                        if (components != Captures.Components.none) {
-                            if (!comptime std.mem.eql(u8, field_name, "other")) {
-                                if (need_comma) try w.writeAll(", ");
-                                try w.writeAll(field_name ++ ": ");
-                                need_comma = false;
-                            }
-                            if (components.address) {
-                                if (need_comma) try w.writeAll(", ");
-                                try w.writeAll("address");
-                                need_comma = true;
-                            } else if (components.address_is_null) {
-                                if (need_comma) try w.writeAll(", ");
-                                try w.writeAll("address_is_null");
-                                need_comma = true;
-                            }
-                            if (components.provenance) {
-                                if (need_comma) try w.writeAll(", ");
-                                try w.writeAll("provenance");
-                                need_comma = true;
-                            } else if (components.read_provenance) {
-                                if (need_comma) try w.writeAll(", ");
-                                try w.writeAll("read_provenance");
-                                need_comma = true;
-                            }
-                        }
+                    const same = captures.other.toLlvm() == captures.ret.toLlvm();
+                    const print_other = captures.other != Captures.Components.none or same;
+                    if (print_other) try captures.other.format(w);
+                    if (!same) {
+                        if (print_other) try w.writeAll(", ");
+                        try w.writeAll("ret: ");
+                        try captures.ret.format(w);
                     }
                     try w.writeByte(')');
                 },
@@ -2192,9 +2186,35 @@ pub const Attribute = union(Kind) {
                         try w.print("({d})", .{alignment_bytes});
                     }
                 },
-                .initializes => @panic("TODO"),
-                .dead_on_return => @panic("TODO"),
-                .range => @panic("TODO"),
+                // gleamx fix: `initializes((lo, hi), ...)`, as LLVM 22 prints it.
+                .initializes => |initializes| {
+                    try w.print(" {t}(", .{attribute});
+                    for (0..initializes.len(data.builder)) |index| {
+                        if (index > 0) try w.writeAll(", ");
+                        const range = initializes.get(index, data.builder);
+                        try w.print("({d}, {d})", .{ range[0], range[1] });
+                    }
+                    try w.writeByte(')');
+                },
+                // gleamx fix: LLVM 22's dead_on_return has no argument.
+                .dead_on_return => try w.print(" {t}", .{attribute}),
+                // gleamx fix: `range(<ty> <lower>, <upper>)`.
+                .range => |range| {
+                    const lower = rangeBound(range[0], data.builder);
+                    const upper = rangeBound(range[1], data.builder);
+                    const lower_str = lower.value.toStringAlloc(data.builder.gpa, 10, undefined) catch
+                        return error.WriteFailed;
+                    defer data.builder.gpa.free(lower_str);
+                    const upper_str = upper.value.toStringAlloc(data.builder.gpa, 10, undefined) catch
+                        return error.WriteFailed;
+                    defer data.builder.gpa.free(upper_str);
+                    try w.print(" {t}({f} {s}, {s})", .{
+                        attribute,
+                        lower.type.fmt(data.builder, .percent),
+                        lower_str,
+                        upper_str,
+                    });
+                },
                 .allockind => |allockind| {
                     try w.print(" {t}(\"", .{attribute});
                     var any = false;
@@ -2548,6 +2568,11 @@ pub const Attribute = union(Kind) {
 
         pub const none: Captures = .{};
 
+        /// gleamx fix: LLVM's CaptureInfo::toIntValue, `other << 4 | ret`.
+        fn toLlvm(self: Captures) u32 {
+            return @as(u32, self.other.toLlvm()) << 4 | self.ret.toLlvm();
+        }
+
         pub const Components = packed struct(u4) {
             address_is_null: bool = false,
             address: bool = false,
@@ -2561,8 +2586,73 @@ pub const Attribute = union(Kind) {
                 .read_provenance = true,
                 .provenance = true,
             };
+
+            /// gleamx fix: LLVM's CaptureComponents value, in which `address`
+            /// includes `address_is_null` and `provenance` includes `read_provenance`.
+            fn toLlvm(self: Components) u4 {
+                var components = self;
+                if (components.address) components.address_is_null = true;
+                if (components.provenance) components.read_provenance = true;
+                return @bitCast(components);
+            }
+
+            /// gleamx fix: LLVM's operator<<(CaptureComponents).
+            fn format(self: Components, w: *Writer) Writer.Error!void {
+                if (self == Components.none) return w.writeAll("none");
+                if (self.address) {
+                    try w.writeAll("address");
+                } else if (self.address_is_null) {
+                    try w.writeAll("address_is_null");
+                }
+                if (self.provenance or self.read_provenance) {
+                    if (self.address or self.address_is_null) try w.writeAll(", ");
+                    try w.writeAll(if (self.provenance) "provenance" else "read_provenance");
+                }
+            }
         };
     };
+
+    /// gleamx fix: the ranges of an `initializes` attribute, interned in
+    /// `attributes_extra` by `Builder.initializesRanges`. Each range is a pair of
+    /// byte offsets [lower, upper) stored as four words (low half first).
+    pub const Initializes = enum(u32) {
+        _,
+
+        pub fn len(self: Initializes, builder: *const Builder) usize {
+            return @divExact(self.words(builder).len, 4);
+        }
+
+        pub fn get(self: Initializes, index: usize, builder: *const Builder) [2]i64 {
+            const range = self.words(builder)[index * 4 ..][0..4];
+            return .{
+                @bitCast(@as(u64, range[1]) << 32 | range[0]),
+                @bitCast(@as(u64, range[3]) << 32 | range[2]),
+            };
+        }
+
+        fn words(self: Initializes, builder: *const Builder) []const u32 {
+            const start = builder.attributes_indices.items[@backingInt(self)];
+            const end = builder.attributes_indices.items[@backingInt(self) + 1];
+            return builder.attributes_extra.items[start..end];
+        }
+    };
+
+    /// gleamx fix: a bound of a `range` attribute, which must be an integer constant.
+    const RangeBound = struct { type: Type, value: std.math.big.int.Const };
+
+    fn rangeBound(constant: Constant, builder: *const Builder) RangeBound {
+        const item = builder.constant_items.get(constant.unwrap().constant);
+        const extra: *align(@alignOf(std.math.big.Limb)) const Constant.Integer =
+            @ptrCast(builder.constant_limbs.items[item.data..][0..Constant.Integer.limbs]);
+        return .{ .type = extra.type, .value = .{
+            .limbs = builder.constant_limbs.items[item.data + Constant.Integer.limbs ..][0..extra.limbs_len],
+            .positive = switch (item.tag) {
+                .positive_integer => true,
+                .negative_integer => false,
+                else => unreachable,
+            },
+        } };
+    }
 
     pub const AllocKind = packed struct(u32) {
         alloc: bool,
@@ -2598,6 +2688,25 @@ pub const Attribute = union(Kind) {
 
         fn all(effect: Effect) Memory {
             return .{ .argmem = effect, .inaccessiblemem = effect, .other = effect };
+        }
+
+        /// gleamx fix: the value of LLVM 22's `memory` attribute record. LLVM 22's
+        /// MemoryEffects has six 2-bit locations (argmem, inaccessiblemem, errnomem,
+        /// other, target_mem0, target_mem1), and its writer tags the value with
+        /// version 1 in bits 56-63. A version 0 value is read with the older
+        /// layout, which leaves target_mem0 and target_mem1 at `none`, while the
+        /// text gives every location not named the default access kind (`other`
+        /// here).
+        fn toLlvm(self: Memory) u64 {
+            const version: u64 = 1;
+            const other: u64 = @backingInt(self.other);
+            return version << 56 |
+                @as(u64, @backingInt(self.argmem)) << 0 |
+                @as(u64, @backingInt(self.inaccessiblemem)) << 2 |
+                other << 4 | // errnomem
+                other << 6 | // other
+                other << 8 | // target_mem0
+                other << 10; // target_mem1
         }
     };
 
@@ -2639,14 +2748,19 @@ pub const Attribute = union(Kind) {
             inline else => |value, tag| .{ .kind = @as(Kind, self), .value = switch (@TypeOf(value)) {
                 void => 0,
                 u32 => value,
-                Alignment.Lazy, String, Type, UwTable => @backingInt(value),
+                // gleamx fix: `Initializes` is an index like the others.
+                Alignment.Lazy, String, Type, UwTable, Initializes => @backingInt(value),
                 AllocKind, AllocSize, Captures, FpClass, Memory, VScaleRange => @bitCast(value),
                 else => @compileError("bad payload type: " ++ @tagName(tag) ++ ": " ++ @typeName(@TypeOf(value))),
             } },
-            .initializes,
-            .dead_on_return,
-            .range,
-            => @panic("TODO"),
+            // gleamx fix: LLVM 22's dead_on_return is an enum attribute; a size
+            // cannot be expressed.
+            .dead_on_return => |size| blk: {
+                assert(size == null);
+                break :blk .{ .kind = .dead_on_return, .value = 0 };
+            },
+            // gleamx fix: interned by `Builder.attr`, which needs the builder.
+            .range => unreachable,
             .string => |string_attr| .{
                 .kind = Kind.fromString(string_attr.kind),
                 .value = @backingInt(string_attr.value),
@@ -3438,7 +3552,12 @@ pub const Global = struct {
             var cur = orig_index;
             while (true) {
                 switch (builder.globals.values()[@backingInt(cur)].kind) {
-                    .replaced => |replacement| cur = replacement,
+                    // gleamx fix: a deleted global is `.replaced = .none`; it unwraps to
+                    // itself, so the loops over variables, functions and aliases see a
+                    // `.replaced` kind and skip it instead of indexing `globals` with `.none`.
+                    .replaced => |replacement| if (replacement == .none) return cur else {
+                        cur = replacement;
+                    },
                     else => return cur,
                 }
             }
@@ -8834,7 +8953,8 @@ pub const Constant = enum(u32) {
         sub,
         @"sub nsw",
         @"sub nuw",
-        shl,
+        // gleamx fix: no `shl` tag. LLVM 19 removed `shl` constant expressions,
+        // so the builder cannot represent one; build an `shl` instruction instead.
         xor,
         @"asm",
         @"asm sideeffect",
@@ -8863,7 +8983,7 @@ pub const Constant = enum(u32) {
                 .@"sub nsw",
                 .@"sub nuw",
                 => .sub,
-                .shl => .shl,
+                // gleamx fix: no `shl` constant tag (see Tag).
                 .xor => .xor,
                 else => unreachable,
             };
@@ -9057,7 +9177,7 @@ pub const Constant = enum(u32) {
                     .sub,
                     .@"sub nsw",
                     .@"sub nuw",
-                    .shl,
+                    // gleamx fix: no `shl` constant tag (see Tag).
                     .xor,
                     => builder.constantExtraData(Binary, item.data).lhs.typeOf(builder),
                     .@"asm",
@@ -9393,7 +9513,7 @@ pub const Constant = enum(u32) {
                     .sub,
                     .@"sub nsw",
                     .@"sub nuw",
-                    .shl,
+                    // gleamx fix: no `shl` constant tag (see Tag).
                     .xor,
                     => |tag| {
                         const extra = data.builder.constantExtraData(Binary, item.data);
@@ -10651,9 +10771,41 @@ pub fn namedTypeSetBody(
 pub fn attr(self: *Builder, attribute: Attribute) Allocator.Error!Attribute.Index {
     try self.attributes.ensureUnusedCapacity(self.gpa, 1);
 
-    const gop = self.attributes.getOrPutAssumeCapacity(attribute.toStorage());
+    // gleamx fix: a range's two bounds do not fit the storage's value, so they are
+    // interned in `attributes_extra` and the value is their index there.
+    const storage: Attribute.Storage = switch (attribute) {
+        .range => |range| storage: {
+            const lower = Attribute.rangeBound(range[0], self);
+            const upper = Attribute.rangeBound(range[1], self);
+            assert(lower.type == upper.type and lower.type.isInteger(self));
+            break :storage .{
+                .kind = .range,
+                .value = try self.attrGeneric(&.{ @backingInt(range[0]), @backingInt(range[1]) }),
+            };
+        },
+        else => attribute.toStorage(),
+    };
+    const gop = self.attributes.getOrPutAssumeCapacity(storage);
     if (!gop.found_existing) gop.value_ptr.* = {};
     return @fromBackingInt(@intCast(gop.index));
+}
+
+/// gleamx fix: interns the ranges of an `initializes` attribute: byte offsets
+/// [lower, upper), each range non-empty, sorted and separated by a gap, as
+/// LLVM requires.
+pub fn initializesRanges(self: *Builder, ranges: []const [2]i64) Allocator.Error!Attribute.Initializes {
+    assert(ranges.len > 0);
+    for (ranges, 0..) |range, index| {
+        assert(range[0] < range[1]);
+        if (index > 0) assert(ranges[index - 1][1] < range[0]);
+    }
+    const words = try self.gpa.alloc(u32, 4 * ranges.len);
+    defer self.gpa.free(words);
+    for (ranges, 0..) |range, index| for (range, 0..) |bound, half| {
+        const bits: u64 = @bitCast(bound);
+        words[4 * index + 2 * half ..][0..2].* = .{ @truncate(bits), @truncate(bits >> 32) };
+    };
+    return @fromBackingInt(try self.attrGeneric(words));
 }
 
 pub fn attrs(self: *Builder, attributes: []Attribute.Index) Allocator.Error!Attributes {
@@ -13479,7 +13631,7 @@ fn binConstAssumeCapacity(
         .sub,
         .@"sub nsw",
         .@"sub nuw",
-        .shl,
+        // gleamx fix: no `shl` constant tag (see Constant.Tag).
         .xor,
         => {},
         else => unreachable,
@@ -14991,6 +15143,49 @@ fn comdatId(comdat: Comdat.Index) u32 {
     return if (comdat == .none) 0 else @backingInt(comdat) + 1;
 }
 
+/// gleamx fix: LLVM's emitSignedInt64, the sign-rotated form of a 64-bit word.
+fn emitSignedInt64(word: u64) u64 {
+    return if (@as(i64, @bitCast(word)) >= 0) word << 1 else (0 -% word) << 1 | 1;
+}
+
+/// gleamx fix: LLVM's emitConstantRange with the bit width, for a `range` attribute.
+/// Up to 64 bits, the bounds are sign-extended and sign-rotated. Wider bounds are
+/// written as their words up to the last non-zero one ("active words"), after a
+/// word holding both counts.
+fn appendConstantRange(self: *Builder, record: *std.ArrayList(u64), range: [2]Constant) Allocator.Error!void {
+    const bits = Attribute.rangeBound(range[0], self).type.scalarBits(self);
+    const words_len = std.math.divCeil(u24, bits, 64) catch unreachable;
+    const words = try self.gpa.alloc(u64, 2 * words_len);
+    defer self.gpa.free(words);
+    const bounds = [2][]u64{ words[0..words_len], words[words_len..] };
+    for (bounds, range) |bound_words, bound| {
+        Attribute.rangeBound(bound, self).value
+            .writeTwosComplement(std.mem.sliceAsBytes(bound_words), .little);
+        for (bound_words) |*word| word.* = std.mem.littleToNative(u64, word.*);
+        // An APInt's bits above its width are zero.
+        if (bits % 64 != 0) bound_words[words_len - 1] &= (@as(u64, 1) << @intCast(bits % 64)) - 1;
+    }
+
+    try record.append(self.gpa, bits);
+    if (bits <= 64) {
+        const shift: u6 = @intCast(64 - bits);
+        for (bounds) |bound_words| {
+            const value = @as(i64, @bitCast(bound_words[0] << shift)) >> shift;
+            try record.append(self.gpa, emitSignedInt64(@bitCast(value)));
+        }
+    } else {
+        var active: [2]usize = undefined;
+        for (bounds, &active) |bound_words, *bound_active| {
+            bound_active.* = words_len;
+            while (bound_active.* > 1 and bound_words[bound_active.* - 1] == 0) bound_active.* -= 1;
+        }
+        try record.append(self.gpa, @as(u64, active[0]) | @as(u64, active[1]) << 32);
+        for (bounds, active) |bound_words, bound_active| {
+            for (bound_words[0..bound_active]) |word| try record.append(self.gpa, emitSignedInt64(word));
+        }
+    }
+}
+
 pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitcode_writer.Error![]const u32 {
     const BitcodeWriter = bitcode_writer.BitcodeWriter(&.{ Type, FunctionAttributes });
     var bitcode = BitcodeWriter.init(allocator, .{
@@ -15088,8 +15283,10 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     },
                     .named_structure => {
                         const extra = self.typeExtraData(Type.NamedStructure, item.data);
-                        try type_block.writeAbbrev(TypeBlock.StructName{
-                            .string = extra.id.slice(self).?,
+                        // gleamx fix: an unnamed identified struct (`%0 = type ...`) has a
+                        // numbered id and no STRUCT_NAME record, as in LLVM's writer.
+                        if (extra.id.slice(self)) |name| try type_block.writeAbbrev(TypeBlock.StructName{
+                            .string = name,
                         });
 
                         switch (extra.body) {
@@ -15116,11 +15313,16 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .len = ty.aggregateLen(self),
                         .child = ty.childType(self),
                     }),
-                    .vector,
-                    .scalable_vector,
-                    => try type_block.writeAbbrev(TypeBlock.Vector{
+                    .vector => try type_block.writeAbbrev(TypeBlock.Vector{
                         .len = ty.aggregateLen(self),
                         .child = ty.childType(self),
+                    }),
+                    // gleamx fix: a scalable vector is VECTOR: [numelts, eltty, 1]; LLVM
+                    // reads a record without the third operand as a fixed vector.
+                    .scalable_vector => try type_block.writeUnabbrev(@backingInt(TypeBlock.Code.VECTOR), &.{
+                        ty.aggregateLen(self),
+                        @backingInt(ty.childType(self)),
+                        1,
                     }),
                     .pointer => try type_block.writeAbbrev(TypeBlock.Pointer{
                         .addr_space = ty.pointerAddrSpace(self),
@@ -15302,7 +15504,9 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 try record.ensureUnusedCapacity(self.gpa, 3);
                                 record.appendAssumeCapacity(1);
                                 record.appendAssumeCapacity(@backingInt(kind));
-                                record.appendAssumeCapacity(@as(u32, @bitCast(captures)));
+                                // gleamx fix: LLVM's encoding has `other` in the high
+                                // nibble; the packed struct has it in the low one.
+                                record.appendAssumeCapacity(captures.toLlvm());
                             },
                             .dereferenceable,
                             .dereferenceable_or_null,
@@ -15318,9 +15522,33 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 record.appendAssumeCapacity(@backingInt(kind));
                                 record.appendAssumeCapacity(@as(u32, @bitCast(fpclass)));
                             },
-                            .initializes => @panic("TODO"),
-                            .dead_on_return => @panic("TODO"),
-                            .range => @panic("TODO"),
+                            // gleamx fix: a constant range list attribute:
+                            // [8, kind, count, bit width, (lower, upper) x count].
+                            .initializes => |initializes| {
+                                const len = initializes.len(self);
+                                try record.ensureUnusedCapacity(self.gpa, 4 + 2 * len);
+                                record.appendAssumeCapacity(8);
+                                record.appendAssumeCapacity(@backingInt(kind));
+                                record.appendAssumeCapacity(len);
+                                record.appendAssumeCapacity(64);
+                                for (0..len) |index| for (initializes.get(index, self)) |bound| {
+                                    record.appendAssumeCapacity(emitSignedInt64(@bitCast(bound)));
+                                };
+                            },
+                            // gleamx fix: an enum attribute in LLVM 22.
+                            .dead_on_return => {
+                                try record.ensureUnusedCapacity(self.gpa, 2);
+                                record.appendAssumeCapacity(0);
+                                record.appendAssumeCapacity(@backingInt(kind));
+                            },
+                            // gleamx fix: a constant range attribute:
+                            // [7, kind, bit width, lower, upper].
+                            .range => |range| {
+                                try record.ensureUnusedCapacity(self.gpa, 2);
+                                record.appendAssumeCapacity(7);
+                                record.appendAssumeCapacity(@backingInt(kind));
+                                try self.appendConstantRange(&record, range);
+                            },
                             .allockind => |allockind| {
                                 try record.ensureUnusedCapacity(self.gpa, 3);
                                 record.appendAssumeCapacity(1);
@@ -15338,7 +15566,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 try record.ensureUnusedCapacity(self.gpa, 3);
                                 record.appendAssumeCapacity(1);
                                 record.appendAssumeCapacity(@backingInt(kind));
-                                record.appendAssumeCapacity(@as(u32, @bitCast(memory)));
+                                // gleamx fix: LLVM 22's encoding (see Memory.toLlvm).
+                                record.appendAssumeCapacity(memory.toLlvm());
                             },
                             .uwtable => |uwtable| if (uwtable != .none) {
                                 try record.ensureUnusedCapacity(self.gpa, 3);
@@ -15692,9 +15921,10 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 -%val << 1 | 1),
                         });
                     },
-                    .half,
-                    .bfloat,
-                    => try constants_block.writeAbbrev(ConstantsBlock.Half{ .value = @truncate(data) }),
+                    .half => try constants_block.writeAbbrev(ConstantsBlock.Half{ .value = @truncate(data) }),
+                    // gleamx fix: a bfloat constant is stored as the bits of an f32 whose
+                    // low half is zero; the bfloat is the high half.
+                    .bfloat => try constants_block.writeAbbrev(ConstantsBlock.Half{ .value = @truncate(data >> 16) }),
                     .float => try constants_block.writeAbbrev(ConstantsBlock.Float{ .value = data }),
                     .double => {
                         const extra = self.constantExtraData(Constant.Double, data);
@@ -15773,13 +16003,9 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             .opcode = tag.toCastOpcode(),
                         }, constant_adapter);
                     },
+                    // gleamx fix: `shl` constant expressions are gone (LLVM 19 removed them).
                     .add,
-                    .@"add nsw",
-                    .@"add nuw",
                     .sub,
-                    .@"sub nsw",
-                    .@"sub nuw",
-                    .shl,
                     .xor,
                     => |tag| {
                         const extra = self.constantExtraData(Constant.Binary, data);
@@ -15788,6 +16014,27 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             .lhs = extra.lhs,
                             .rhs = extra.rhs,
                         }, constant_adapter);
+                    },
+                    // gleamx fix: CE_BINOP: [opcode, lhs, rhs, flags]. The `Binary`
+                    // abbreviation has no flags operand, so these were written as plain
+                    // `add`/`sub`. The flags are OBO_NO_UNSIGNED_WRAP (bit 0) and
+                    // OBO_NO_SIGNED_WRAP (bit 1), as for INST_BINOP.
+                    .@"add nsw",
+                    .@"add nuw",
+                    .@"sub nsw",
+                    .@"sub nuw",
+                    => |tag| {
+                        const extra = self.constantExtraData(Constant.Binary, data);
+                        try constants_block.writeUnabbrev(@backingInt(ConstantsBlock.Code.CE_BINOP), &.{
+                            @backingInt(tag.toBinaryOpcode()),
+                            constant_adapter.getConstantIndex(extra.lhs),
+                            constant_adapter.getConstantIndex(extra.rhs),
+                            switch (tag) {
+                                .@"add nuw", .@"sub nuw" => 1 << 0,
+                                .@"add nsw", .@"sub nsw" => 1 << 1,
+                                else => unreachable,
+                            },
+                        });
                     },
                     .getelementptr,
                     .@"getelementptr inbounds",
@@ -16922,7 +17169,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 record.appendAssumeCapacity(@backingInt(block));
                             }
 
-                            if (kind == .@"phi fast") record.appendAssumeCapacity(@as(u8, @bitCast(FastMath{})));
+                            // gleamx fix: `phi fast` carries every fast-math flag, not none.
+                            if (kind == .@"phi fast") record.appendAssumeCapacity(@as(u8, @bitCast(FastMath.fast)));
 
                             try function_block.writeUnabbrev(16, record.items);
                         },
@@ -17001,11 +17249,24 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
 
                         try value_symtab_block.writeAbbrev(ValueSymtabBlock.BlockEntry{
                             .value_id = @intCast(block_index),
-                            .string = name.slice(self).?,
+                            // gleamx fix: an unnamed block has a numbered name and no entry.
+                            .string = name.slice(self) orelse continue,
                         });
                     }
 
-                    // TODO: Emit non block entries if the builder ever starts assigning names to non blocks
+                    // gleamx fix: VST_ENTRY records name the arguments and instructions,
+                    // which LLVM otherwise reads as unnamed. Their value IDs are absolute:
+                    // the module-level values come first.
+                    for (func.instructions.items(.tag), 0..) |tag, instruction_index| {
+                        if (tag == .block) continue;
+                        const instruction: Function.Instruction.Index = @fromBackingInt(@intCast(instruction_index));
+                        const name = instruction.name(&func);
+                        if (name == .none or name == .empty) continue;
+                        try value_symtab_block.writeAbbrev(ValueSymtabBlock.Entry{
+                            .value_id = adapter.getValueIndex(instruction.toValue()),
+                            .string = name.slice(self) orelse continue,
+                        });
+                    }
 
                     try value_symtab_block.end();
                 }

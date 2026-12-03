@@ -419,6 +419,45 @@ pub fn globals_names(gpa: Allocator) !Builder {
     return b;
 }
 
+/// `delete` on globals owned by a variable, a function declaration, a
+/// function definition and an alias, between globals that are kept. Deleted
+/// globals are neither printed nor encoded. gleamx fix: `print` and
+/// `toBitcode` indexed `globals` with `.none` for every deleted global.
+pub fn globals_delete(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "globals_delete");
+    errdefer b.deinit();
+    const kept = try b.addVariable(try b.strtabString("kept"), .i32, .default);
+    try kept.setInitializer(try b.intConst(.i32, 1), &b);
+
+    const dead_var = try b.addVariable(try b.strtabString("dead_var"), .i32, .default);
+    try dead_var.setInitializer(try b.intConst(.i32, 2), &b);
+    dead_var.ptrConst(&b).global.delete(&b);
+
+    const dead_decl = try b.addFunction(try b.fnType(.void, &.{}, .normal), try b.strtabString("dead_decl"), .default);
+    dead_decl.ptrConst(&b).global.delete(&b);
+
+    const dead_def = try b.addFunction(try b.fnType(.void, &.{}, .normal), try b.strtabString("dead_def"), .default);
+    {
+        var wip = try Builder.WipFunction.init(&b, .{ .function = dead_def, .strip = false });
+        defer wip.deinit();
+        wip.cursor = .{ .block = try wip.block(0, "entry") };
+        _ = try wip.retVoid();
+        try wip.finish();
+    }
+    dead_def.ptrConst(&b).global.delete(&b);
+
+    const dead_alias = try b.addAlias(try b.strtabString("dead_alias"), .ptr, .default, kept.toConst(&b));
+    dead_alias.ptrConst(&b).global.delete(&b);
+
+    const kept_fn = try b.addFunction(try b.fnType(.i32, &.{}, .normal), try b.strtabString("kept_fn"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = kept_fn, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.ret(try wip.load(.normal, .i32, kept.toValue(&b), .default, "loaded"));
+    try wip.finish();
+    return b;
+}
+
 /// `rename`, `takeName`, `replace`, `delete` and `toNew*` on globals.
 pub fn globals_manipulation(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "globals_manipulation");
@@ -437,8 +476,7 @@ pub fn globals_manipulation(gpa: Allocator) !Builder {
     try replaced.ptrConst(&b).global.replace(replacement.ptrConst(&b).global, &b);
 
     // delete a placeholder global that no variable, function or alias owns.
-    // (Deleting any other global makes every later access to it, including
-    // `print` and `toBitcode`, index out of bounds; see UPSTREAM.md.)
+    // (Deleting the others is `globals_delete`.)
     const placeholder = try b.addGlobal(try b.strtabString("placeholder"), .{
         .type = .void,
         .kind = .{ .alias = .none },

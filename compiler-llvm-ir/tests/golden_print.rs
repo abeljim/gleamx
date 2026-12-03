@@ -820,6 +820,26 @@ fn types_named_struct() {
     check("types_named_struct", b);
 }
 
+#[test]
+fn types_unnamed_struct() {
+    let mut b = init("types_unnamed_struct");
+    let normal = TypeStructureKind::Normal;
+    let unnamed = b.opaque_type(String::EMPTY);
+    let body = b.struct_type(normal, &[Type::I32, Type::PTR]);
+    b.named_type_set_body(unnamed, body);
+    let unnamed_opaque = b.opaque_type(String::EMPTY);
+    let name = b.string(b"Named");
+    let named = b.opaque_type(name);
+    let body = b.struct_type(normal, &[unnamed, Type::I8]);
+    b.named_type_set_body(named, body);
+    let name = s(&mut b, "an_unnamed");
+    b.add_variable(name, unnamed, AddrSpace::DEFAULT);
+    let name = s(&mut b, "an_unnamed_opaque");
+    b.add_variable(name, unnamed_opaque, AddrSpace::DEFAULT);
+    declare_taking(&mut b, "uses_named", &[named]);
+    check("types_unnamed_struct", b);
+}
+
 // attributes.zig
 
 fn declare_param(b: &mut Builder, name: &str, param_ty: Type, attribute: Attribute) {
@@ -1026,6 +1046,18 @@ fn attributes_captures() {
             "p_captures_mixed",
             captures(address_is_null, AttributeCapturesComponents::ALL),
         ),
+        ("p_captures_same", captures(address, address)),
+        (
+            "p_captures_implied",
+            captures(
+                AttributeCapturesComponents {
+                    address: true,
+                    provenance: true,
+                    ..none
+                },
+                AttributeCapturesComponents::ALL,
+            ),
+        ),
     ] {
         declare_param(&mut b, name, Type::PTR, attribute);
     }
@@ -1057,6 +1089,91 @@ fn attributes_memory_other() {
     );
     declare_fn(&mut b, "f_memory_mixed", memory(Read, None, Write));
     check("attributes_memory_other", b);
+}
+
+#[test]
+fn attributes_initializes() {
+    let mut b = init("attributes_initializes");
+    let ranges = b.initializes_ranges(&[[0, 4]]);
+    declare_param(
+        &mut b,
+        "p_initializes_one",
+        Type::PTR,
+        Attribute::Initializes(ranges),
+    );
+    let ranges = b.initializes_ranges(&[[-16, -8], [0, 4], [8, 24]]);
+    declare_param(
+        &mut b,
+        "p_initializes_many",
+        Type::PTR,
+        Attribute::Initializes(ranges),
+    );
+    let ranges = b.initializes_ranges(&[[i64::MIN, i64::MAX]]);
+    declare_param(
+        &mut b,
+        "p_initializes_widest",
+        Type::PTR,
+        Attribute::Initializes(ranges),
+    );
+    let ranges = b.initializes_ranges(&[[0, 4]]);
+    declare_param(
+        &mut b,
+        "p_initializes_one_again",
+        Type::PTR,
+        Attribute::Initializes(ranges),
+    );
+    check("attributes_initializes", b);
+}
+
+#[test]
+fn attributes_dead_on_return() {
+    let mut b = init("attributes_dead_on_return");
+    declare_param(
+        &mut b,
+        "p_dead_on_return",
+        Type::PTR,
+        Attribute::DeadOnReturn(None),
+    );
+    check("attributes_dead_on_return", b);
+}
+
+#[test]
+fn attributes_range() {
+    use num_bigint::BigInt;
+    let mut b = init("attributes_range");
+    let range = |b: &mut Builder, ty: Type, lower: BigInt, upper: BigInt| {
+        Attribute::Range([b.int_const(ty, lower), b.int_const(ty, upper)])
+    };
+    let attribute = range(&mut b, Type::I8, 0.into(), 10.into());
+    declare_param(&mut b, "p_range_i8", Type::I8, attribute);
+    let attribute = range(&mut b, Type::I32, (-5).into(), 5.into());
+    declare_param(&mut b, "p_range_negative", Type::I32, attribute);
+    let attribute = range(&mut b, Type::I8, 100.into(), (-100).into());
+    declare_param(&mut b, "p_range_wrapping", Type::I8, attribute);
+    declare_param(
+        &mut b,
+        "p_range_i1",
+        Type::I1,
+        Attribute::Range([Constant::FALSE, Constant::TRUE]),
+    );
+    let attribute = range(&mut b, Type::I64, i64::MIN.into(), i64::MAX.into());
+    declare_param(&mut b, "p_range_i64", Type::I64, attribute);
+    let vector = b.vector_type(TypeVectorKind::Normal, 4, Type::I32);
+    let attribute = range(&mut b, Type::I32, 1.into(), 100.into());
+    declare_param(&mut b, "p_range_vector", vector, attribute);
+    let attribute = range(
+        &mut b,
+        Type::I128,
+        -(BigInt::from(1) << 100u32),
+        (BigInt::from(1) << 120u32) + 5,
+    );
+    declare_param(&mut b, "p_range_i128", Type::I128, attribute);
+    let int100 = b.int_type(100);
+    let attribute = range(&mut b, int100, (-1).into(), 7.into());
+    declare_param(&mut b, "p_range_i100", int100, attribute);
+    let attribute = range(&mut b, Type::I16, 1.into(), 256.into());
+    declare_ret(&mut b, "r_range_i16", Type::I16, attribute);
+    check("attributes_range", b);
 }
 
 #[test]

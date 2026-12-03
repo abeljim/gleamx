@@ -280,9 +280,13 @@ Per region:
 - `attribute.rs`: the non-exhaustive `Attribute.Kind` is the newtype
   `AttributeKind` with a `NAMED` table and `name()`; `ATTR_KIND` is
   `AttributeKindAttrKind` (camel-case lint); `Attribute.none: noreturn` is
-  `None(Infallible)`; the `initializes` payload is `&'static [[u64; 2]]` so
-  `Attribute` stays `Copy`; `FunctionAttributes.Wip.finish` takes `&mut self`
-  to reproduce upstream's in-place sort of each map's values.
+  `None(Infallible)`; the `initializes` payload is the index newtype
+  `AttributeInitializes` (a gleamx fix, see `UPSTREAM.md`; upstream's
+  `[]const [2]u64` would have been `&'static [[u64; 2]]`), whose `len`/`get`
+  read the interned ranges; `Attribute.RangeBound` is `AttributeRangeBound`,
+  holding the bound's limbs and sign instead of a `big.int.Const`;
+  `FunctionAttributes.Wip.finish` takes `&mut self` to reproduce upstream's
+  in-place sort of each map's values.
 - `global.rs`: `CallConv` (non-exhaustive `enum(u10)`) is a `u16` newtype with
   a `NAMED` table and `name() -> Option<&str>`. The per-target `AddrSpace`
   namespaces are unit structs with associated consts (`AddrSpaceX86::GS`;

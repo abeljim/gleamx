@@ -35,9 +35,9 @@ crate::zig_enum! {
         Memmove = 18 => "memmove",
         Memset = 19 => "memset",
         MemsetInline = 20 => "memset.inline",
-        // zig: reference/Builder.zig:3820 Intrinsic.lifetime.start (Roc addition)
+        // zig: reference/Builder.zig:3939 Intrinsic.lifetime.start (Roc addition)
         LifetimeStart = 21 => "lifetime.start",
-        // zig: reference/Builder.zig:3821 Intrinsic.lifetime.end (Roc addition)
+        // zig: reference/Builder.zig:3940 Intrinsic.lifetime.end (Roc addition)
         LifetimeEnd = 22 => "lifetime.end",
         Sqrt = 23 => "sqrt",
         Powi = 24 => "powi",
@@ -491,7 +491,7 @@ impl Intrinsic {
                 ],
                 attrs: &[A::Nocallback, A::Nofree, A::Nounwind, A::Willreturn, MEMORY_ARGMEM_WRITE],
             },
-            // zig: reference/Builder.zig:4191 signatures.lifetime.start (Roc addition)
+            // zig: reference/Builder.zig:4310 signatures.lifetime.start (Roc addition)
             Intrinsic::LifetimeStart => &IntrinsicSignature {
                 ret_len: 0,
                 params: &[
@@ -499,7 +499,7 @@ impl Intrinsic {
                 ],
                 attrs: &[A::Nocallback, A::Nofree, A::Nosync, A::Nounwind, A::Willreturn, MEMORY_ARGMEM_READWRITE],
             },
-            // zig: reference/Builder.zig:4198 signatures.lifetime.end (Roc addition)
+            // zig: reference/Builder.zig:4317 signatures.lifetime.end (Roc addition)
             Intrinsic::LifetimeEnd => &IntrinsicSignature {
                 ret_len: 0,
                 params: &[
