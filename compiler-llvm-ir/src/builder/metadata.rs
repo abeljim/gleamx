@@ -921,18 +921,24 @@ pub(crate) enum MetadataFormatterMapKey {
 /// Upstream mutates `need_comma` and `map` through a `*Formatter` captured in
 /// each `FormatData`; since `Display::fmt` only gets `&self`, the Rust port
 /// keeps them in a `Cell`/`RefCell` and `FormatData` holds a shared reference.
-#[derive(Debug)]
-pub(crate) struct MetadataFormatter<'a> {
-    pub builder: &'a Builder,
+///
+/// Upstream's `builder: *Builder` field is not stored: `print` keeps using the
+/// builder mutably while the formatter is alive, so every method that needs
+/// the builder takes it as a parameter, and `FormatData` carries it.
+#[derive(Debug, Default)]
+pub(crate) struct MetadataFormatter {
+    /// Zig: `undefined` outside the statements that set it.
     pub need_comma: Cell<bool>,
     /// Zig default: `.empty`.
     pub map: RefCell<IndexMap<MetadataFormatterMapKey, ()>>,
 }
 
-/// `Metadata.Formatter.FormatData`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct MetadataFormatterFormatData<'f, 'a> {
-    pub formatter: &'f MetadataFormatter<'a>,
+/// `Metadata.Formatter.FormatData`. `builder` is upstream's
+/// `formatter.builder` (see [`MetadataFormatter`]).
+#[derive(Debug)]
+pub(crate) struct MetadataFormatterFormatData<'f> {
+    pub formatter: &'f MetadataFormatter,
+    pub builder: RefCell<&'f mut Builder>,
     /// Zig default: `""`.
     pub prefix: &'f [u8],
     pub node: MetadataFormatterFormatDataNode<'f>,
@@ -1017,35 +1023,270 @@ crate::zig_enum! {
     }
 }
 
-impl<'a> MetadataFormatter<'a> {
+impl MetadataFormatter {
+    // zig: Builder.zig:9731 format
     pub(crate) fn format(
-        data: &MetadataFormatterFormatData<'_, 'a>,
+        data: &MetadataFormatterFormatData<'_>,
         w: &mut dyn std::fmt::Write,
     ) -> std::fmt::Result {
-        todo!("port: Builder.zig:9731 format")
+        let mut builder_ref = data.builder.borrow_mut();
+        MetadataFormatter::format_node(
+            data.formatter,
+            &mut builder_ref,
+            data.prefix,
+            data.node,
+            data.specialized,
+            w,
+        )
     }
 
+    /// The body of `format`, taking `FormatData`'s fields (and the builder)
+    /// separately so it can recurse without building a `FormatData`.
+    fn format_node(
+        formatter: &MetadataFormatter,
+        builder: &mut Builder,
+        prefix: &[u8],
+        node: MetadataFormatterFormatDataNode<'_>,
+        specialized: Option<FormatFlags>,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
+        type Node<'n> = MetadataFormatterFormatDataNode<'n>;
+        if node == Node::None {
+            return Ok(());
+        }
+
+        let is_specialized = specialized.is_some();
+
+        if formatter.need_comma.get() {
+            w.write_str(", ")?;
+        }
+        // `defer data.formatter.need_comma = true;`
+        let result = (|| -> std::fmt::Result {
+            w.write_str(&std::string::String::from_utf8_lossy(prefix))?;
+
+            match node {
+                Node::None => unreachable!(),
+                Node::Inline(node) => {
+                    let needed_comma = formatter.need_comma.get();
+                    formatter.need_comma.set(false);
+                    let result = (|| -> std::fmt::Result {
+                        let node_item = node.item(builder);
+                        match node_item.tag {
+                            MetadataTag::Expression => {
+                                let mut extra = builder
+                                    .metadata_extra_data_trail::<MetadataExpression>(
+                                        node_item.data,
+                                    );
+                                let elements: Vec<u32> =
+                                    extra.trail.next(extra.data.elements_len, builder);
+                                w.write_str("!DIExpression(")?;
+                                for element in elements {
+                                    MetadataFormatter::format_node(
+                                        formatter,
+                                        builder,
+                                        b"",
+                                        Node::U64(element as u64),
+                                        Some(FormatFlags {
+                                            percent: true,
+                                            ..FormatFlags::default()
+                                        }),
+                                        w,
+                                    )?;
+                                }
+                                w.write_char(')')
+                            }
+                            MetadataTag::Constant => Constant::format(
+                                &ConstantFormatData {
+                                    constant: Constant(node_item.data),
+                                    builder: RefCell::new(&mut *builder),
+                                    flags: specialized.unwrap_or_default(),
+                                },
+                                w,
+                            ),
+                            _ => unreachable!(),
+                        }
+                    })();
+                    // `defer data.formatter.need_comma = needed_comma;`
+                    formatter.need_comma.set(needed_comma);
+                    result
+                }
+                Node::Index(node) => write!(w, "!{node}"),
+                Node::LocalValue(value_data) | Node::LocalMetadata(value_data) => Value::format(
+                    &ValueFormatData {
+                        value: value_data.value,
+                        function: value_data.function,
+                        builder: RefCell::new(&mut *builder),
+                        flags: match node {
+                            Node::LocalValue(_) => specialized.unwrap_or_default(),
+                            Node::LocalMetadata(_) => FormatFlags {
+                                percent: true,
+                                ..FormatFlags::default()
+                            },
+                            _ => unreachable!(),
+                        },
+                    },
+                    w,
+                ),
+                Node::LocalInline(_) | Node::LocalIndex(_) => {
+                    if let Some(flags) = specialized
+                        && flags.only_percent()
+                    {
+                        write!(
+                            w,
+                            "{} ",
+                            Type::METADATA.fmt(builder, TypeFormatDataMode::Percent)
+                        )?;
+                    }
+                    MetadataFormatter::format_node(
+                        formatter,
+                        builder,
+                        b"",
+                        match node {
+                            Node::LocalInline(node) => Node::Inline(node),
+                            Node::LocalIndex(node) => Node::Index(node),
+                            _ => unreachable!(),
+                        },
+                        Some(FormatFlags {
+                            percent: true,
+                            ..FormatFlags::default()
+                        }),
+                        w,
+                    )
+                }
+                Node::String(s) => {
+                    if is_specialized {
+                        w.write_char('!')?;
+                    }
+                    write!(w, "{}", s.fmt(builder))
+                }
+                Node::Bool(node) => write!(w, "{node}"),
+                Node::U32(node) => write!(w, "{node}"),
+                Node::U64(node) => write!(w, "{node}"),
+                Node::DiFlags(node) => write!(w, "{node}"),
+                Node::SpFlags(node) => write!(w, "{node}"),
+                Node::Raw(node) => w.write_str(&std::string::String::from_utf8_lossy(node)),
+            }
+        })();
+        formatter.need_comma.set(true);
+        result
+    }
+
+    // zig: Builder.zig:9801 fmt
     pub(crate) fn fmt<'f>(
         &'f self,
+        builder: &'f mut Builder,
         prefix: &'f [u8],
         node: MetadataFormatterFmtNode<'f>,
         special: Option<FormatFlags>,
-    ) -> MetadataFormatterFormatData<'f, 'a> {
-        todo!("port: Builder.zig:9801 fmt")
+    ) -> MetadataFormatterFormatData<'f> {
+        let node = self.fmt_node(builder, node);
+        MetadataFormatterFormatData {
+            formatter: self,
+            builder: RefCell::new(builder),
+            prefix,
+            node,
+            specialized: special,
+        }
     }
 
+    /// The `.node` computation of `fmt`: converts the `anytype` argument to a
+    /// `FormatData.Node`, numbering referenced metadata nodes.
+    fn fmt_node<'n>(
+        &self,
+        builder: &Builder,
+        node: MetadataFormatterFmtNode<'n>,
+    ) -> MetadataFormatterFormatDataNode<'n> {
+        type FmtNode<'n> = MetadataFormatterFmtNode<'n>;
+        type Node<'n> = MetadataFormatterFormatDataNode<'n>;
+        let metadata_node = |some: Metadata| -> Node<'n> {
+            match some.kind {
+                MetadataKind::String => Node::String(some.to_string()),
+                MetadataKind::Node | MetadataKind::Forward => {
+                    self.ref_unwrapped(builder, some.unwrap(builder))
+                }
+                MetadataKind::Local => unreachable!(),
+            }
+        };
+        match node {
+            FmtNode::Metadata(some) => metadata_node(some),
+            FmtNode::MetadataOptional(node) => match node.unwrap() {
+                Some(some) => metadata_node(some),
+                None => Node::None,
+            },
+            FmtNode::OptionalMetadata(node) => match node {
+                Some(some) => metadata_node(some),
+                None => Node::None,
+            },
+            FmtNode::String(some) => Node::String(some),
+            FmtNode::StringOptional(node) => match node.unwrap() {
+                Some(some) => Node::String(some),
+                None => Node::None,
+            },
+            FmtNode::Bool(some) => Node::Bool(some),
+            FmtNode::Int(some) => Node::U64(some),
+            FmtNode::DiFlags(some) => Node::DiFlags(some),
+            FmtNode::SpFlags(some) => Node::SpFlags(some),
+            FmtNode::Raw(some) => Node::Raw(some),
+            FmtNode::Null => Node::None,
+        }
+    }
+
+    // zig: Builder.zig:9855 fmtLocal
     pub(crate) fn fmt_local<'f>(
         &'f self,
+        builder: &'f mut Builder,
         prefix: &'f [u8],
         value: Value,
         function: FunctionIndex,
-    ) -> MetadataFormatterFormatData<'f, 'a> {
-        todo!("port: Builder.zig:9855 fmtLocal")
+    ) -> MetadataFormatterFormatData<'f> {
+        type Node<'n> = MetadataFormatterFormatDataNode<'n>;
+        let node = match value.unwrap() {
+            ValueUnwrapResult::Instruction(_) | ValueUnwrapResult::Constant(_) => {
+                Node::LocalValue(MetadataFormatterFormatDataNodeValueData { value, function })
+            }
+            ValueUnwrapResult::Metadata(metadata) => {
+                if value == Value::NONE {
+                    Node::None
+                } else {
+                    let unwrapped = metadata.unwrap(builder);
+                    match unwrapped.kind {
+                        MetadataKind::String | MetadataKind::Node => {
+                            match self.ref_unwrapped(builder, unwrapped) {
+                                Node::Inline(node) => Node::LocalInline(node),
+                                Node::Index(node) => Node::LocalIndex(node),
+                                _ => unreachable!(),
+                            }
+                        }
+                        MetadataKind::Forward => unreachable!(),
+                        MetadataKind::Local => {
+                            Node::LocalMetadata(MetadataFormatterFormatDataNodeValueData {
+                                value: function.ptr_const(builder).debug_values
+                                    [unwrapped.index as usize]
+                                    .to_value(),
+                                function,
+                            })
+                        }
+                    }
+                }
+            }
+        };
+        MetadataFormatterFormatData {
+            formatter: self,
+            builder: RefCell::new(builder),
+            prefix,
+            node,
+            specialized: None,
+        }
     }
 
+    /// Takes `builder` (upstream's `formatter.builder`) as a parameter; see
+    /// [`MetadataFormatter`].
     // zig: Builder.zig:9890 refUnwrapped
-    pub(crate) fn ref_unwrapped<'f>(&self, node: Metadata) -> MetadataFormatterFormatDataNode<'f> {
-        let builder = self.builder;
+    pub(crate) fn ref_unwrapped<'f>(
+        &self,
+        builder: &Builder,
+        node: Metadata,
+    ) -> MetadataFormatterFormatDataNode<'f> {
         let unwrapped_metadata = node.unwrap(builder);
         match unwrapped_metadata.tag(builder) {
             MetadataTag::Expression | MetadataTag::Constant => {
@@ -1063,19 +1304,32 @@ impl<'a> MetadataFormatter<'a> {
     }
 
     /// `nodes` is upstream's anonymous struct of named nodes, as
-    /// `(field name, node)` pairs in field order.
+    /// `(field name, node)` pairs in field order. Takes `builder` (upstream's
+    /// `formatter.builder`) as a parameter; see [`MetadataFormatter`].
+    // zig: Builder.zig:9903 specialized
     pub(crate) fn specialized(
         &self,
+        builder: &mut Builder,
         distinct: MetadataFormatterSpecializedDistinct,
         node: MetadataFormatterSpecializedNode,
         nodes: &[(&str, MetadataFormatterFmtNode<'_>)],
         w: &mut dyn std::fmt::Write,
     ) -> std::fmt::Result {
-        todo!("port: Builder.zig:9903 specialized")
+        // Upstream evaluates every `formatter.fmt(name ++ ": ", ...)` argument
+        // (numbering the referenced nodes, in field order) before printing.
+        let fmt_args: Vec<(std::string::String, MetadataFormatterFormatDataNode<'_>)> = nodes
+            .iter()
+            .map(|&(name, node)| (format!("{name}: "), self.fmt_node(builder, node)))
+            .collect();
+        write!(w, "{}{}(", distinct.name(), node.name())?;
+        for (prefix, node) in fmt_args {
+            MetadataFormatter::format_node(self, builder, prefix.as_bytes(), node, None, w)?;
+        }
+        w.write_str(")\n")
     }
 }
 
-impl std::fmt::Display for MetadataFormatterFormatData<'_, '_> {
+impl std::fmt::Display for MetadataFormatterFormatData<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         MetadataFormatter::format(self, f)
     }

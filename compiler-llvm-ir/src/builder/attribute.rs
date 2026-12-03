@@ -390,11 +390,266 @@ impl AttributeIndex {
     }
 
     /// `format`: writes the attribute in LLVM assembly syntax.
+    // zig: Builder.zig:2002 format
     pub fn format(
         data: AttributeIndexFormatData<'_>,
         w: &mut dyn std::fmt::Write,
     ) -> std::fmt::Result {
-        todo!("port: Builder.zig:2002 format")
+        let attribute = data.attribute_index.to_attribute(data.builder);
+        // `@tagName(attribute)`.
+        let tag_name = attribute.union_tag().name();
+        match attribute {
+            Attribute::Zeroext
+            | Attribute::Signext
+            | Attribute::Noext
+            | Attribute::Inreg
+            | Attribute::Noalias
+            | Attribute::Nocapture
+            | Attribute::Nofree
+            | Attribute::Nest
+            | Attribute::Returned
+            | Attribute::Nonnull
+            | Attribute::Swiftself
+            | Attribute::Swiftasync
+            | Attribute::Swifterror
+            | Attribute::Immarg
+            | Attribute::Noundef
+            | Attribute::Allocalign
+            | Attribute::Allocptr
+            | Attribute::Readnone
+            | Attribute::Readonly
+            | Attribute::Writeonly
+            | Attribute::Writable
+            | Attribute::DeadOnUnwind
+            | Attribute::Alwaysinline
+            | Attribute::Builtin
+            | Attribute::Cold
+            | Attribute::Convergent
+            | Attribute::DisableSanitizerInstrumentation
+            | Attribute::FnRetThunkExtern
+            | Attribute::Hot
+            | Attribute::Inlinehint
+            | Attribute::Jumptable
+            | Attribute::Minsize
+            | Attribute::Naked
+            | Attribute::Nobuiltin
+            | Attribute::Nocallback
+            | Attribute::Nodivergencesource
+            | Attribute::Noduplicate
+            | Attribute::Noimplicitfloat
+            | Attribute::Noinline
+            | Attribute::Nomerge
+            | Attribute::Nonlazybind
+            | Attribute::Noprofile
+            | Attribute::Skipprofile
+            | Attribute::Noredzone
+            | Attribute::Noreturn
+            | Attribute::Norecurse
+            | Attribute::Willreturn
+            | Attribute::Nosync
+            | Attribute::Nounwind
+            | Attribute::NosanitizeBounds
+            | Attribute::NosanitizeCoverage
+            | Attribute::NullPointerIsValid
+            | Attribute::Optdebug
+            | Attribute::Optforfuzzing
+            | Attribute::Optnone
+            | Attribute::Optsize
+            | Attribute::ReturnsTwice
+            | Attribute::Safestack
+            | Attribute::SanitizeAddress
+            | Attribute::SanitizeMemory
+            | Attribute::SanitizeThread
+            | Attribute::SanitizeHwaddress
+            | Attribute::SanitizeMemtag
+            | Attribute::SanitizeRealtime
+            | Attribute::SanitizeRealtimeBlocking
+            | Attribute::SanitizeAllocToken
+            | Attribute::SpeculativeLoadHardening
+            | Attribute::Speculatable
+            | Attribute::Ssp
+            | Attribute::Sspstrong
+            | Attribute::Sspreq
+            | Attribute::Strictfp
+            | Attribute::DenormalFpenv
+            | Attribute::NocfCheck
+            | Attribute::Shadowcallstack
+            | Attribute::Mustprogress
+            | Attribute::Nooutline
+            | Attribute::Nocreateundeforpoison => write!(w, " {tag_name}"),
+            Attribute::Byval(ty)
+            | Attribute::Byref(ty)
+            | Attribute::Preallocated(ty)
+            | Attribute::Inalloca(ty)
+            | Attribute::Sret(ty)
+            | Attribute::Elementtype(ty) => write!(
+                w,
+                " {tag_name}({})",
+                ty.fmt(data.builder, TypeFormatDataMode::Percent)
+            ),
+            Attribute::Align(alignment) => {
+                write!(w, "{}", alignment.resolve(data.builder).fmt(b" "))
+            }
+            Attribute::Dereferenceable(size) | Attribute::DereferenceableOrNull(size) => {
+                write!(w, " {tag_name}({size})")
+            }
+            Attribute::Captures(captures) => {
+                write!(w, " {tag_name}(")?;
+                let mut need_comma = false;
+                if captures == AttributeCaptures::NONE {
+                    if need_comma {
+                        w.write_str(", ")?;
+                    }
+                    w.write_str("none")?;
+                    need_comma = true;
+                }
+                for (field_name, components) in [("other", captures.other), ("ret", captures.ret)] {
+                    if components != AttributeCapturesComponents::NONE {
+                        if field_name != "other" {
+                            if need_comma {
+                                w.write_str(", ")?;
+                            }
+                            write!(w, "{field_name}: ")?;
+                            need_comma = false;
+                        }
+                        if components.address {
+                            if need_comma {
+                                w.write_str(", ")?;
+                            }
+                            w.write_str("address")?;
+                            need_comma = true;
+                        } else if components.address_is_null {
+                            if need_comma {
+                                w.write_str(", ")?;
+                            }
+                            w.write_str("address_is_null")?;
+                            need_comma = true;
+                        }
+                        if components.provenance {
+                            if need_comma {
+                                w.write_str(", ")?;
+                            }
+                            w.write_str("provenance")?;
+                            need_comma = true;
+                        } else if components.read_provenance {
+                            if need_comma {
+                                w.write_str(", ")?;
+                            }
+                            w.write_str("read_provenance")?;
+                            need_comma = true;
+                        }
+                    }
+                }
+                w.write_char(')')
+            }
+            Attribute::Nofpclass(fpclass) => {
+                write!(w, " {tag_name}(")?;
+                let mut any = false;
+                let mut remaining = fpclass.to_bits();
+                for &(decl_name, decl) in AttributeFpClass::DECLS {
+                    let pattern = decl.to_bits();
+                    if remaining & pattern == pattern {
+                        if !any {
+                            w.write_char(' ')?;
+                            any = true;
+                        }
+                        w.write_str(decl_name)?;
+                        remaining &= !pattern;
+                    }
+                }
+                w.write_char(')')
+            }
+            Attribute::Alignstack(alignment) => {
+                write!(w, " {tag_name}")?;
+                let Some(alignment_bytes) = alignment.resolve(data.builder).to_byte_units() else {
+                    return Ok(());
+                };
+                if data.flags.pound {
+                    write!(w, "={alignment_bytes}")
+                } else {
+                    write!(w, "({alignment_bytes})")
+                }
+            }
+            Attribute::Initializes(_) => panic!("TODO"),
+            Attribute::DeadOnReturn(_) => panic!("TODO"),
+            Attribute::Range(_) => panic!("TODO"),
+            Attribute::Allockind(allockind) => {
+                write!(w, " {tag_name}(\"")?;
+                let mut any = false;
+                let fields = [
+                    allockind.alloc,
+                    allockind.realloc,
+                    allockind.free,
+                    allockind.uninitialized,
+                    allockind.zeroed,
+                    allockind.aligned,
+                ];
+                for (&field_name, set) in AttributeAllocKind::FIELD_NAMES.iter().zip(fields) {
+                    if set {
+                        if !any {
+                            w.write_char(',')?;
+                            any = true;
+                        }
+                        w.write_str(field_name)?;
+                    }
+                }
+                w.write_str("\")")
+            }
+            Attribute::Allocsize(allocsize) => {
+                write!(w, " {tag_name}({}", allocsize.elem_size)?;
+                if allocsize.num_elems != AttributeAllocSize::NONE {
+                    write!(w, ",{}", allocsize.num_elems)?;
+                }
+                w.write_char(')')
+            }
+            Attribute::Memory(memory) => {
+                write!(w, " {tag_name}(")?;
+                let mut any = memory.other != AttributeMemoryEffect::None
+                    || (memory.argmem == AttributeMemoryEffect::None
+                        && memory.inaccessiblemem == AttributeMemoryEffect::None);
+                if any {
+                    w.write_str(memory.other.name())?;
+                }
+                for (kind, effect) in [
+                    ("argmem", memory.argmem),
+                    ("inaccessiblemem", memory.inaccessiblemem),
+                ] {
+                    if effect != memory.other {
+                        if any {
+                            w.write_str(", ")?;
+                        }
+                        write!(w, "{kind}: {}", effect.name())?;
+                        any = true;
+                    }
+                }
+                w.write_char(')')
+            }
+            Attribute::Uwtable(uwtable) => {
+                if uwtable != AttributeUwTable::None {
+                    write!(w, " {tag_name}")?;
+                    if uwtable != AttributeUwTable::DEFAULT {
+                        write!(w, "({})", uwtable.name())?;
+                    }
+                }
+                Ok(())
+            }
+            Attribute::VscaleRange(vscale_range) => write!(
+                w,
+                " {tag_name}({},{})",
+                vscale_range.min.to_byte_units().unwrap(),
+                vscale_range.max.to_byte_units().unwrap_or(0),
+            ),
+            Attribute::String(string_attr) => {
+                if data.flags.quote {
+                    write!(w, " {}", string_attr.kind.fmt_q(data.builder))?;
+                    if string_attr.value != String::EMPTY {
+                        write!(w, "={}", string_attr.value.fmt_q(data.builder))?;
+                    }
+                }
+                Ok(())
+            }
+            Attribute::None(never) => match never {},
+        }
     }
 
     // zig: Builder.zig:2216 fmt

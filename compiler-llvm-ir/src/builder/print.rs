@@ -7,28 +7,1471 @@ use super::*;
 
 use std::fmt::Write as _;
 
+use indexmap::IndexMap;
+
+/// `if (need_newline) try w.writeByte('\n') else need_newline = true;`: the
+/// blank line `print` writes between non-empty sections.
+fn separate_section(need_newline: &mut bool, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    if *need_newline {
+        w.write_char('\n')
+    } else {
+        *need_newline = true;
+        Ok(())
+    }
+}
+
+/// Zig's `{s}` of a byte slice, through `from_utf8_lossy` (see `PORTING.md`).
+fn lossy(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    std::string::String::from_utf8_lossy(bytes)
+}
+
 impl Builder {
     /// `dump`: prints the module to stderr, ignoring errors. Upstream's `io`
     /// parameter is dropped.
+    // zig: Builder.zig:10918 dump
     pub fn dump(&mut self) {
-        todo!("port: Builder.zig:10918 dump")
+        let mut stderr = std::io::stderr().lock();
+        let _ = self.print_to_file(&mut stderr);
     }
 
     /// `printToFilePath`: prints the module to the file at `path`, creating it.
     /// Upstream's `io`/`dir` parameters become a path relative to the current
     /// directory.
+    // zig: Builder.zig:10924 printToFilePath
     pub fn print_to_file_path(&mut self, path: &std::path::Path) -> std::io::Result<()> {
-        todo!("port: Builder.zig:10924 printToFilePath")
+        let mut file = std::fs::File::create(path)?;
+        self.print_to_file(&mut file)
     }
 
     /// `printToFile`: prints the module to `file` through a buffered writer.
+    /// The Rust port renders the whole module into memory, then writes it.
+    // zig: Builder.zig:10931 printToFile
     pub fn print_to_file(&mut self, file: &mut dyn std::io::Write) -> std::io::Result<()> {
-        todo!("port: Builder.zig:10931 printToFile")
+        let mut text = std::string::String::new();
+        self.print(&mut text).map_err(std::io::Error::other)?;
+        file.write_all(text.as_bytes())?;
+        file.flush()
     }
 
     /// `print`: writes the module as textual LLVM IR.
+    // zig: Builder.zig:10937 print
     pub fn print(&mut self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
-        todo!("port: Builder.zig:10937 print")
+        use FunctionInstructionTag as T;
+
+        let mut need_newline = false;
+        let metadata_formatter = MetadataFormatter::default();
+
+        let no_flags = FormatFlags::default();
+        let percent = FormatFlags {
+            percent: true,
+            ..FormatFlags::default()
+        };
+
+        if self.source_filename != String::NONE
+            || self.data_layout.string_repr != String::NONE
+            || self.target_triple != String::NONE
+        {
+            separate_section(&mut need_newline, w)?;
+            if self.source_filename != String::NONE {
+                write!(
+                    w,
+                    "; ModuleID = '{}'\nsource_filename = {}\n",
+                    lossy(self.source_filename.slice(self).unwrap()),
+                    self.source_filename.fmt_q(self),
+                )?;
+            }
+            if self.data_layout.string_repr != String::NONE {
+                writeln!(
+                    w,
+                    "target datalayout = {}",
+                    self.data_layout.string_repr.fmt_q(self)
+                )?;
+            }
+            if self.target_triple != String::NONE {
+                writeln!(w, "target triple = {}", self.target_triple.fmt_q(self))?;
+            }
+        }
+
+        if !self.module_asm.is_empty() {
+            separate_section(&mut need_newline, w)?;
+            // `std.mem.tokenizeScalar(u8, self.module_asm.items, '\n')`
+            for line in self
+                .module_asm
+                .split(|&byte| byte == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                w.write_str("module asm ")?;
+                Builder::print_escaped_string(line, QuoteBehavior::AlwaysQuote, w)?;
+                w.write_char('\n')?;
+            }
+        }
+
+        if !self.types.is_empty() {
+            separate_section(&mut need_newline, w)?;
+            for (id, ty) in &self.types {
+                writeln!(
+                    w,
+                    "%{} = type {}",
+                    id.fmt(self),
+                    ty.fmt(self, TypeFormatDataMode::Default)
+                )?;
+            }
+        }
+
+        if !self.variables.is_empty() {
+            separate_section(&mut need_newline, w)?;
+            for variable_i in 0..self.variables.len() {
+                let variable = self.variables[variable_i];
+                // Skip the variable if its global has been repurposed for something else.
+                match variable.global.ptr_const(self).kind {
+                    GlobalKind::Variable(v) => {
+                        if v.0 as usize != variable_i {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
+                let global = *variable.global.ptr_const(self);
+                metadata_formatter.need_comma.set(true);
+                write!(
+                    w,
+                    "{} ={}{}{}{}{}{}{}{} {} {}",
+                    variable.global.fmt(self),
+                    Linkage::fmt_optional(
+                        if global.linkage == Linkage::External && variable.init != Constant::NO_INIT
+                        {
+                            None
+                        } else {
+                            Some(global.linkage)
+                        }
+                    ),
+                    global.preemption,
+                    global.visibility,
+                    global.dll_storage_class,
+                    variable.thread_local.fmt(b" "),
+                    global.unnamed_addr,
+                    global.addr_space.fmt(b" "),
+                    global.externally_initialized,
+                    variable.mutability.name(),
+                    global.type_.fmt(self, TypeFormatDataMode::Percent),
+                )?;
+                write!(
+                    w,
+                    "{}",
+                    variable.init.fmt(
+                        self,
+                        FormatFlags {
+                            space: true,
+                            ..FormatFlags::default()
+                        }
+                    )
+                )?;
+                if variable.section != String::NONE {
+                    write!(w, ", section {}", variable.section.fmt_q(self))?;
+                }
+                write!(w, "{}", variable.alignment.fmt(b", "))?;
+                writeln!(
+                    w,
+                    "{}",
+                    metadata_formatter.fmt(
+                        self,
+                        b"!dbg ",
+                        MetadataFormatterFmtNode::MetadataOptional(global.dbg),
+                        None
+                    )
+                )?;
+            }
+        }
+
+        if !self.aliases.is_empty() {
+            separate_section(&mut need_newline, w)?;
+            for alias_i in 0..self.aliases.len() {
+                let alias = self.aliases[alias_i];
+                // Skip the alias if its global has been repurposed for something else.
+                match alias.global.ptr_const(self).kind {
+                    GlobalKind::Alias(a) => {
+                        if a.0 as usize != alias_i {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
+                let global = *alias.global.ptr_const(self);
+                metadata_formatter.need_comma.set(true);
+                write!(
+                    w,
+                    "{} ={}{}{}{}{}{} alias {}, ",
+                    alias.global.fmt(self),
+                    global.linkage,
+                    global.preemption,
+                    global.visibility,
+                    global.dll_storage_class,
+                    alias.thread_local.fmt(b" "),
+                    global.unnamed_addr,
+                    global.type_.fmt(self, TypeFormatDataMode::Percent),
+                )?;
+                write!(w, "{}", alias.aliasee.fmt(self, percent))?;
+                writeln!(
+                    w,
+                    "{}",
+                    metadata_formatter.fmt(
+                        self,
+                        b"!dbg ",
+                        MetadataFormatterFmtNode::MetadataOptional(global.dbg),
+                        None
+                    )
+                )?;
+            }
+        }
+
+        let mut attribute_groups: IndexMap<Attributes, ()> = IndexMap::new();
+
+        for function_i in 0..self.functions.len() {
+            // Skip the function if its global has been repurposed for something else.
+            match self.functions[function_i].global.ptr_const(self).kind {
+                GlobalKind::Function(f) => {
+                    if f.0 as usize != function_i {
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            separate_section(&mut need_newline, w)?;
+            let function_index = FunctionIndex(u32::try_from(function_i).unwrap());
+            // Upstream copies the `Function` struct (its slices still point into
+            // the builder); formatting values needs `&mut Builder`, so take a
+            // snapshot. Printing never changes a function.
+            let function = self.functions[function_i].clone();
+            let global = *function.global.ptr_const(self);
+            let params = global.type_.function_parameters(self);
+            let params_len = params.len();
+            let function_attributes = function.attributes.func(self);
+            if function_attributes != Attributes::NONE {
+                writeln!(
+                    w,
+                    "; Function Attrs:{}",
+                    function_attributes.fmt(self, AttributesFormatDataFlags::default())
+                )?;
+            }
+            write!(
+                w,
+                "{}{}{}{}{}{}{} {} {}(",
+                if !function.instructions.is_empty() {
+                    "define"
+                } else {
+                    "declare"
+                },
+                global.linkage,
+                global.preemption,
+                global.visibility,
+                global.dll_storage_class,
+                function.call_conv,
+                function
+                    .attributes
+                    .ret(self)
+                    .fmt(self, AttributesFormatDataFlags::default()),
+                global
+                    .type_
+                    .function_return(self)
+                    .fmt(self, TypeFormatDataMode::Percent),
+                function.global.fmt(self),
+            )?;
+            for (arg, param) in params.iter().enumerate() {
+                if arg > 0 {
+                    w.write_str(", ")?;
+                }
+                write!(
+                    w,
+                    "{}{}",
+                    param.fmt(self, TypeFormatDataMode::Percent),
+                    function
+                        .attributes
+                        .param(arg, self)
+                        .fmt(self, AttributesFormatDataFlags::default()),
+                )?;
+                if !function.instructions.is_empty() {
+                    write!(
+                        w,
+                        " {}",
+                        function.arg(u32::try_from(arg).unwrap()).fmt(
+                            function_index,
+                            self,
+                            no_flags
+                        )
+                    )?;
+                } else {
+                    write!(w, " %{arg}")?;
+                }
+            }
+            match global.type_.function_kind(self) {
+                TypeFunctionKind::Normal => {}
+                TypeFunctionKind::Vararg => {
+                    if params_len > 0 {
+                        w.write_str(", ")?;
+                    }
+                    w.write_str("...")?;
+                }
+            }
+            write!(w, "){}{}", global.unnamed_addr, global.addr_space.fmt(b" "))?;
+            if function_attributes != Attributes::NONE {
+                write!(
+                    w,
+                    " #{}",
+                    attribute_groups.insert_full(function_attributes, ()).0
+                )?;
+            }
+            {
+                metadata_formatter.need_comma.set(false);
+                if function.section != String::NONE {
+                    write!(w, " section {}", function.section.fmt_q(self))?;
+                }
+                write!(w, "{}", function.alignment.fmt(b" "))?;
+                write!(
+                    w,
+                    "{}",
+                    metadata_formatter.fmt(
+                        self,
+                        b" !dbg ",
+                        MetadataFormatterFmtNode::MetadataOptional(global.dbg),
+                        None
+                    )
+                )?;
+            }
+            if !function.instructions.is_empty() {
+                // Zig: `undefined` until the first block.
+                let mut block_incoming_len: u32 = 0;
+                w.write_str(" {\n")?;
+                let mut maybe_dbg_index: Option<u32> = None;
+                for instruction_i in params_len..function.instructions.len() {
+                    let instruction_index =
+                        FunctionInstructionIndex(u32::try_from(instruction_i).unwrap());
+                    let instruction = function.instructions[instruction_i];
+                    if let Some(debug_location) = function.debug_locations.get(&instruction_index) {
+                        match *debug_location {
+                            DebugLocation::NoLocation => maybe_dbg_index = None,
+                            DebugLocation::Location(location) => {
+                                let (index, _) = metadata_formatter.map.borrow_mut().insert_full(
+                                    MetadataFormatterMapKey::DebugLocation(location),
+                                    (),
+                                );
+                                maybe_dbg_index = Some(u32::try_from(index).unwrap());
+                            }
+                        }
+                    }
+                    let name = instruction_index.name(&function);
+                    let tag = instruction.tag;
+                    match tag {
+                        T::Add
+                        | T::AddNsw
+                        | T::AddNuw
+                        | T::AddNuwNsw
+                        | T::And
+                        | T::Ashr
+                        | T::AshrExact
+                        | T::Fadd
+                        | T::FaddFast
+                        | T::FcmpFalse
+                        | T::FcmpFastFalse
+                        | T::FcmpFastOeq
+                        | T::FcmpFastOge
+                        | T::FcmpFastOgt
+                        | T::FcmpFastOle
+                        | T::FcmpFastOlt
+                        | T::FcmpFastOne
+                        | T::FcmpFastOrd
+                        | T::FcmpFastTrue
+                        | T::FcmpFastUeq
+                        | T::FcmpFastUge
+                        | T::FcmpFastUgt
+                        | T::FcmpFastUle
+                        | T::FcmpFastUlt
+                        | T::FcmpFastUne
+                        | T::FcmpFastUno
+                        | T::FcmpOeq
+                        | T::FcmpOge
+                        | T::FcmpOgt
+                        | T::FcmpOle
+                        | T::FcmpOlt
+                        | T::FcmpOne
+                        | T::FcmpOrd
+                        | T::FcmpTrue
+                        | T::FcmpUeq
+                        | T::FcmpUge
+                        | T::FcmpUgt
+                        | T::FcmpUle
+                        | T::FcmpUlt
+                        | T::FcmpUne
+                        | T::FcmpUno
+                        | T::Fdiv
+                        | T::FdivFast
+                        | T::Fmul
+                        | T::FmulFast
+                        | T::Frem
+                        | T::FremFast
+                        | T::Fsub
+                        | T::FsubFast
+                        | T::IcmpEq
+                        | T::IcmpNe
+                        | T::IcmpSge
+                        | T::IcmpSgt
+                        | T::IcmpSle
+                        | T::IcmpSlt
+                        | T::IcmpUge
+                        | T::IcmpUgt
+                        | T::IcmpUle
+                        | T::IcmpUlt
+                        | T::Lshr
+                        | T::LshrExact
+                        | T::Mul
+                        | T::MulNsw
+                        | T::MulNuw
+                        | T::MulNuwNsw
+                        | T::Or
+                        | T::Sdiv
+                        | T::SdivExact
+                        | T::Srem
+                        | T::Shl
+                        | T::ShlNsw
+                        | T::ShlNuw
+                        | T::ShlNuwNsw
+                        | T::Sub
+                        | T::SubNsw
+                        | T::SubNuw
+                        | T::SubNuwNsw
+                        | T::Udiv
+                        | T::UdivExact
+                        | T::Urem
+                        | T::Xor => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionBinary>(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}, ", extra.lhs.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.rhs.fmt(function_index, self, no_flags))?;
+                        }
+                        T::Addrspacecast
+                        | T::Bitcast
+                        | T::Fpext
+                        | T::Fptosi
+                        | T::Fptoui
+                        | T::Fptrunc
+                        | T::Inttoptr
+                        | T::Ptrtoint
+                        | T::Sext
+                        | T::Sitofp
+                        | T::Trunc
+                        | T::TruncNuw
+                        | T::TruncNsw
+                        | T::TruncNuwNsw
+                        | T::Uitofp
+                        | T::Zext => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionCast>(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}", extra.val.fmt(function_index, self, percent))?;
+                            write!(
+                                w,
+                                " to {}",
+                                extra.type_.fmt(self, TypeFormatDataMode::Percent)
+                            )?;
+                        }
+                        T::Alloca | T::AllocaInalloca => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionAlloca>(instruction.data);
+                            write!(
+                                w,
+                                "  %{} = {} {}",
+                                name.fmt(self),
+                                tag.name(),
+                                extra.type_.fmt(self, TypeFormatDataMode::Percent)
+                            )?;
+                            write!(
+                                w,
+                                "{}",
+                                match extra.len {
+                                    Value::ONE => Value::NONE,
+                                    _ => extra.len,
+                                }
+                                .fmt(
+                                    function_index,
+                                    self,
+                                    FormatFlags {
+                                        comma: true,
+                                        percent: true,
+                                        ..FormatFlags::default()
+                                    }
+                                )
+                            )?;
+                            write!(
+                                w,
+                                "{}{}",
+                                extra.info.alignment.fmt(b", "),
+                                extra.info.addr_space.fmt(b", ")
+                            )?;
+                        }
+                        T::Arg => unreachable!(),
+                        T::Atomicrmw => {
+                            let extra = function
+                                .extra_data::<FunctionInstructionAtomicRmw>(instruction.data);
+                            write!(
+                                w,
+                                "  %{} = {}{} {} ",
+                                name.fmt(self),
+                                tag.name(),
+                                extra.info.access_kind.fmt(b" "),
+                                extra.info.atomic_rmw_operation.name(),
+                            )?;
+                            write!(w, "{}, ", extra.ptr.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.val.fmt(function_index, self, percent))?;
+                            write!(
+                                w,
+                                "{}{}{}",
+                                extra.info.sync_scope.fmt(b" "),
+                                extra.info.success_ordering.fmt(b" "),
+                                extra.info.alignment.fmt(b", "),
+                            )?;
+                        }
+                        T::Block => {
+                            block_incoming_len = instruction.data;
+                            if instruction_index.0 as usize > params_len {
+                                w.write_char('\n')?;
+                            }
+                            writeln!(w, "{}:", name.fmt(self))?;
+                            continue;
+                        }
+                        T::Br => {
+                            let target = WipFunctionBlockIndex(instruction.data);
+                            write!(w, "  {} ", tag.name())?;
+                            write!(
+                                w,
+                                "{}",
+                                target.to_inst(&function).fmt(function_index, self, percent)
+                            )?;
+                        }
+                        T::BrCond => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionBrCond>(instruction.data);
+                            write!(
+                                w,
+                                "  br {}, ",
+                                extra.cond.fmt(function_index, self, percent)
+                            )?;
+                            write!(
+                                w,
+                                "{}, ",
+                                extra
+                                    .then
+                                    .to_inst(&function)
+                                    .fmt(function_index, self, percent)
+                            )?;
+                            write!(
+                                w,
+                                "{}",
+                                extra
+                                    .else_
+                                    .to_inst(&function)
+                                    .fmt(function_index, self, percent)
+                            )?;
+                            metadata_formatter.need_comma.set(true);
+                            match extra.weights {
+                                FunctionInstructionBrCondWeights::NONE => {}
+                                FunctionInstructionBrCondWeights::UNPREDICTABLE => {
+                                    w.write_str(", !unpredictable !{}")?
+                                }
+                                weights => write!(
+                                    w,
+                                    "{}",
+                                    metadata_formatter.fmt(
+                                        self,
+                                        b", !prof ",
+                                        MetadataFormatterFmtNode::Metadata(weights.to_metadata()),
+                                        None
+                                    )
+                                )?,
+                            }
+                        }
+                        T::Call
+                        | T::CallFast
+                        | T::MusttailCall
+                        | T::MusttailCallFast
+                        | T::NotailCall
+                        | T::NotailCallFast
+                        | T::TailCall
+                        | T::TailCallFast => {
+                            let mut extra = function
+                                .extra_data_trail::<FunctionInstructionCall>(instruction.data);
+                            let args: Vec<Value> = extra.trail.next(extra.data.args_len, &function);
+                            w.write_str("  ")?;
+                            let ret_ty = extra.data.ty.function_return(self);
+                            match ret_ty {
+                                Type::VOID => {}
+                                Type::NONE => unreachable!(),
+                                _ => write!(w, "%{} = ", name.fmt(self))?,
+                            }
+                            let callee_addr_space = extra
+                                .data
+                                .callee
+                                .type_of(function_index, self)
+                                .pointer_addr_space(self);
+                            write!(
+                                w,
+                                "{}{}{}{} {} ",
+                                tag.name(),
+                                extra.data.info.call_conv,
+                                extra
+                                    .data
+                                    .attributes
+                                    .ret(self)
+                                    .fmt(self, AttributesFormatDataFlags::default()),
+                                callee_addr_space,
+                                match extra.data.ty.function_kind(self) {
+                                    TypeFunctionKind::Normal => ret_ty,
+                                    TypeFunctionKind::Vararg => extra.data.ty,
+                                }
+                                .fmt(self, TypeFormatDataMode::Percent),
+                            )?;
+                            write!(
+                                w,
+                                "{}(",
+                                extra.data.callee.fmt(function_index, self, no_flags)
+                            )?;
+                            for (arg_index, &arg) in args.iter().enumerate() {
+                                if arg_index > 0 {
+                                    w.write_str(", ")?;
+                                }
+                                metadata_formatter.need_comma.set(false);
+                                let arg_ty = arg.type_of(function_index, self);
+                                write!(
+                                    w,
+                                    "{}{}",
+                                    arg_ty.fmt(self, TypeFormatDataMode::Percent),
+                                    extra
+                                        .data
+                                        .attributes
+                                        .param(arg_index, self)
+                                        .fmt(self, AttributesFormatDataFlags::default()),
+                                )?;
+                                write!(
+                                    w,
+                                    "{}",
+                                    metadata_formatter.fmt_local(self, b" ", arg, function_index)
+                                )?;
+                            }
+                            w.write_char(')')?;
+                            if extra.data.info.has_op_bundle_cold {
+                                w.write_str(" [ \"cold\"() ]")?;
+                            }
+                            let call_function_attributes = extra.data.attributes.func(self);
+                            if call_function_attributes != Attributes::NONE {
+                                write!(
+                                    w,
+                                    " #{}",
+                                    attribute_groups.insert_full(call_function_attributes, ()).0
+                                )?;
+                            }
+                        }
+                        T::Cmpxchg | T::CmpxchgWeak => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionCmpXchg>(instruction.data);
+                            write!(
+                                w,
+                                "  %{} = {}{} ",
+                                name.fmt(self),
+                                tag.name(),
+                                extra.info.access_kind.fmt(b" "),
+                            )?;
+                            write!(w, "{}, ", extra.ptr.fmt(function_index, self, percent))?;
+                            write!(w, "{}, ", extra.cmp.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.new.fmt(function_index, self, percent))?;
+                            write!(
+                                w,
+                                "{}{}{}{}",
+                                extra.info.sync_scope.fmt(b" "),
+                                extra.info.success_ordering.fmt(b" "),
+                                extra.info.failure_ordering.fmt(b" "),
+                                extra.info.alignment.fmt(b", "),
+                            )?;
+                        }
+                        T::Extractelement => {
+                            let extra = function
+                                .extra_data::<FunctionInstructionExtractElement>(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}, ", extra.val.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.index.fmt(function_index, self, percent))?;
+                        }
+                        T::Extractvalue => {
+                            let mut extra = function
+                                .extra_data_trail::<FunctionInstructionExtractValue>(
+                                    instruction.data,
+                                );
+                            let indices: Vec<u32> =
+                                extra.trail.next(extra.data.indices_len, &function);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}", extra.data.val.fmt(function_index, self, percent))?;
+                            for index in indices {
+                                write!(w, ", {index}")?;
+                            }
+                        }
+                        T::Fence => {
+                            let info = MemoryAccessInfo::from_bits(instruction.data);
+                            write!(
+                                w,
+                                "  {}{}{}",
+                                tag.name(),
+                                info.sync_scope.fmt(b" "),
+                                info.success_ordering.fmt(b" "),
+                            )?;
+                        }
+                        T::Fneg | T::FnegFast => {
+                            let val = Value(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}", val.fmt(function_index, self, percent))?;
+                        }
+                        T::Getelementptr | T::GetelementptrInbounds => {
+                            let mut extra = function
+                                .extra_data_trail::<FunctionInstructionGetElementPtr>(
+                                    instruction.data,
+                                );
+                            let indices: Vec<Value> =
+                                extra.trail.next(extra.data.indices_len, &function);
+                            write!(
+                                w,
+                                "  %{} = {} {}, ",
+                                name.fmt(self),
+                                tag.name(),
+                                extra.data.type_.fmt(self, TypeFormatDataMode::Percent),
+                            )?;
+                            write!(w, "{}", extra.data.base.fmt(function_index, self, percent))?;
+                            for index in indices {
+                                write!(w, ", {}", index.fmt(function_index, self, percent))?;
+                            }
+                        }
+                        T::Indirectbr => {
+                            let mut extra = function
+                                .extra_data_trail::<FunctionInstructionIndirectBr>(
+                                    instruction.data,
+                                );
+                            let targets: Vec<FunctionBlockIndex> =
+                                extra.trail.next(extra.data.targets_len, &function);
+                            write!(w, "  {} ", tag.name())?;
+                            write!(
+                                w,
+                                "{}, [",
+                                extra.data.addr.fmt(function_index, self, percent)
+                            )?;
+                            for (target_index, target) in targets.into_iter().enumerate() {
+                                if target_index > 0 {
+                                    w.write_str(", ")?;
+                                }
+                                write!(
+                                    w,
+                                    "{}",
+                                    target.to_inst(&function).fmt(function_index, self, percent)
+                                )?;
+                            }
+                            w.write_char(']')?;
+                        }
+                        T::Insertelement => {
+                            let extra = function
+                                .extra_data::<FunctionInstructionInsertElement>(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}, ", extra.val.fmt(function_index, self, percent))?;
+                            write!(w, "{}, ", extra.elem.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.index.fmt(function_index, self, percent))?;
+                        }
+                        T::Insertvalue => {
+                            let mut extra = function
+                                .extra_data_trail::<FunctionInstructionInsertValue>(
+                                    instruction.data,
+                                );
+                            let indices: Vec<u32> =
+                                extra.trail.next(extra.data.indices_len, &function);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}, ", extra.data.val.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.data.elem.fmt(function_index, self, percent))?;
+                            for index in indices {
+                                write!(w, ", {index}")?;
+                            }
+                        }
+                        T::Load | T::LoadAtomic => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionLoad>(instruction.data);
+                            write!(
+                                w,
+                                "  %{} = {}{} {}, ",
+                                name.fmt(self),
+                                tag.name(),
+                                extra.info.access_kind.fmt(b" "),
+                                extra.type_.fmt(self, TypeFormatDataMode::Percent),
+                            )?;
+                            write!(w, "{}", extra.ptr.fmt(function_index, self, percent))?;
+                            write!(
+                                w,
+                                "{}{}{}",
+                                extra.info.sync_scope.fmt(b" "),
+                                extra.info.success_ordering.fmt(b" "),
+                                extra.info.alignment.fmt(b", "),
+                            )?;
+                        }
+                        T::Phi | T::PhiFast => {
+                            let mut extra = function
+                                .extra_data_trail::<FunctionInstructionPhi>(instruction.data);
+                            let vals: Vec<Value> = extra.trail.next(block_incoming_len, &function);
+                            let blocks: Vec<FunctionBlockIndex> =
+                                extra.trail.next(block_incoming_len, &function);
+                            let ty = vals[0].type_of(function_index, self);
+                            write!(
+                                w,
+                                "  %{} = {} {} ",
+                                name.fmt(self),
+                                tag.name(),
+                                ty.fmt(self, TypeFormatDataMode::Percent),
+                            )?;
+                            for (incoming_index, (incoming_val, incoming_block)) in
+                                vals.into_iter().zip(blocks).enumerate()
+                            {
+                                if incoming_index > 0 {
+                                    w.write_str(", ")?;
+                                }
+                                write!(
+                                    w,
+                                    "[ {}, ",
+                                    incoming_val.fmt(function_index, self, no_flags)
+                                )?;
+                                write!(
+                                    w,
+                                    "{} ]",
+                                    incoming_block.to_inst(&function).fmt(
+                                        function_index,
+                                        self,
+                                        no_flags
+                                    )
+                                )?;
+                            }
+                        }
+                        T::Ret => {
+                            let val = Value(instruction.data);
+                            write!(w, "  {} ", tag.name())?;
+                            write!(w, "{}", val.fmt(function_index, self, percent))?;
+                        }
+                        T::RetVoid | T::Unreachable => write!(w, "  {}", tag.name())?,
+                        T::Select | T::SelectFast => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionSelect>(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}, ", extra.cond.fmt(function_index, self, percent))?;
+                            write!(w, "{}, ", extra.lhs.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.rhs.fmt(function_index, self, percent))?;
+                        }
+                        T::Shufflevector => {
+                            let extra = function
+                                .extra_data::<FunctionInstructionShuffleVector>(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}, ", extra.lhs.fmt(function_index, self, percent))?;
+                            write!(w, "{}, ", extra.rhs.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.mask.fmt(function_index, self, percent))?;
+                        }
+                        T::Store | T::StoreAtomic => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionStore>(instruction.data);
+                            write!(w, "  {}{} ", tag.name(), extra.info.access_kind.fmt(b" "))?;
+                            write!(w, "{}, ", extra.val.fmt(function_index, self, percent))?;
+                            write!(w, "{}", extra.ptr.fmt(function_index, self, percent))?;
+                            write!(
+                                w,
+                                "{}{}{}",
+                                extra.info.sync_scope.fmt(b" "),
+                                extra.info.success_ordering.fmt(b" "),
+                                extra.info.alignment.fmt(b", "),
+                            )?;
+                        }
+                        T::Switch => {
+                            let mut extra = function
+                                .extra_data_trail::<FunctionInstructionSwitch>(instruction.data);
+                            let vals: Vec<Constant> =
+                                extra.trail.next(extra.data.cases_len, &function);
+                            let blocks: Vec<FunctionBlockIndex> =
+                                extra.trail.next(extra.data.cases_len, &function);
+                            write!(w, "  {} ", tag.name())?;
+                            write!(w, "{}, ", extra.data.val.fmt(function_index, self, percent))?;
+                            writeln!(
+                                w,
+                                "{} [",
+                                extra.data.default.to_inst(&function).fmt(
+                                    function_index,
+                                    self,
+                                    percent
+                                )
+                            )?;
+                            for (case_val, case_block) in vals.into_iter().zip(blocks) {
+                                write!(w, "    {}, ", case_val.fmt(self, percent))?;
+                                writeln!(
+                                    w,
+                                    "{}",
+                                    case_block.to_inst(&function).fmt(
+                                        function_index,
+                                        self,
+                                        percent
+                                    )
+                                )?;
+                            }
+                            w.write_str("  ]")?;
+                            metadata_formatter.need_comma.set(true);
+                            match extra.data.weights {
+                                FunctionInstructionBrCondWeights::NONE => {}
+                                FunctionInstructionBrCondWeights::UNPREDICTABLE => {
+                                    w.write_str("!unpredictable !{}")?
+                                }
+                                weights => write!(
+                                    w,
+                                    "{}",
+                                    metadata_formatter.fmt(
+                                        self,
+                                        b"!prof ",
+                                        MetadataFormatterFmtNode::Metadata(weights.to_metadata()),
+                                        None
+                                    )
+                                )?,
+                            }
+                        }
+                        T::VaArg => {
+                            let extra =
+                                function.extra_data::<FunctionInstructionVaArg>(instruction.data);
+                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
+                            write!(w, "{}", extra.list.fmt(function_index, self, percent))?;
+                            write!(
+                                w,
+                                ", {}",
+                                extra.type_.fmt(self, TypeFormatDataMode::Percent)
+                            )?;
+                        }
+                    }
+
+                    if let Some(dbg_index) = maybe_dbg_index {
+                        write!(w, ", !dbg !{dbg_index}")?;
+                    }
+                    w.write_char('\n')?;
+                }
+                w.write_char('}')?;
+            }
+            w.write_char('\n')?;
+        }
+
+        if !attribute_groups.is_empty() {
+            separate_section(&mut need_newline, w)?;
+            for (attribute_group_index, attribute_group) in attribute_groups.keys().enumerate() {
+                writeln!(
+                    w,
+                    "attributes #{} = {{{} }}",
+                    attribute_group_index,
+                    attribute_group.fmt(
+                        self,
+                        AttributesFormatDataFlags {
+                            pound: true,
+                            quote: true,
+                        }
+                    )
+                )?;
+            }
+        }
+
+        if !self.metadata_named.is_empty() {
+            separate_section(&mut need_newline, w)?;
+            for named_i in 0..self.metadata_named.len() {
+                let (&name, &data) = self.metadata_named.get_index(named_i).unwrap();
+                let elements: Vec<Metadata> = self.metadata_extra[data.index as usize..]
+                    [..data.len as usize]
+                    .iter()
+                    .map(|&word| Metadata::from_bits(word))
+                    .collect();
+                w.write_char('!')?;
+                Builder::print_escaped_string(
+                    name.slice(self).unwrap(),
+                    QuoteBehavior::QuoteUnlessValidIdentifier,
+                    w,
+                )?;
+                w.write_str(" = !{")?;
+                metadata_formatter.need_comma.set(false);
+                for element in elements {
+                    write!(
+                        w,
+                        "{}",
+                        metadata_formatter.fmt(
+                            self,
+                            b"",
+                            MetadataFormatterFmtNode::Metadata(element),
+                            None
+                        )
+                    )?;
+                }
+                w.write_str("}\n")?;
+            }
+        }
+
+        if !metadata_formatter.map.borrow().is_empty() {
+            separate_section(&mut need_newline, w)?;
+            let mut metadata_index: usize = 0;
+            while metadata_index < metadata_formatter.map.borrow().len() {
+                write!(w, "!{metadata_index} = ")?;
+                metadata_formatter.need_comma.set(false);
+
+                let key = *metadata_formatter
+                    .map
+                    .borrow()
+                    .get_index(metadata_index)
+                    .unwrap()
+                    .0;
+                metadata_index += 1;
+                self.print_metadata_map_entry(&metadata_formatter, key, w)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One iteration of the loop over `metadata_formatter.map` at the end of
+    /// `print`: the definition of metadata node `key`, after its `!N = `.
+    fn print_metadata_map_entry(
+        &mut self,
+        metadata_formatter: &MetadataFormatter,
+        key: MetadataFormatterMapKey,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
+        use MetadataFormatterFmtNode as N;
+        use MetadataFormatterSpecializedDistinct::{Bang, DistinctBang};
+        use MetadataFormatterSpecializedNode as S;
+
+        let metadata_item = match key {
+            MetadataFormatterMapKey::DebugLocation(location) => {
+                return metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DILocation,
+                    &[
+                        ("line", N::Int(location.line as u64)),
+                        ("column", N::Int(location.column as u64)),
+                        ("scope", N::MetadataOptional(location.scope)),
+                        ("inlinedAt", N::MetadataOptional(location.inlined_at)),
+                        ("isImplicitCode", N::Bool(false)),
+                    ],
+                    w,
+                );
+            }
+            MetadataFormatterMapKey::Metadata(metadata) => metadata.item(self),
+        };
+
+        match metadata_item.tag {
+            MetadataTag::Expression | MetadataTag::Constant => unreachable!(),
+            MetadataTag::File => {
+                let extra = self.metadata_extra_data::<MetadataFile>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DIFile,
+                    &[
+                        ("filename", N::StringOptional(extra.filename)),
+                        ("directory", N::StringOptional(extra.directory)),
+                        ("checksumkind", N::Null),
+                        ("checksum", N::Null),
+                        ("source", N::Null),
+                    ],
+                    w,
+                )
+            }
+            kind @ (MetadataTag::CompileUnit | MetadataTag::CompileUnitOptimized) => {
+                let extra = self.metadata_extra_data::<MetadataCompileUnit>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    DistinctBang,
+                    S::DICompileUnit,
+                    &[
+                        ("language", N::Raw(b"DW_LANG_C99")),
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("producer", N::StringOptional(extra.producer)),
+                        (
+                            "isOptimized",
+                            N::Bool(match kind {
+                                MetadataTag::CompileUnit => false,
+                                MetadataTag::CompileUnitOptimized => true,
+                                _ => unreachable!(),
+                            }),
+                        ),
+                        ("flags", N::Null),
+                        ("runtimeVersion", N::Int(0)),
+                        ("splitDebugFilename", N::Null),
+                        ("emissionKind", N::Raw(b"FullDebug")),
+                        ("enums", N::MetadataOptional(extra.enums)),
+                        ("retainedTypes", N::Null),
+                        ("globals", N::MetadataOptional(extra.globals)),
+                        ("imports", N::Null),
+                        ("macros", N::Null),
+                        ("dwoId", N::Null),
+                        ("splitDebugInlining", N::Bool(false)),
+                        ("debugInfoForProfiling", N::Null),
+                        ("nameTableKind", N::Null),
+                        ("rangesBaseAddress", N::Null),
+                        ("sysroot", N::Null),
+                        ("sdk", N::Null),
+                    ],
+                    w,
+                )
+            }
+            kind @ (MetadataTag::Subprogram
+            | MetadataTag::SubprogramLocal
+            | MetadataTag::SubprogramDefinition
+            | MetadataTag::SubprogramLocalDefinition
+            | MetadataTag::SubprogramOptimized
+            | MetadataTag::SubprogramOptimizedLocal
+            | MetadataTag::SubprogramOptimizedDefinition
+            | MetadataTag::SubprogramOptimizedLocalDefinition) => {
+                let extra = self.metadata_extra_data::<MetadataSubprogram>(metadata_item.data);
+                // `@as(u3, @intCast(kind - .subprogram)) << 2` as `DISPFlags`.
+                let sp_flags = MetadataSubprogramDISPFlags::from_bits(
+                    ((kind as u32 - MetadataTag::Subprogram as u32) & 0b111) << 2,
+                );
+                metadata_formatter.specialized(
+                    self,
+                    DistinctBang,
+                    S::DISubprogram,
+                    &[
+                        ("name", N::StringOptional(extra.name)),
+                        ("linkageName", N::StringOptional(extra.linkage_name)),
+                        ("scope", N::MetadataOptional(extra.file)),
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("line", N::Int(extra.line as u64)),
+                        ("type", N::MetadataOptional(extra.ty)),
+                        ("scopeLine", N::Int(extra.scope_line as u64)),
+                        ("containingType", N::Null),
+                        ("virtualIndex", N::Null),
+                        ("thisAdjustment", N::Null),
+                        ("flags", N::DiFlags(extra.di_flags)),
+                        ("spFlags", N::SpFlags(sp_flags)),
+                        ("unit", N::MetadataOptional(extra.compile_unit)),
+                        ("templateParams", N::Null),
+                        ("declaration", N::Null),
+                        ("retainedNodes", N::Null),
+                        ("thrownTypes", N::Null),
+                        ("annotations", N::Null),
+                        ("targetFuncName", N::Null),
+                    ],
+                    w,
+                )
+            }
+            MetadataTag::LexicalBlock => {
+                let extra = self.metadata_extra_data::<MetadataLexicalBlock>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    DistinctBang,
+                    S::DILexicalBlock,
+                    &[
+                        ("scope", N::MetadataOptional(extra.scope)),
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("line", N::Int(extra.line as u64)),
+                        ("column", N::Int(extra.column as u64)),
+                    ],
+                    w,
+                )
+            }
+            MetadataTag::Location => {
+                let extra = self.metadata_extra_data::<MetadataLocation>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DILocation,
+                    &[
+                        ("line", N::Int(extra.line as u64)),
+                        ("column", N::Int(extra.column as u64)),
+                        ("scope", N::Metadata(extra.scope)),
+                        ("inlinedAt", N::MetadataOptional(extra.inlined_at)),
+                        ("isImplicitCode", N::Bool(false)),
+                    ],
+                    w,
+                )
+            }
+            kind @ (MetadataTag::BasicBoolType
+            | MetadataTag::BasicUnsignedType
+            | MetadataTag::BasicSignedType
+            | MetadataTag::BasicFloatType) => {
+                let extra = self.metadata_extra_data::<MetadataBasicType>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DIBasicType,
+                    &[
+                        ("tag", N::Null),
+                        ("name", N::StringOptional(extra.name)),
+                        ("size", N::Int(extra.bit_size())),
+                        ("align", N::Null),
+                        (
+                            "encoding",
+                            N::Raw(match kind {
+                                MetadataTag::BasicBoolType => b"DW_ATE_boolean",
+                                MetadataTag::BasicUnsignedType => b"DW_ATE_unsigned",
+                                MetadataTag::BasicSignedType => b"DW_ATE_signed",
+                                MetadataTag::BasicFloatType => b"DW_ATE_float",
+                                _ => unreachable!(),
+                            }),
+                        ),
+                        ("flags", N::Null),
+                    ],
+                    w,
+                )
+            }
+            kind @ (MetadataTag::CompositeStructType
+            | MetadataTag::CompositeUnionType
+            | MetadataTag::CompositeEnumerationType
+            | MetadataTag::CompositeArrayType
+            | MetadataTag::CompositeVectorType) => {
+                let extra = self.metadata_extra_data::<MetadataCompositeType>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DICompositeType,
+                    &[
+                        (
+                            "tag",
+                            N::Raw(match kind {
+                                MetadataTag::CompositeStructType => b"DW_TAG_structure_type",
+                                MetadataTag::CompositeUnionType => b"DW_TAG_union_type",
+                                MetadataTag::CompositeEnumerationType => b"DW_TAG_enumeration_type",
+                                MetadataTag::CompositeArrayType
+                                | MetadataTag::CompositeVectorType => b"DW_TAG_array_type",
+                                _ => unreachable!(),
+                            }),
+                        ),
+                        ("name", N::StringOptional(extra.name)),
+                        ("scope", N::MetadataOptional(extra.scope)),
+                        ("file", N::Null),
+                        ("line", N::Null),
+                        ("baseType", N::MetadataOptional(extra.underlying_type)),
+                        ("size", N::Int(extra.bit_size())),
+                        ("align", N::Int(extra.bit_align())),
+                        ("offset", N::Null),
+                        ("flags", N::Null),
+                        ("elements", N::MetadataOptional(extra.fields_tuple)),
+                        ("runtimeLang", N::Null),
+                        ("vtableHolder", N::Null),
+                        ("templateParams", N::Null),
+                        ("identifier", N::Null),
+                        ("discriminator", N::Null),
+                        ("dataLocation", N::Null),
+                        ("associated", N::Null),
+                        ("allocated", N::Null),
+                        ("rank", N::Null),
+                        ("annotations", N::Null),
+                    ],
+                    w,
+                )
+            }
+            kind @ (MetadataTag::DerivedPointerType
+            | MetadataTag::DerivedMemberType
+            | MetadataTag::DerivedTypedefType) => {
+                let extra = self.metadata_extra_data::<MetadataDerivedType>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DIDerivedType,
+                    &[
+                        (
+                            "tag",
+                            N::Raw(match kind {
+                                MetadataTag::DerivedPointerType => b"DW_TAG_pointer_type",
+                                MetadataTag::DerivedMemberType => b"DW_TAG_member",
+                                MetadataTag::DerivedTypedefType => b"DW_TAG_typedef",
+                                _ => unreachable!(),
+                            }),
+                        ),
+                        ("name", N::StringOptional(extra.name)),
+                        ("scope", N::MetadataOptional(extra.scope)),
+                        ("file", N::Null),
+                        ("line", N::Null),
+                        ("baseType", N::MetadataOptional(extra.underlying_type)),
+                        ("size", N::Int(extra.bit_size())),
+                        ("align", N::Int(extra.bit_align())),
+                        (
+                            "offset",
+                            match extra.bit_offset() {
+                                0 => N::Null,
+                                bit_offset => N::Int(bit_offset),
+                            },
+                        ),
+                        ("flags", N::Null),
+                        ("extraData", N::Null),
+                        ("dwarfAddressSpace", N::Null),
+                        ("annotations", N::Null),
+                    ],
+                    w,
+                )
+            }
+            MetadataTag::SubroutineType => {
+                let extra = self.metadata_extra_data::<MetadataSubroutineType>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DISubroutineType,
+                    &[
+                        ("flags", N::Null),
+                        ("cc", N::Null),
+                        ("types", N::MetadataOptional(extra.types_tuple)),
+                    ],
+                    w,
+                )
+            }
+            kind @ (MetadataTag::EnumeratorUnsigned
+            | MetadataTag::EnumeratorSignedPositive
+            | MetadataTag::EnumeratorSignedNegative) => {
+                let extra = self.metadata_extra_data::<MetadataEnumerator>(metadata_item.data);
+                let limbs =
+                    &self.metadata_limbs[extra.limbs_index as usize..][..extra.limbs_len as usize];
+                let str = format_big_int_decimal(
+                    limbs,
+                    match kind {
+                        MetadataTag::EnumeratorUnsigned | MetadataTag::EnumeratorSignedPositive => {
+                            true
+                        }
+                        MetadataTag::EnumeratorSignedNegative => false,
+                        _ => unreachable!(),
+                    },
+                );
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DIEnumerator,
+                    &[
+                        ("name", N::StringOptional(extra.name)),
+                        ("value", N::Raw(str.as_bytes())),
+                        (
+                            "isUnsigned",
+                            N::Bool(match kind {
+                                MetadataTag::EnumeratorUnsigned => true,
+                                MetadataTag::EnumeratorSignedPositive
+                                | MetadataTag::EnumeratorSignedNegative => false,
+                                _ => unreachable!(),
+                            }),
+                        ),
+                    ],
+                    w,
+                )
+            }
+            MetadataTag::Subrange => {
+                let extra = self.metadata_extra_data::<MetadataSubrange>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DISubrange,
+                    &[
+                        ("count", N::MetadataOptional(extra.count)),
+                        ("lowerBound", N::MetadataOptional(extra.lower_bound)),
+                        ("upperBound", N::Null),
+                        ("stride", N::Null),
+                    ],
+                    w,
+                )
+            }
+            MetadataTag::Tuple => {
+                let mut extra = self.metadata_extra_data_trail::<MetadataTuple>(metadata_item.data);
+                let elements: Vec<Metadata> = extra.trail.next(extra.data.elements_len, self);
+                w.write_str("!{")?;
+                for element in elements {
+                    write!(
+                        w,
+                        "{}",
+                        metadata_formatter.fmt(
+                            self,
+                            b"",
+                            N::Metadata(element),
+                            Some(FormatFlags {
+                                percent: true,
+                                ..FormatFlags::default()
+                            })
+                        )
+                    )?;
+                }
+                w.write_str("}\n")
+            }
+            MetadataTag::LocalVar => {
+                let extra = self.metadata_extra_data::<MetadataLocalVar>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DILocalVariable,
+                    &[
+                        ("name", N::StringOptional(extra.name)),
+                        ("arg", N::Null),
+                        ("scope", N::MetadataOptional(extra.scope)),
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("line", N::Int(extra.line as u64)),
+                        ("type", N::MetadataOptional(extra.ty)),
+                        ("flags", N::Null),
+                        ("align", N::Null),
+                        ("annotations", N::Null),
+                    ],
+                    w,
+                )
+            }
+            MetadataTag::Parameter => {
+                let extra = self.metadata_extra_data::<MetadataParameter>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DILocalVariable,
+                    &[
+                        ("name", N::StringOptional(extra.name)),
+                        ("arg", N::Int(extra.arg_no as u64)),
+                        ("scope", N::MetadataOptional(extra.scope)),
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("line", N::Int(extra.line as u64)),
+                        ("type", N::MetadataOptional(extra.ty)),
+                        ("flags", N::Null),
+                        ("align", N::Null),
+                        ("annotations", N::Null),
+                    ],
+                    w,
+                )
+            }
+            kind @ (MetadataTag::GlobalVar | MetadataTag::GlobalVarLocal) => {
+                let extra = self.metadata_extra_data::<MetadataGlobalVar>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    DistinctBang,
+                    S::DIGlobalVariable,
+                    &[
+                        ("name", N::StringOptional(extra.name)),
+                        ("linkageName", N::StringOptional(extra.linkage_name)),
+                        ("scope", N::MetadataOptional(extra.scope)),
+                        ("file", N::MetadataOptional(extra.file)),
+                        ("line", N::Int(extra.line as u64)),
+                        ("type", N::MetadataOptional(extra.ty)),
+                        (
+                            "isLocal",
+                            N::Bool(match kind {
+                                MetadataTag::GlobalVar => false,
+                                MetadataTag::GlobalVarLocal => true,
+                                _ => unreachable!(),
+                            }),
+                        ),
+                        ("isDefinition", N::Bool(true)),
+                        ("declaration", N::Null),
+                        ("templateParams", N::Null),
+                        ("align", N::Null),
+                        ("annotations", N::Null),
+                    ],
+                    w,
+                )
+            }
+            MetadataTag::GlobalVarExpression => {
+                let extra =
+                    self.metadata_extra_data::<MetadataGlobalVarExpression>(metadata_item.data);
+                metadata_formatter.specialized(
+                    self,
+                    Bang,
+                    S::DIGlobalVariableExpression,
+                    &[
+                        ("var", N::MetadataOptional(extra.variable)),
+                        ("expr", N::MetadataOptional(extra.expression)),
+                    ],
+                    w,
+                )
+            }
+        }
     }
 
     /// `isValidIdentifier`: whether `id` can be printed without quotes.
@@ -165,5 +1608,380 @@ mod tests {
             .only_percent()
         );
         assert!(!FormatFlags::default().only_percent());
+    }
+
+    fn builder() -> Builder {
+        let target = Target::x86_64_linux_gnu();
+        Builder::init(Options {
+            strip: false,
+            name: b"",
+            target: &target,
+        })
+    }
+
+    fn printed(b: &mut Builder) -> std::string::String {
+        let mut out = std::string::String::new();
+        b.print(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn print_module_header_and_asm() {
+        let target = Target::x86_64_linux_gnu();
+        let mut b = Builder::init(Options {
+            strip: false,
+            name: "a \"b\"\\c\u{e9}.gleam".as_bytes(),
+            target: &target,
+        });
+        b.target_triple = b.string(b"x86_64-unknown-linux-gnu");
+        let layout = b.string(b"e-m:e-i64:64");
+        b.data_layout = DataLayout::parse_string(layout, &mut b);
+        b.finish_module_asm(b"one\n\n  \"two\"\n".to_vec());
+        assert_eq!(
+            printed(&mut b),
+            "; ModuleID = 'a \"b\"\\c\u{e9}.gleam'\n\
+             source_filename = \"a \\22b\\22\\\\c\\C3\\A9.gleam\"\n\
+             target datalayout = \"e-m:e-i64:64\"\n\
+             target triple = \"x86_64-unknown-linux-gnu\"\n\
+             \n\
+             module asm \"one\"\n\
+             module asm \"  \\22two\\22\"\n"
+        );
+    }
+
+    #[test]
+    fn print_empty_module() {
+        let mut b = builder();
+        b.target_triple = String::NONE;
+        b.data_layout.string_repr = String::NONE;
+        assert_eq!(printed(&mut b), "");
+    }
+
+    #[test]
+    fn print_debug_metadata_nodes() {
+        let mut b = builder();
+        b.target_triple = String::NONE;
+        b.data_layout.string_repr = String::NONE;
+        let a_gleam = b.metadata_string(b"a.gleam");
+        let src = b.metadata_string(b"/src");
+        let file = b.debug_file(Some(a_gleam), Some(src));
+        let b_gleam = b.metadata_string(b"b.gleam");
+        let file_no_dir = b.debug_file(Some(b_gleam), None);
+        let int_name = b.metadata_string(b"Int");
+        let int_ty = b.debug_signed_type(Some(int_name), 64);
+        let anon = b.debug_unsigned_type(None, 8);
+        let types = b.metadata_tuple(&[int_ty, anon]);
+        let sub = b.debug_subroutine_type(Some(types));
+        let sub_null = b.debug_subroutine_type(None);
+        let block = b.debug_lexical_block(Some(file), Some(file), 2, 3);
+        let loc = b.debug_location(4, 5, block, None);
+        let range = b.debug_subrange(None, None);
+        let fwd = b.debug_forward_reference();
+        let resolved = b.metadata_tuple(&[file_no_dir]);
+        b.resolve_debug_forward_reference(fwd, resolved);
+        let name = b.string(b"things");
+        b.add_named_metadata(name, &[sub, sub_null, loc, range, fwd]);
+        assert_eq!(
+            printed(&mut b),
+            "!things = !{!0, !1, !2, !3, !4}\n\
+             \n\
+             !0 = !DISubroutineType(types: !5)\n\
+             !1 = !DISubroutineType()\n\
+             !2 = !DILocation(line: 4, column: 5, scope: !6, isImplicitCode: false)\n\
+             !3 = !DISubrange()\n\
+             !4 = !{!7}\n\
+             !5 = !{!8, !9}\n\
+             !6 = distinct !DILexicalBlock(scope: !10, file: !10, line: 2, column: 3)\n\
+             !7 = !DIFile(filename: \"b.gleam\")\n\
+             !8 = !DIBasicType(name: \"Int\", size: 64, encoding: DW_ATE_signed)\n\
+             !9 = !DIBasicType(size: 8, encoding: DW_ATE_unsigned)\n\
+             !10 = !DIFile(filename: \"a.gleam\", directory: \"/src\")\n"
+        );
+    }
+
+    #[test]
+    fn type_format_modes() {
+        let mut b = builder();
+        let i7 = b.int_type(7);
+        let ptr1 = b.ptr_type(AddrSpace(1));
+        let v4i32 = b.vector_type(TypeVectorKind::Normal, 4, Type::I32);
+        let nxv2f64 = b.vector_type(TypeVectorKind::Scalable, 2, Type::DOUBLE);
+        let a3i8 = b.array_type(3, Type::I8);
+        let large = b.array_type(1 << 33, Type::I8);
+        let st = b.struct_type(TypeStructureKind::Normal, &[Type::I8, Type::I32]);
+        let packed = b.struct_type(TypeStructureKind::Packed, &[Type::I8]);
+        let empty = b.struct_type(TypeStructureKind::Normal, &[]);
+        let vararg = b.fn_type(Type::I32, &[Type::PTR], TypeFunctionKind::Vararg);
+        let only_varargs = b.fn_type(Type::VOID, &[], TypeFunctionKind::Vararg);
+        let normal = b.fn_type(Type::VOID, &[i7, st], TypeFunctionKind::Normal);
+        let fmt = |b: &Builder, ty: Type, mode: TypeFormatDataMode| ty.fmt(b, mode).to_string();
+        use TypeFormatDataMode::{Default, Gt, Lt, M, Percent};
+        for (ty, expected) in [
+            (Type::I32, "i32"),
+            (Type::PTR_ADDRSPACE_4, "ptr addrspace(4)"),
+            (i7, "i7"),
+            (ptr1, "ptr addrspace(1)"),
+            (v4i32, "<4 x i32>"),
+            (nxv2f64, "<vscale x 2 x double>"),
+            (a3i8, "[3 x i8]"),
+            (large, "[8589934592 x i8]"),
+            (st, "{ i8, i32 }"),
+            (packed, "<{ i8 }>"),
+            (empty, "{  }"),
+            (vararg, "i32 (ptr, ...)"),
+            (only_varargs, "void (...)"),
+            (normal, "void (i7, { i8, i32 })"),
+        ] {
+            assert_eq!(fmt(&b, ty, Default), expected);
+            assert_eq!(fmt(&b, ty, Percent), expected);
+        }
+        assert_eq!(fmt(&b, vararg, Lt), "i32 ");
+        assert_eq!(fmt(&b, vararg, Gt), "(ptr, ...)");
+        for (ty, expected) in [
+            (Type::VOID, "isVoid"),
+            (Type::HALF, "f16"),
+            (Type::BFLOAT, "bf16"),
+            (Type::X86_FP80, "f80"),
+            (Type::PPC_FP128, "ppcf128"),
+            (Type::METADATA, "Metadata"),
+            (Type::I32, "i32"),
+            (ptr1, "p1"),
+            (v4i32, "v4i32"),
+            (nxv2f64, "nxv2f64"),
+            (a3i8, "a3i8"),
+            (large, "a8589934592i8"),
+            (st, "sl_i8i32s"),
+            (vararg, "f_i32p0varargf"),
+            (normal, "f_isVoidi7sl_i8i32sf"),
+        ] {
+            assert_eq!(fmt(&b, ty, M), expected);
+        }
+    }
+
+    fn attribute_text(
+        b: &mut Builder,
+        attribute: Attribute,
+        pound: bool,
+        quote: bool,
+    ) -> std::string::String {
+        let index = b.attr(attribute);
+        index
+            .fmt(b, AttributeIndexFormatDataFlags { pound, quote })
+            .to_string()
+    }
+
+    #[test]
+    fn attribute_format() {
+        let mut b = builder();
+        let lazy = |bytes| AlignmentLazy::wrap(Alignment::from_byte_units(bytes));
+        let memory = |argmem, inaccessiblemem, other| {
+            Attribute::Memory(AttributeMemory {
+                argmem,
+                inaccessiblemem,
+                other,
+                _padding: 0,
+            })
+        };
+        use AttributeMemoryEffect::{None as NoEffect, Read};
+        let key = b.string(b"odd \"key\"");
+        let value = b.string(b"v");
+        let address = AttributeCapturesComponents {
+            address_is_null: true,
+            address: true,
+            ..AttributeCapturesComponents::NONE
+        };
+        for (attribute, expected) in [
+            (Attribute::Zeroext, " zeroext"),
+            (Attribute::Noinline, " noinline"),
+            (Attribute::Byval(Type::I32), " byval(i32)"),
+            (Attribute::Align(lazy(16)), " align 16"),
+            (
+                Attribute::DereferenceableOrNull(8),
+                " dereferenceable_or_null(8)",
+            ),
+            (Attribute::Alignstack(lazy(8)), " alignstack(8)"),
+            (Attribute::Uwtable(AttributeUwTable::Sync), " uwtable(sync)"),
+            (Attribute::Uwtable(AttributeUwTable::Async), " uwtable"),
+            (Attribute::Uwtable(AttributeUwTable::None), ""),
+            (memory(NoEffect, NoEffect, NoEffect), " memory(none)"),
+            (memory(Read, NoEffect, NoEffect), " memory(argmem: read)"),
+            (
+                memory(Read, NoEffect, Read),
+                " memory(read, inaccessiblemem: none)",
+            ),
+            (
+                Attribute::Allocsize(AttributeAllocSize {
+                    elem_size: 0,
+                    num_elems: AttributeAllocSize::NONE,
+                }),
+                " allocsize(0)",
+            ),
+            (
+                Attribute::Allocsize(AttributeAllocSize {
+                    elem_size: 0,
+                    num_elems: 1,
+                }),
+                " allocsize(0,1)",
+            ),
+            (
+                Attribute::VscaleRange(AttributeVScaleRange {
+                    min: Alignment::from_byte_units(1),
+                    max: Alignment::DEFAULT,
+                    _padding: 0,
+                }),
+                " vscale_range(1,0)",
+            ),
+            (
+                Attribute::Nofpclass(AttributeFpClass::NAN),
+                " nofpclass( nan)",
+            ),
+            (
+                Attribute::Nofpclass(AttributeFpClass {
+                    positive_zero: true,
+                    negative_zero: true,
+                    positive_infinity: true,
+                    negative_infinity: true,
+                    ..AttributeFpClass::default()
+                }),
+                " nofpclass( infzero)",
+            ),
+            (
+                Attribute::Allockind(AttributeAllocKind {
+                    alloc: true,
+                    realloc: false,
+                    free: false,
+                    uninitialized: true,
+                    zeroed: false,
+                    aligned: false,
+                    _padding: 0,
+                }),
+                " allockind(\",allocuninitialized\")",
+            ),
+            (
+                Attribute::Captures(AttributeCaptures::NONE),
+                " captures(none)",
+            ),
+            (
+                Attribute::Captures(AttributeCaptures {
+                    other: AttributeCapturesComponents::NONE,
+                    ret: address,
+                    _padding: 0,
+                }),
+                " captures(ret: address)",
+            ),
+            (
+                Attribute::Captures(AttributeCaptures {
+                    other: AttributeCapturesComponents::ALL,
+                    ret: AttributeCapturesComponents::ALL,
+                    _padding: 0,
+                }),
+                " captures(address, provenance, ret: address, provenance)",
+            ),
+            (Attribute::String(AttributeString { kind: key, value }), ""),
+        ] {
+            assert_eq!(attribute_text(&mut b, attribute, false, false), expected);
+        }
+        assert_eq!(
+            attribute_text(&mut b, Attribute::Alignstack(lazy(8)), true, false),
+            " alignstack=8"
+        );
+        assert_eq!(
+            attribute_text(
+                &mut b,
+                Attribute::String(AttributeString { kind: key, value }),
+                false,
+                true
+            ),
+            " \"odd \\22key\\22\"=\"v\""
+        );
+        assert_eq!(
+            attribute_text(
+                &mut b,
+                Attribute::String(AttributeString {
+                    kind: key,
+                    value: String::EMPTY
+                }),
+                false,
+                true
+            ),
+            " \"odd \\22key\\22\""
+        );
+    }
+
+    #[test]
+    fn constant_format_without_types() {
+        let mut b = builder();
+        let none = FormatFlags::default();
+        let space = FormatFlags {
+            space: true,
+            ..FormatFlags::default()
+        };
+        let comma = FormatFlags {
+            comma: true,
+            ..FormatFlags::default()
+        };
+        let text = |b: &mut Builder, c: Constant, flags| c.fmt(b, flags).to_string();
+        let big = num_bigint::BigInt::from(1) << 100u32;
+        let i128_ty = Type::I128;
+        let cases = [
+            (Constant::FALSE, "false"),
+            (Constant::ZERO, "0"),
+            (Constant::NONE, "none"),
+            (b.int_const(Type::I32, -5), "-5"),
+            (
+                b.big_int_const(i128_ty, &big),
+                "1267650600228229401496703205376",
+            ),
+            (
+                b.big_int_const(i128_ty, &-big.clone()),
+                "-1267650600228229401496703205376",
+            ),
+            (b.half_const(0x3c00), "0xH3C00"),
+            (b.bfloat_const(1.5), "0xR3FC0"),
+            (b.float_const(0.1), "0x3FB99999A0000000"),
+            (b.float_const(-1234.5), "0xC0934A0000000000"),
+            (b.float_const(-0.0), "0x8000000000000000"),
+            (b.float_const(f32::INFINITY), "0x7FF0000000000000"),
+            (
+                b.float_const(f32::from_bits(0x7fc0_1234)),
+                "0x7FF8024680000000",
+            ),
+            (
+                b.float_const(f32::from_bits(0x7f80_0001)),
+                "0x7FF0000020000000",
+            ),
+            (b.float_const(f32::from_bits(1)), "0x36A0000000000000"),
+            (
+                b.float_const(f32::from_bits(0x0040_0000)),
+                "0x3800000000000000",
+            ),
+            (
+                b.float_const(f32::from_bits(0x7f7f_ffff)),
+                "0x47EFFFFFE0000000",
+            ),
+            (b.double_const(1.0), "0x3FF0000000000000"),
+            (
+                b.fp128_const(0x3fff_0000_0000_0000_0000_0000_0000_0000),
+                "0xL00000000000000003FFF000000000000",
+            ),
+            (
+                b.x86_fp80_const(0x3fff_8000_0000_0000_0000),
+                "0xK3FFF8000000000000000",
+            ),
+            (b.null_const(Type::PTR), "null"),
+            (b.undef_const(Type::I8), "undef"),
+            (b.poison_const(Type::I8), "poison"),
+        ];
+        for (constant, expected) in cases {
+            assert_eq!(text(&mut b, constant, none), expected);
+        }
+        let s = b.string(b"hi\n\"");
+        let string = b.string_const(s);
+        assert_eq!(text(&mut b, string, none), "c\"hi\\0A\\22\"");
+        let five = b.int_const(Type::I32, 5);
+        assert_eq!(text(&mut b, five, space), " 5");
+        assert_eq!(text(&mut b, five, comma), ",5");
+        assert_eq!(text(&mut b, Constant::NO_INIT, space), "");
+        assert_eq!(text(&mut b, Constant::NO_INIT, comma), "");
     }
 }
