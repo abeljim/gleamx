@@ -23,6 +23,10 @@ pub fn take_two(x: Int) -> Int {
 import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
 
 export function twice(f, x) {
+  return f(f(x));
+}
+
+export function twice$effects(f, x) {
   return effectBind(f(x), (_effect0) => { return f(_effect0); });
 }
 

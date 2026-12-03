@@ -41,3 +41,30 @@ export function go(f) {
     })(),
   );
 }
+
+export function go$effects(f) {
+  let _block;
+  throw makeError(
+    "panic",
+    FILEPATH,
+    "my/mod",
+    3,
+    "go$effects",
+    "`panic` expression evaluated.",
+    {}
+  )
+  let boop = _block;
+  return f(
+    (() => {
+      throw makeError(
+        "panic",
+        FILEPATH,
+        "my/mod",
+        4,
+        "go$effects",
+        "`panic` expression evaluated.",
+        {}
+      )
+    })(),
+  );
+}

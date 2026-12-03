@@ -709,6 +709,7 @@ fn find_node_module_select() {
             documentation: None,
             field_map: None,
             purity: Purity::Pure,
+            effectful_copy: false,
         },
     };
 

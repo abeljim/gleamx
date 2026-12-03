@@ -105,6 +105,22 @@ pub fn is_total(row: &Arc<Type>) -> bool {
     flatten(row).is_total()
 }
 
+/// Whether a row is a bare variable: code with these effects performs only
+/// what its callers let it, and is total when they are.
+pub fn is_polymorphic(row: &Arc<Type>) -> bool {
+    let row = flatten(row);
+    row.labels.is_empty() && row.tail.is_some()
+}
+
+/// Whether a row is total once the variables in `total_variables` are taken
+/// to be the empty row.
+pub fn is_total_given(row: &Arc<Type>, total_variables: &HashSet<u64>) -> bool {
+    let row = flatten(row);
+    row.labels.is_empty()
+        && row.tail_id().is_none_or(|id| total_variables.contains(&id))
+        && (row.tail.is_none() || row.tail_id().is_some())
+}
+
 fn variable_id(type_: &Arc<Type>) -> Option<u64> {
     match type_.deref() {
         Type::Var { type_ } => match type_.borrow().deref() {

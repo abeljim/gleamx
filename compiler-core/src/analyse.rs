@@ -827,6 +827,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             location,
             implementations,
             purity,
+            effectful_copy: false,
         };
 
         environment.insert_variable(
@@ -1804,6 +1805,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 location: *location,
                 implementations,
                 purity: Purity::Impure,
+                effectful_copy: false,
             };
             environment.references.register_value(
                 name.clone(),
@@ -2049,6 +2051,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             location: *location,
             implementations: *implementations,
             purity: *purity,
+            effectful_copy: false,
         };
         environment.insert_variable(
             name.clone(),
@@ -2326,6 +2329,9 @@ fn generalise_function(
     // can only ever be the empty row, so we close it before generalising.
     type_::effects::close_function_effects(&type_);
     let type_ = type_::generalise(type_);
+    let effectful_copy = type_
+        .fn_effects()
+        .is_some_and(|effects| type_::effects::is_polymorphic(&effects));
 
     // Insert the function into the module's interface
     let variant = ValueConstructorVariant::ModuleFn {
@@ -2343,6 +2349,7 @@ fn generalise_function(
         location,
         implementations,
         purity,
+        effectful_copy,
     };
     environment.insert_variable(
         name.clone(),

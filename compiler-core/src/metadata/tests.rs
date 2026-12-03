@@ -529,6 +529,7 @@ fn module_fn_value() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::Pure,
+                    effectful_copy: false,
                 },
             },
         )]
@@ -583,6 +584,7 @@ fn deprecated_module_fn_value() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::Pure,
+                    effectful_copy: false,
                 },
             },
         )]
@@ -635,6 +637,7 @@ fn private_module_fn_value() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::Pure,
+                    effectful_copy: false,
                 },
             },
         )]
@@ -689,6 +692,7 @@ fn module_fn_value_regression() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::TrustedPure,
+                    effectful_copy: false,
                 },
             },
         )]
@@ -742,6 +746,7 @@ fn module_fn_value_with_field_map() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::Pure,
+                    effectful_copy: false,
                 },
             },
         )]
@@ -1503,6 +1508,7 @@ fn module_fn_value_with_external_implementations() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::Impure,
+                    effectful_copy: false,
                 },
             },
         )]
@@ -1639,6 +1645,7 @@ fn internal_module_fn() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::Unknown,
+                    effectful_copy: false,
                 },
             },
         )]
@@ -1697,6 +1704,7 @@ fn internal_annotated_module_fn() {
                         can_run_on_javascript: true,
                     },
                     purity: Purity::Impure,
+                    effectful_copy: false,
                 },
             },
         )]

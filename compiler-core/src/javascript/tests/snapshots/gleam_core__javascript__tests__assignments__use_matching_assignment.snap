@@ -17,6 +17,10 @@ function fun(f) {
   return f([2, 4]);
 }
 
+function fun$effects(f) {
+  return f([2, 4]);
+}
+
 export function go() {
   return fun(
     (_use0) => {

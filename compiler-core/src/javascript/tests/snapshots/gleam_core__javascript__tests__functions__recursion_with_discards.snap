@@ -12,6 +12,15 @@ pub fn main(f, _) {
 ----- COMPILED JAVASCRIPT
 import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
 
-export function main(f, _) {
-  return effectBind(f(), (_) => { return main(f, 1); });
+export function main(loop$f, _) {
+  while (true) {
+    let f = loop$f;
+    f();
+    loop$f = f;
+    1;
+  }
+}
+
+export function main$effects(f, _) {
+  return effectBind(f(), (_) => { return main$effects(f, 1); });
 }

@@ -8,10 +8,14 @@ pub fn main(wibble, a) { wibble(a() / 3) }
 ----- COMPILED ERLANG
 -module(my@mod).
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
--export([main/2]).
+-export([main/2, 'main$effects'/2]).
 
 -spec main(fun((integer()) -> O), fun(() -> integer())) -> O.
 main(Wibble, A) ->
+    Wibble(A() div 3).
+
+-spec 'main$effects'(fun((integer()) -> O), fun(() -> integer())) -> O.
+'main$effects'(Wibble, A) ->
     gleamx@bind(gleamx@bind(A(), fun(Gleamx@effect1) ->
         Gleamx@effect1 div 3
     end), fun(Gleamx@effect0) ->

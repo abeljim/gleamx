@@ -17,6 +17,18 @@ pub fn go(x) {
 import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
 
 export function go(x) {
+  let _block;
+  let $ = x();
+  if ($) {
+    _block = 1;
+  } else {
+    _block = 0;
+  }
+  let y = _block;
+  return y;
+}
+
+export function go$effects(x) {
   return effectBind(effectBind(x(), (_effect1) => {
     if (_effect1) {
       return 1;

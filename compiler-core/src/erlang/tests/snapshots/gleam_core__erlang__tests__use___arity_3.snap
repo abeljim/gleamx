@@ -22,6 +22,11 @@ fn trip(x, y, f) {
 
 -spec trip(K, L, fun(() -> Q)) -> {K, L, Q}.
 trip(X, Y, F) ->
+    Z = F(),
+    {X, Y, Z}.
+
+-spec 'trip$effects'(K, L, fun(() -> Q)) -> {K, L, Q}.
+'trip$effects'(X, Y, F) ->
     gleamx@bind(F(), fun(Gleamx@effect0) ->
         Z = Gleamx@effect0,
         {X, Y, Z}

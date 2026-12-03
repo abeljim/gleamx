@@ -20,13 +20,17 @@ pub fn main() {
 ----- COMPILED ERLANG
 -module(my@mod).
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
--export([factory/2, main/0]).
+-export([factory/2, 'factory$effects'/2, main/0]).
 -export_type([box/0]).
 
 -type box() :: {box, integer()}.
 
 -spec factory(fun((J) -> Q), J) -> Q.
 factory(F, I) ->
+    F(I).
+
+-spec 'factory$effects'(fun((J) -> Q), J) -> Q.
+'factory$effects'(F, I) ->
     F(I).
 
 -spec main() -> box().

@@ -877,6 +877,9 @@ pub enum ValueConstructorVariant {
         external_erlang: Option<(EcoString, EcoString)>,
         external_javascript: Option<(EcoString, EcoString)>,
         purity: Purity,
+        /// Whether the function is effect-polymorphic, in which case it is
+        /// compiled twice: see "Two copies" in `EFFECTS.md`.
+        effectful_copy: bool,
     },
 
     /// A constructor for a custom type
@@ -939,6 +942,7 @@ impl ValueConstructorVariant {
                 location: *location,
                 field_map: None,
                 purity: Purity::Impure,
+                effectful_copy: false,
             },
 
             Self::ModuleFn {
@@ -950,6 +954,7 @@ impl ValueConstructorVariant {
                 external_erlang,
                 external_javascript,
                 purity,
+                effectful_copy,
                 ..
             } => ModuleValueConstructor::Fn {
                 name: name.clone(),
@@ -960,6 +965,7 @@ impl ValueConstructorVariant {
                 location: *location,
                 field_map: field_map.clone(),
                 purity: *purity,
+                effectful_copy: *effectful_copy,
             },
         }
     }
@@ -1078,6 +1084,8 @@ pub enum ModuleValueConstructor {
         field_map: Option<FieldMap>,
         documentation: Option<EcoString>,
         purity: Purity,
+        /// See `ValueConstructorVariant::ModuleFn`.
+        effectful_copy: bool,
     },
 
     Constant {

@@ -8,10 +8,24 @@ pub fn main(a, b) { a() /. b }
 ----- COMPILED ERLANG
 -module(my@mod).
 -compile([no_auto_import, nowarn_ignored, nowarn_unused_vars, nowarn_unused_function, nowarn_nomatch, inline]).
--export([main/2]).
+-export([main/2, 'main$effects'/2]).
 
 -spec main(fun(() -> float()), float()) -> float().
 main(A, B) ->
+    _value = A(),
+    case B of
+        +0.0 ->
+            +0.0;
+
+        -0.0 ->
+            -0.0;
+
+        _value@1 ->
+            _value / _value@1
+    end.
+
+-spec 'main$effects'(fun(() -> float()), float()) -> float().
+'main$effects'(A, B) ->
     gleamx@bind(A(), fun(Gleamx@effect0) ->
         case B of
             +0.0 ->

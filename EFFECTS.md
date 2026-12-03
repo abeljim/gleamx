@@ -209,6 +209,27 @@ or lambda whose effect row is not the closed empty row:
 Back ends implement only `EffectBind`, `Perform` and `Handle`, plus the runtime
 helpers (inlined per module on Erlang like `echo`, in the prelude on JS).
 
+### Two copies
+
+A function whose effects are just a variable, such as
+`list.fold : fn(List(a), b, fn(b, a) -> b uses e) -> b uses e`, is
+effect-polymorphic: it performs effects only when its caller passes a callback
+that does. Such functions are compiled twice:
+
+- `fold`, the direct copy, is lowered as if `e` were `{}`. It is exactly the
+  code upstream Gleam produces, including JavaScript's self tail-call loop.
+- `fold$effects`, the effectful copy, is lowered as usual.
+
+The function's value constructor records `effectful_copy: true`. Each
+reference to it, whether a call or a value, picks `fold` when its effects are
+total where it is used and `fold$effects` otherwise. Inside the direct copy the
+function's own effect variable counts as total, so its calls to other
+polymorphic functions use their direct copies too. On JavaScript, unqualified
+imports of a function whose effectful copy is used also import that copy.
+
+Existing higher-order Gleam code therefore runs exactly as before; only code
+that actually passes effectful callbacks pays for effects.
+
 ## Status
 
 Working on both targets (see `test/effects`, run with `test/effects/run.sh`):
@@ -219,12 +240,8 @@ ordinary higher-order Gleam functions.
 
 ### Known limitations
 
-- **Effect-polymorphic code is slower.** Any function that calls a callback
-  of unknown effect, such as `list.map`, is compiled in effect-aware form even
-  when every caller passes a total function. Existing higher-order code pays a
-  closure allocation per callback call. The planned fix is to compile such
-  functions twice and call the direct-style copy when the effect is known to
-  be total.
+- **Compiled code is larger.** Every effect-polymorphic function has two
+  copies, and every module using effects carries the Erlang runtime helpers.
 - **No tail-resumptive fast path.** A clause such as `ask(resume) ->
   resume(42)` still goes through the general yield and resume machinery.
   Detecting clauses that end by calling the continuation would let them run

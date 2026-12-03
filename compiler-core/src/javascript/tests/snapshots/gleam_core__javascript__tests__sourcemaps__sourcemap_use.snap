@@ -18,12 +18,16 @@ expression: "\nfn add_3_to_result(i, f) {\n    f(i) + 3\n}\n\npub fn go(x) {\n  
 1 |import { effectPerform, effectBind, effectHandle } from "../gleam.mjs";
 2 |
 3 |function add_3_to_result(i, f) {
-4 |  return effectBind(f(i), (_effect0) => { return _effect0 + 3; });
+4 |  return f(i) + 3;
 5 |}
 6 |
-7 |export function go(x) {
-8 |  return add_3_to_result(1, (a) => { return a + 2; });
+7 |function add_3_to_result$effects(i, f) {
+8 |  return effectBind(f(i), (_effect0) => { return _effect0 + 3; });
 9 |}
+10 |
+11 |export function go(x) {
+12 |  return add_3_to_result(1, (a) => { return a + 2; });
+13 |}
 
 ----- SOURCE MAP
 File: my/mod.mjs
@@ -42,6 +46,34 @@ fn add_3_to_result(i, f) {
     
 ⏷
 function add_3_to_result(i, f) {
+  
+----- 
+f(
+⏷
+return f(
+----- 
+i) + 
+⏷
+i) + 
+----- 
+3
+}
+⏷
+3;
+}
+----- 
+
+
+
+⏷
+
+
+
+----- 
+fn add_3_to_result(i, f) {
+    
+⏷
+function add_3_to_result$effects(i, f) {
   
 ----- 
 f(

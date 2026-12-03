@@ -26,7 +26,11 @@
 //! Functions that are total are left as they are, apart from any effectful
 //! anonymous functions or handlers they contain.
 
-use std::{borrow::Cow, collections::VecDeque, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+};
 
 use ecow::{EcoString, eco_format};
 use src_span::SrcSpan;
@@ -35,13 +39,14 @@ use vec1::Vec1;
 use crate::{
     ast::{
         Arg, ArgNames, Assignment, AssignmentKind, BinOp, Clause, ClauseGuard, FunctionLiteralKind,
-        Pattern, PipelineAssignmentKind, Statement, TypeAst, TypedArg, TypedExpr, TypedModule,
-        TypedOperationClause, TypedReturnClause, TypedStatement,
+        Pattern, PipelineAssignmentKind, Statement, TypeAst, TypedArg, TypedExpr, TypedFunction,
+        TypedModule, TypedOperationClause, TypedReturnClause, TypedStatement, UnqualifiedImport,
         visit::{self, Visit},
     },
     exhaustiveness::CompiledCase,
     type_::{
-        Type, ValueConstructor, effects, error::VariableOrigin, expression::Purity, fn_with_effects,
+        ModuleValueConstructor, Type, ValueConstructor, ValueConstructorVariant, effects,
+        error::VariableOrigin, expression::Purity, fn_with_effects,
     },
 };
 
@@ -84,7 +89,7 @@ fn needs_lowering(module: &TypedModule) -> bool {
         ) {
             if type_
                 .fn_effects()
-                .is_some_and(|effects| may_yield(&effects))
+                .is_some_and(|effects| may_yield(&effects, &HashSet::new()))
             {
                 self.found = true;
             }
@@ -115,7 +120,7 @@ fn needs_lowering(module: &TypedModule) -> bool {
         .definitions
         .functions
         .iter()
-        .any(|function| !function.body.is_empty() && may_yield(&function.effects))
+        .any(|function| !function.body.is_empty() && may_yield(&function.effects, &HashSet::new()))
     {
         return true;
     }
@@ -130,50 +135,345 @@ fn needs_lowering(module: &TypedModule) -> bool {
 }
 
 /// Lower every function in a module that may perform effects.
+///
+/// An effect-polymorphic function, one whose effects are just a variable
+/// such as `list.map`, is compiled twice. The direct copy keeps the function's
+/// name and assumes the variable is the empty row, so it is the same code
+/// plain Gleam would produce. The effectful copy, named with
+/// `EFFECTFUL_SUFFIX`, handles yields. Each reference to such a function
+/// picks the copy that matches its effects where it is used.
 pub fn lower_module(module: &mut TypedModule) {
-    for function in &mut module.definitions.functions {
+    let module_name = module.name.clone();
+    let local_copies: HashSet<EcoString> = module
+        .type_info
+        .values
+        .iter()
+        .filter(|(_, value)| {
+            matches!(
+                &value.variant,
+                ValueConstructorVariant::ModuleFn {
+                    effectful_copy: true,
+                    module,
+                    ..
+                } if *module == module_name
+            )
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+
+    let mut imports = vec![];
+    let functions = std::mem::take(&mut module.definitions.functions);
+    for function in functions {
         if function.body.is_empty() {
+            module.definitions.functions.push(function);
             continue;
         }
-        let mut lowerer = Lowerer {
-            next_variable: 0,
-            effects: function.effects.clone(),
-        };
-        let body = std::mem::take(&mut function.body);
-        function.body = if may_yield(&function.effects) {
-            lowerer.statements(body)
+        let name = function
+            .name
+            .as_ref()
+            .map(|(_, name)| name.clone())
+            .unwrap_or_default();
+
+        if local_copies.contains(&name) {
+            let own_variable = effects::flatten(&function.effects).tail_id();
+            let mut effectful = function.clone();
+            if let Some((location, _)) = effectful.name {
+                effectful.name = Some((location, effectful_name(&name)));
+            }
+            let direct = lower_function(
+                function,
+                own_variable.into_iter().collect(),
+                &module_name,
+                &local_copies,
+                &mut imports,
+            );
+            let effectful = lower_function(
+                effectful,
+                HashSet::new(),
+                &module_name,
+                &local_copies,
+                &mut imports,
+            );
+            module.definitions.functions.push(direct);
+            module.definitions.functions.push(effectful);
         } else {
-            body.into_iter()
-                .map(|statement| lowerer.nested_statement(statement))
-                .collect()
+            module.definitions.functions.push(lower_function(
+                function,
+                HashSet::new(),
+                &module_name,
+                &local_copies,
+                &mut imports,
+            ));
+        }
+    }
+
+    add_effectful_imports(module, imports);
+}
+
+/// Functions that are effect-polymorphic also exist under this name, in their
+/// effectful form.
+pub const EFFECTFUL_SUFFIX: &str = "$effects";
+
+fn effectful_name(name: &str) -> EcoString {
+    eco_format!("{name}{EFFECTFUL_SUFFIX}")
+}
+
+fn lower_function(
+    mut function: TypedFunction,
+    total_variables: HashSet<u64>,
+    module_name: &EcoString,
+    local_copies: &HashSet<EcoString>,
+    imports: &mut Vec<EffectfulImport>,
+) -> TypedFunction {
+    let mut lowerer = Lowerer {
+        next_variable: 0,
+        effects: function.effects.clone(),
+        total_variables,
+    };
+    let body = std::mem::take(&mut function.body);
+    let mut body = if may_yield(&function.effects, &lowerer.total_variables) {
+        lowerer.statements(body)
+    } else {
+        body.into_iter()
+            .map(|statement| lowerer.nested_statement(statement))
+            .collect()
+    };
+
+    let mut references = References {
+        total_variables: &lowerer.total_variables,
+        module_name,
+        local_copies,
+        imports,
+    };
+    for statement in &mut body {
+        references.statement(statement);
+    }
+    function.body = body;
+    function
+}
+
+/// An unqualified import of a function whose effectful copy is used, which
+/// the JavaScript back end needs to import too.
+struct EffectfulImport {
+    module: EcoString,
+    name: EcoString,
+    alias: EcoString,
+}
+
+fn add_effectful_imports(module: &mut TypedModule, imports: Vec<EffectfulImport>) {
+    for EffectfulImport {
+        module: imported_module,
+        name,
+        alias,
+    } in imports
+    {
+        let Some(import) = module
+            .definitions
+            .imports
+            .iter_mut()
+            .find(|import| import.module == imported_module)
+        else {
+            continue;
         };
+        let name = effectful_name(&name);
+        let as_name = (alias != name).then(|| effectful_name(&alias));
+        let already_imported = import
+            .unqualified_values
+            .iter()
+            .any(|existing| existing.name == name && existing.as_name == as_name);
+        if !already_imported {
+            import.unqualified_values.push(UnqualifiedImport {
+                name,
+                location: SrcSpan::default(),
+                name_position: 0,
+                as_name,
+            });
+        }
     }
 }
 
-/// Whether code with these effects may yield to a handler.
-pub fn may_yield(effects: &Arc<Type>) -> bool {
-    !effects::is_total(effects)
+/// Points each reference to an effect-polymorphic function at the copy that
+/// matches its effects.
+struct References<'a> {
+    total_variables: &'a HashSet<u64>,
+    module_name: &'a EcoString,
+    local_copies: &'a HashSet<EcoString>,
+    imports: &'a mut Vec<EffectfulImport>,
 }
 
-fn call_may_yield(fun: &TypedExpr) -> bool {
+impl References<'_> {
+    fn needs_effectful_copy(&self, type_: &Arc<Type>) -> bool {
+        type_
+            .fn_effects()
+            .is_some_and(|effects| may_yield(&effects, self.total_variables))
+    }
+
+    fn expression(&mut self, expression: &mut TypedExpr) {
+        match expression {
+            TypedExpr::Var {
+                name, constructor, ..
+            } => {
+                let needs_effectful_copy = self.needs_effectful_copy(&constructor.type_);
+                if let ValueConstructorVariant::ModuleFn {
+                    name: function_name,
+                    module,
+                    effectful_copy,
+                    ..
+                } = &mut constructor.variant
+                {
+                    let has_copy = if module == self.module_name {
+                        self.local_copies.contains(function_name)
+                    } else {
+                        *effectful_copy
+                    };
+                    if has_copy && needs_effectful_copy {
+                        if module != self.module_name {
+                            self.imports.push(EffectfulImport {
+                                module: module.clone(),
+                                name: function_name.clone(),
+                                alias: name.clone(),
+                            });
+                        }
+                        *function_name = effectful_name(function_name);
+                        *name = effectful_name(name);
+                    }
+                }
+            }
+
+            TypedExpr::ModuleSelect {
+                label,
+                constructor:
+                    ModuleValueConstructor::Fn {
+                        name,
+                        effectful_copy: true,
+                        ..
+                    },
+                type_,
+                ..
+            } => {
+                if self.needs_effectful_copy(type_) {
+                    *name = effectful_name(name);
+                    *label = effectful_name(label);
+                }
+            }
+
+            TypedExpr::Block { statements, .. } => {
+                for statement in statements.iter_mut() {
+                    self.statement(statement);
+                }
+            }
+            TypedExpr::Fn { body, .. } => {
+                for statement in body.iter_mut() {
+                    self.statement(statement);
+                }
+            }
+            TypedExpr::Pipeline {
+                first_value,
+                assignments,
+                finally,
+                ..
+            } => {
+                self.expression(&mut first_value.value);
+                for (assignment, _) in assignments {
+                    self.expression(&mut assignment.value);
+                }
+                self.expression(finally);
+            }
+            TypedExpr::Case {
+                subjects, clauses, ..
+            } => {
+                for subject in subjects {
+                    self.expression(subject);
+                }
+                for clause in clauses {
+                    self.expression(&mut clause.then);
+                }
+            }
+            TypedExpr::Handle {
+                subject,
+                clauses,
+                return_clause,
+                ..
+            } => {
+                self.expression(subject);
+                for clause in clauses {
+                    self.expression(&mut clause.body);
+                }
+                if let Some(clause) = return_clause {
+                    self.expression(&mut clause.body);
+                }
+            }
+            TypedExpr::EffectBind {
+                value,
+                continuation,
+                ..
+            } => {
+                self.expression(value);
+                self.expression(continuation);
+            }
+            TypedExpr::RecordUpdate {
+                updated_record,
+                constructor,
+                arguments,
+                ..
+            } => {
+                self.expression(updated_record);
+                self.expression(constructor);
+                for argument in arguments {
+                    self.expression(&mut argument.value);
+                }
+            }
+            expression => {
+                for child in children_mut(expression) {
+                    self.expression(child);
+                }
+            }
+        }
+    }
+
+    fn statement(&mut self, statement: &mut TypedStatement) {
+        match statement {
+            Statement::Expression(expression) => self.expression(expression),
+            Statement::Assignment(assignment) => self.expression(&mut assignment.value),
+            Statement::Use(use_) => self.expression(&mut use_.call),
+            Statement::Assert(assert) => {
+                self.expression(&mut assert.value);
+                if let Some(message) = &mut assert.message {
+                    self.expression(message);
+                }
+            }
+        }
+    }
+}
+
+/// Whether code with these effects may yield to a handler, given that the
+/// variables in `total_variables` are the empty row.
+pub fn may_yield(effects: &Arc<Type>, total_variables: &HashSet<u64>) -> bool {
+    !effects::is_total_given(effects, total_variables)
+}
+
+fn call_may_yield(fun: &TypedExpr, total: &HashSet<u64>) -> bool {
     fun.type_()
         .fn_effects()
-        .is_some_and(|effects| may_yield(&effects))
+        .is_some_and(|effects| may_yield(&effects, total))
 }
 
 /// Whether evaluating an expression may produce a yield. Anonymous functions
 /// are not evaluated when they are created, so their bodies don't count.
-fn yields(expression: &TypedExpr) -> bool {
+fn yields(expression: &TypedExpr, total: &HashSet<u64>) -> bool {
+    let yields = |expression: &TypedExpr| yields(expression, total);
     match expression {
         TypedExpr::Call { fun, arguments, .. } => {
-            call_may_yield(fun)
+            call_may_yield(fun, total)
                 || yields(fun)
                 || arguments.iter().any(|argument| yields(&argument.value))
         }
-        TypedExpr::Handle { outer_effects, .. } => may_yield(outer_effects),
+        TypedExpr::Handle { outer_effects, .. } => may_yield(outer_effects, total),
         TypedExpr::Perform { .. } | TypedExpr::EffectBind { .. } => true,
         TypedExpr::Fn { .. } => false,
-        TypedExpr::Block { statements, .. } => statements.iter().any(statement_yields),
+        TypedExpr::Block { statements, .. } => statements
+            .iter()
+            .any(|statement| statement_yields(statement, total)),
         TypedExpr::Case {
             subjects, clauses, ..
         } => subjects.iter().any(yields) || clauses.iter().any(|clause| yields(&clause.then)),
@@ -193,7 +493,8 @@ fn yields(expression: &TypedExpr) -> bool {
     }
 }
 
-fn statement_yields(statement: &TypedStatement) -> bool {
+fn statement_yields(statement: &TypedStatement, total: &HashSet<u64>) -> bool {
+    let yields = |expression: &TypedExpr| yields(expression, total);
     match statement {
         Statement::Expression(expression) => yields(expression),
         Statement::Assignment(assignment) => yields(&assignment.value),
@@ -361,9 +662,15 @@ struct Lowerer {
     /// The effects of the function being lowered. Only used to give the
     /// generated continuations a sensible type.
     effects: Arc<Type>,
+    /// Effect variables taken to be the empty row in the copy being lowered.
+    total_variables: HashSet<u64>,
 }
 
 impl Lowerer {
+    fn yields(&self, expression: &TypedExpr) -> bool {
+        yields(expression, &self.total_variables)
+    }
+
     fn fresh_variable(&mut self, location: SrcSpan, type_: Arc<Type>) -> (EcoString, TypedExpr) {
         let name = eco_format!("{VARIABLE_PREFIX}{}", self.next_variable);
         self.next_variable += 1;
@@ -386,7 +693,7 @@ impl Lowerer {
                     output.push(Statement::Expression(self.expression(expression)));
                 }
 
-                Statement::Expression(expression) if yields(&expression) => {
+                Statement::Expression(expression) if self.yields(&expression) => {
                     let value = self.expression(expression);
                     let rest = self.statements(queue.drain(..).collect());
                     let location = value.location();
@@ -398,7 +705,7 @@ impl Lowerer {
                     output.push(Statement::Expression(self.nested(expression)));
                 }
 
-                Statement::Assignment(mut assignment) if yields(&assignment.value) => {
+                Statement::Assignment(mut assignment) if self.yields(&assignment.value) => {
                     let value = take(&mut assignment.value);
                     let location = value.location();
                     let type_ = value.type_();
@@ -416,7 +723,7 @@ impl Lowerer {
                     output.push(Statement::Assignment(assignment));
                 }
 
-                Statement::Assert(mut assert) if yields(&assert.value) => {
+                Statement::Assert(mut assert) if self.yields(&assert.value) => {
                     let value = take(&mut assert.value);
                     let location = value.location();
                     let type_ = value.type_();
@@ -442,7 +749,7 @@ impl Lowerer {
     /// Lower an expression in tail position: the result evaluates to either
     /// the expression's value or a yield.
     fn expression(&mut self, expression: TypedExpr) -> TypedExpr {
-        if !yields(&expression) {
+        if !self.yields(&expression) {
             return self.nested(expression);
         }
 
@@ -512,7 +819,9 @@ impl Lowerer {
                 left,
                 right,
                 ..
-            } if yields(&right) => self.short_circuit(location, type_, operator, *left, *right),
+            } if self.yields(&right) => {
+                self.short_circuit(location, type_, operator, *left, *right)
+            }
 
             TypedExpr::Handle {
                 location,
@@ -547,14 +856,14 @@ impl Lowerer {
     /// that may yield out into bindings, so the yield can be caught before
     /// the enclosing expression continues.
     fn atomize(&mut self, children: &mut [&mut TypedExpr], bindings: &mut Vec<Binding>) {
-        let last_yielding = children.iter().rposition(|child| yields(child));
+        let last_yielding = children.iter().rposition(|child| self.yields(child));
         for (index, child) in children.iter_mut().enumerate() {
             let value = take(child);
             match last_yielding {
                 Some(last) if index <= last && !is_trivial(&value) => {
                     let location = value.location();
                     let (name, variable) = self.fresh_variable(location, value.type_());
-                    let child_yields = yields(&value);
+                    let child_yields = self.yields(&value);
                     let value = if child_yields {
                         self.expression(value)
                     } else {
@@ -666,7 +975,7 @@ impl Lowerer {
     ) -> TypedExpr {
         let mut bindings = vec![];
         let mut left = left;
-        let left_yields = yields(&left);
+        let left_yields = self.yields(&left);
         let left_value = if left_yields {
             self.expression(take(&mut left))
         } else {
@@ -794,7 +1103,9 @@ impl Lowerer {
             } => {
                 let function_effects = type_.fn_effects();
                 let body = match function_effects {
-                    Some(function_effects) if may_yield(&function_effects) => {
+                    Some(function_effects)
+                        if may_yield(&function_effects, &self.total_variables) =>
+                    {
                         let outer = std::mem::replace(&mut self.effects, function_effects);
                         let body = self.statements(body.into_vec());
                         self.effects = outer;

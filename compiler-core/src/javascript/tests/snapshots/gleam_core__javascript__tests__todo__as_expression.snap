@@ -25,3 +25,22 @@ export function go(f) {
     })(),
   );
 }
+
+export function go$effects(f) {
+  let _block;
+  throw makeError(
+    "todo",
+    FILEPATH,
+    "my/mod",
+    3,
+    "go$effects",
+    "I should do this",
+    {}
+  )
+  let boop = _block;
+  return f(
+    (() => {
+      throw makeError("todo", FILEPATH, "my/mod", 4, "go$effects", "Boom", {})
+    })(),
+  );
+}

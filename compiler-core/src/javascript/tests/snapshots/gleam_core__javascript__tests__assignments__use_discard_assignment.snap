@@ -46,6 +46,10 @@ function fun(f) {
   return f(new Wibble(1));
 }
 
+function fun$effects(f) {
+  return f(new Wibble(1));
+}
+
 export function go() {
   return fun((_) => { return 1; });
 }

@@ -22,6 +22,11 @@ fn pair(x, f) {
 
 -spec pair(K, fun(() -> P)) -> {K, P}.
 pair(X, F) ->
+    Y = F(),
+    {X, Y}.
+
+-spec 'pair$effects'(K, fun(() -> P)) -> {K, P}.
+'pair$effects'(X, F) ->
     gleamx@bind(F(), fun(Gleamx@effect0) ->
         Y = Gleamx@effect0,
         {X, Y}

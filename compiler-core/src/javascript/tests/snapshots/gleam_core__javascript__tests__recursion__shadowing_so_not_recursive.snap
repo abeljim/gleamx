@@ -13,3 +13,7 @@ pub fn map(map) {
 export function map(map) {
   return map();
 }
+
+export function map$effects(map) {
+  return map();
+}

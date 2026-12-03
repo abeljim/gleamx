@@ -266,6 +266,7 @@ impl RemapIds {
                 external_erlang,
                 external_javascript,
                 purity,
+                effectful_copy,
             } => ValueConstructorVariant::ModuleFn {
                 name,
                 field_map,
@@ -277,6 +278,7 @@ impl RemapIds {
                 external_erlang,
                 external_javascript,
                 purity,
+                effectful_copy,
             },
             ValueConstructorVariant::Record {
                 name,

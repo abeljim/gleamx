@@ -32,6 +32,10 @@ function apply(arg, fun) {
   return fun(arg);
 }
 
+function apply$effects(arg, fun) {
+  return fun(arg);
+}
+
 export function main() {
   return apply(
     new Box(1),
