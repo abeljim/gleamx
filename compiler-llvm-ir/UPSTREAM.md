@@ -276,9 +276,9 @@ When a new Zig release (or a new Roc commit) changes the builder:
    `// zig: reference/<File>.zig:<line> <name> (Roc addition)` (update those
    line numbers too; `scripts/port_inventory.py` checks them). Regenerate
    `src/ir.rs` with `scripts/gen_ir.py oracle/reference/ir.zig`. Transcribe any
-   new oracle cases into `tests/golden_print.rs`, `tests/golden_inst.rs` or `tests/golden_misc.rs`
-   (instruction, intrinsic and combined cases), which compare `.ll` and
-   `.bc`, and run `tests/golden_bitcode/harness/run.sh diff <dir>` with
+   new oracle cases into `tests/golden_inst.rs` (instruction, intrinsic and
+   combined cases) or `tests/golden_misc.rs` / `tests/golden_print.rs` (the
+   rest), which compare `.ll` and `.bc`, and run `tests/golden_bitcode/harness/run.sh diff <dir>` with
    `TOBITCODE_DIFF_DIR=<dir> cargo test -p compiler-llvm-ir reference_dumps -- --ignored`,
    which checks `print` (against `tests/golden/<case>.ll`) and `to_bitcode`
    on every case. `cargo test -p compiler-llvm-ir`
