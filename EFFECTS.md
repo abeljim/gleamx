@@ -30,6 +30,12 @@ cargo install --path gleam-bin --locked   # installs ~/.cargo/bin/gleamx
 gleamx --version
 ```
 
+With Nix, the repository is a flake, which also works on NixOS:
+
+```sh
+nix profile install github:abeljim/gleamx/effects   # or: nix run github:abeljim/gleamx/effects -- --version
+```
+
 Use it exactly like `gleam`: `gleamx new`, `gleamx run`, `gleamx test`,
 `gleamx format`. To use the ported standard library and packages, depend on
 them by path; [gleamx_playground](https://github.com/abeljim/gleamx_playground)
