@@ -74,6 +74,25 @@ theorem noFail_switch (v : Var) (cs : List (RCheck × Decision)) (fb : Decision)
 
 /-! ## One switch step -/
 
+/-- A value of an inferred variant fails the check for any other variant. -/
+theorem unreachable_test {E : Env} {v : Var} {k : RCheck} {val : Value}
+    (hu : unreachable v k = true) (hty : HasType E val v.ty) : k.test val = false := by
+  unfold unreachable at hu
+  generalize v.ty = t at hu hty
+  cases t <;> cases k <;> simp at hu
+  cases hty
+  simp [RCheck.test]
+  omega
+
+theorem initialChoices_reachable {E : Env} {v : Var} {init : List Choice}
+    (hi : initialChoices E v.ty = some init) : ∀ ch ∈ init, unreachable v ch.check = false := by
+  intro ch hch
+  unfold unreachable
+  generalize v.ty = t at hi
+  cases t
+  case inferred n i => simp [initialChoices] at hi; subst hi; simp at hch; subst hch; simp
+  all_goals (cases ch.check <;> rfl)
+
 /-- Building a switch on `v` either fails, or evaluates to compiling one list
 of branches that means the same as the input and stays well-typed. -/
 theorem switchOn_spec {E : Env} {g : Guards} {s : List Value} (rec : List Branch → Decision)
@@ -99,12 +118,14 @@ theorem switchOn_spec {E : Env} {g : Guards} {s : List Value} (rec : List Branch
     rw [hinv.fallback]
     refine ⟨selectFallback_wt hwt, sim_selectFallback hv ?_, .inl rfl⟩
     intro b hb k b' hc
-    obtain ⟨ch, hch, rfl⟩ := hinv.covered b hb k b' hc
-    exact hnone ch hch
+    cases hu : unreachable v k
+    · obtain ⟨ch, hch, rfl⟩ := hinv.covered b hb k b' hc hu
+      exact hnone ch hch
+    · exact unreachable_test hu hty
   unfold switchOn
   cases hi : initialChoices E v.ty with
   | none =>
-      have hinv := split_inv E v [] (by simp) bs
+      have hinv := split_inv E v [] (by simp) (by simp) bs
       simp only
       rw [eval_switch g s v _ _ val hv, noFail_switch]
       rcases evalChoices_map g s val rec (split E v [] bs).choices with ⟨he, hnone⟩ | ⟨ch, hch, ht, he⟩
@@ -120,7 +141,7 @@ theorem switchOn_spec {E : Env} {g : Guards} {s : List Value} (rec : List Branch
         cases hty' : v.ty <;> rw [hty'] at hi <;> simp [initialChoices] at hi <;> subst hi <;>
           simp at hch <;> (try rcases hch with rfl | rfl) <;> (try obtain ⟨_, _, rfl⟩ := hch) <;>
           (try subst hch) <;> rfl
-      have hinv := split_inv E v init hinit bs
+      have hinv := split_inv E v init hinit (initialChoices_reachable hi) bs
       obtain ⟨ch₀, hch₀, ht₀⟩ := initialChoices_cover hi hty
       obtain ⟨chc, hchc, hkc⟩ := hinv.init ch₀ hch₀
       have hcov : chc.check.test val = true := by rw [hkc]; exact ht₀

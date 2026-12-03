@@ -142,6 +142,15 @@ theorem subChecks_match {E : Env} {s : List Value} {v : Var} {val : Value} {p : 
           simp only [fieldTypes, hfs, Option.getD_some, Pattern.subPatterns, matchPat, if_true]
           exact mkChecks_match s v _ hv vs fs ps 0 (by rw [hps.length, hvs.length])
             (hvs.length.symm) (fun j h => by simp [Value.child])
+  | @variantInferred n i j fs ps hfs hps =>
+      simp [Pattern.rcheck] at hk; subst hk
+      cases hty with
+      | @inferred _ _ fs' vs hfs' hvs =>
+          simp [RCheck.test] at ht; subst ht
+          rw [hfs] at hfs'; cases hfs'
+          simp only [fieldTypes, hfs, Option.getD_some, Pattern.subPatterns, matchPat, if_true]
+          exact mkChecks_match s v _ hv vs fs ps 0 (by rw [hps.length, hvs.length])
+            (hvs.length.symm) (fun j h => by simp [Value.child])
   | @cons p q t _ _ =>
       simp [Pattern.rcheck] at hk; subst hk
       cases hty with
@@ -199,6 +208,14 @@ theorem subChecks_wt {E : Env} {s : List Value} {v : Var} {val : Value} {p : Pat
           rw [hfs] at hfs'; cases hfs'
           simp only [fieldTypes, hfs, Option.getD_some, Pattern.subPatterns]
           exact mkChecks_wt s v _ hv vs fs ps 0 hvs hps (fun j h => by simp [Value.child])
+  | @variantInferred n i j fs ps hfs hps =>
+      simp [Pattern.rcheck] at hk; subst hk
+      cases hty with
+      | @inferred _ _ fs' vs hfs' hvs =>
+          simp [RCheck.test] at ht; subst ht
+          rw [hfs] at hfs'; cases hfs'
+          simp only [fieldTypes, hfs, Option.getD_some, Pattern.subPatterns]
+          exact mkChecks_wt s v _ hv vs fs ps 0 hvs hps (fun j h => by simp [Value.child])
   | @cons p q t hp hq =>
       simp [Pattern.rcheck] at hk; subst hk
       cases hty with
@@ -223,6 +240,9 @@ theorem initialChoices_cover {E : Env} {ty : Ty} {init : List Choice} {val : Val
       simp [RCheck.test, hvs.length]
   case list.nil => subst hi; simp [RCheck.test]
   case list.cons => subst hi; simp [RCheck.test]
+  case inferred.inferred =>
+      subst hi
+      simp [RCheck.test]
   case named.variant n i fs vs _ hfs =>
       subst hi
       have hlt : i < (E.constructors n).length := by

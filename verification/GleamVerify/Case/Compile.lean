@@ -22,6 +22,7 @@ def Ty.beq : Ty → Ty → Bool
   | .tuple as, .tuple bs => Ty.beqList as bs
   | .list a, .list b => Ty.beq a b
   | .named m, .named n => m == n
+  | .inferred m i, .inferred n j => m == n && i == j
   | _, _ => false
 
 def Ty.beqList : List Ty → List Ty → Bool
@@ -40,6 +41,7 @@ theorem Ty.beq_iff : ∀ a b : Ty, Ty.beq a b = true ↔ a = b
       cases b <;> simp [Ty.beq]
       exact Ty.beq_iff a _
   | .named m, b => by cases b <;> simp [Ty.beq]
+  | .inferred m i, b => by cases b <;> simp [Ty.beq]
 
 theorem Ty.beqList_iff : ∀ as bs : List Ty, Ty.beqList as bs = true ↔ as = bs
   | [], bs => by cases bs <;> simp [Ty.beqList]
@@ -119,6 +121,7 @@ def Pattern.subPatterns : Pattern → List Pattern
 def fieldTypes (E : Env) : Ty → RCheck → List Ty
   | .tuple ts, .tuple _ => ts
   | .named n, .variant i => (E.constructors n)[i]?.getD []
+  | .inferred n _, .variant i => (E.constructors n)[i]?.getD []
   | .list t, .nonEmptyList => [t, .list t]
   | _, _ => []
 
@@ -179,10 +182,18 @@ def classify (E : Env) (v : Var) (b : Branch) : Option (RCheck × Branch) :=
       | none => none
   | none => none
 
-/-- Mirrors `Compiler::split_branches` for one branch. -/
+/-- Mirrors `Pattern::is_matching_on_unreachable_variant`: a check for a
+variant other than the one the type checker inferred. -/
+def unreachable (v : Var) (k : RCheck) : Bool :=
+  match v.ty, k with
+  | .inferred _ i, .variant j => j != i
+  | _, _ => false
+
+/-- Mirrors `Compiler::split_branches` for one branch. A branch that checks
+for a variant the value cannot be is dropped. -/
 def Splitter.add (E : Env) (v : Var) (st : Splitter) (b : Branch) : Splitter :=
   match classify E v b with
-  | some (k, b') => st.addChecked k b'
+  | some (k, b') => if unreachable v k then st else st.addChecked k b'
   | none => st.addFallback b
 
 /-- Mirrors `Variable::branch_mode` and `BranchSplitter::from_checks`: the
@@ -192,6 +203,7 @@ def initialChoices (E : Env) : Ty → Option (List Choice)
   | .tuple ts => some [⟨.tuple ts.length, false, []⟩]
   | .list _ => some [⟨.emptyList, false, []⟩, ⟨.nonEmptyList, false, []⟩]
   | .named n => some ((List.range (E.constructors n).length).map fun i => ⟨.variant i, true, []⟩)
+  | .inferred _ i => some [⟨.variant i, true, []⟩]
   | _ => none
 
 def split (E : Env) (v : Var) (init : List Choice) (bs : List Branch) : Splitter :=
@@ -278,6 +290,7 @@ def branchingFactor (E : Env) : Ty → Nat
   | .tuple ts => ts.length
   | .list _ => 2
   | .named n => (E.constructors n).length
+  | .inferred n _ => (E.constructors n).length
   | _ => 0xFFFFFFFFFFFFFFFF
 
 def references (bs : List Branch) (v : Var) : Nat :=

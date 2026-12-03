@@ -15,7 +15,9 @@ abbrev Name := String
 
 /-- The type of a value being matched on. `opaque` covers type variables and
 function types, which the compiler treats as infinite types that can only be
-matched by a variable or a discard. -/
+matched by a variable or a discard. `inferred n i` is the custom type `n`
+when the type checker has inferred the value is its variant `i`
+(`Type::Named::inferred_variant`). -/
 inductive Ty where
   | int
   | float
@@ -24,6 +26,7 @@ inductive Ty where
   | tuple (elems : List Ty)
   | list (elem : Ty)
   | named (id : Nat)
+  | inferred (id : Nat) (index : Nat)
   deriving Repr, Inhabited
 
 /-- The custom types in scope: for each named type, its constructors in
@@ -57,6 +60,9 @@ inductive HasType (E : Env) : Value → Ty → Prop where
   | variant {n i : Nat} {fs : List Ty} {vs : List Value} :
       (E.constructors n)[i]? = some fs → HasTypes E vs fs →
       HasType E (.variant i vs) (.named n)
+  | inferred {n i : Nat} {fs : List Ty} {vs : List Value} :
+      (E.constructors n)[i]? = some fs → HasTypes E vs fs →
+      HasType E (.variant i vs) (.inferred n i)
 
 inductive HasTypes (E : Env) : List Value → List Ty → Prop where
   | nil : HasTypes E [] []
@@ -94,6 +100,9 @@ inductive PatTy (E : Env) : Pattern → Ty → Prop where
   | variant {n i : Nat} {fs : List Ty} {ps : List Pattern} :
       (E.constructors n)[i]? = some fs → PatTys E ps fs →
       PatTy E (.variant i ps) (.named n)
+  | variantInferred {n i j : Nat} {fs : List Ty} {ps : List Pattern} :
+      (E.constructors n)[j]? = some fs → PatTys E ps fs →
+      PatTy E (.variant j ps) (.inferred n i)
   | emptyList (t : Ty) : PatTy E .emptyList (.list t)
   | cons {p q : Pattern} {t : Ty} :
       PatTy E p t → PatTy E q (.list t) → PatTy E (.cons p q) (.list t)

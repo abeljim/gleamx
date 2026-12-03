@@ -247,10 +247,12 @@ structure SplitInv (E : Env) (v : Var) (init : List Choice) (pre : List Branch) 
     Prop where
   fallback : st.fallback = selectFallback E v pre
   branches : ∀ ch ∈ st.choices, ch.branches = selectK E v ch.check pre
-  covered : ∀ b ∈ pre, ∀ k b', classify E v b = some (k, b') → ∃ ch ∈ st.choices, ch.check = k
+  covered : ∀ b ∈ pre, ∀ k b', classify E v b = some (k, b') → unreachable v k = false →
+    ∃ ch ∈ st.choices, ch.check = k
   ignored : ∀ ch ∈ st.choices, ch.ignored = true →
     ∀ b ∈ pre, ∀ b', classify E v b ≠ some (ch.check, b')
   init : ∀ ch ∈ init, ∃ ch' ∈ st.choices, ch'.check = ch.check
+  reachable : ∀ ch ∈ st.choices, unreachable v ch.check = false
 
 theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branch} {st : Splitter}
     (h : SplitInv E v init pre st) (b : Branch) :
@@ -259,16 +261,16 @@ theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branc
   cases hc : classify E v b with
   | none =>
       simp only [Splitter.addFallback]
-      refine ⟨?_, ?_, ?_, ?_, ?_⟩
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
       · simp [h.fallback, selectFallback_append, selectFallback, hc]
       · intro ch hch
         simp only [List.mem_map] at hch
         obtain ⟨ch0, hch0, rfl⟩ := hch
         simp [h.branches ch0 hch0, selectK_append, selectK, hc]
-      · intro b0 hb0 k b' hcb
+      · intro b0 hb0 k b' hcb hu
         simp only [List.mem_append, List.mem_singleton] at hb0
         rcases hb0 with hb0 | rfl
-        · obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k b' hcb
+        · obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k b' hcb hu
           exact ⟨_, List.mem_map.mpr ⟨ch, hch, rfl⟩, hk⟩
         · rw [hc] at hcb; cases hcb
       · intro ch hch hig b0 hb0 b'
@@ -281,83 +283,110 @@ theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branc
       · intro ch hch
         obtain ⟨ch', hch', hk⟩ := h.init ch hch
         exact ⟨_, List.mem_map.mpr ⟨ch', hch', rfl⟩, hk⟩
+      · intro ch hch
+        simp only [List.mem_map] at hch
+        obtain ⟨ch0, hch0, rfl⟩ := hch
+        exact h.reachable ch0 hch0
   | some kb =>
       obtain ⟨k, b'⟩ := kb
-      simp only [Splitter.addChecked]
-      by_cases hany : st.choices.any (·.check = k)
-      · simp only [hany, if_true]
-        refine ⟨?_, ?_, ?_, ?_, ?_⟩
+      by_cases hu : unreachable v k = true
+      · simp only [hu, if_true]
+        have hne : ∀ ch ∈ st.choices, ch.check ≠ k := fun ch hch he => by
+          have := h.reachable ch hch; rw [he, hu] at this; cases this
+        refine ⟨?_, ?_, ?_, ?_, h.init, h.reachable⟩
         · simp [h.fallback, selectFallback_append, selectFallback, hc]
         · intro ch hch
-          simp only [List.mem_map] at hch
-          obtain ⟨ch0, hch0, rfl⟩ := hch
-          by_cases hk : ch0.check = k
-          · simp [hk, h.branches ch0 hch0, selectK_append, selectK, hc]
-          · simp [hk, h.branches ch0 hch0, selectK_append, selectK, hc, Ne.symm hk]
-        · intro b0 hb0 k0 b0' hcb
+          simp [h.branches ch hch, selectK_append, selectK, hc, Ne.symm (hne ch hch)]
+        · intro b0 hb0 k0 b0' hcb hu0
           simp only [List.mem_append, List.mem_singleton] at hb0
           rcases hb0 with hb0 | rfl
-          · obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k0 b0' hcb
-            refine ⟨_, List.mem_map.mpr ⟨ch, hch, rfl⟩, ?_⟩
+          · exact h.covered b0 hb0 k0 b0' hcb hu0
+          · rw [hc] at hcb; cases hcb; rw [hu] at hu0; cases hu0
+        · intro ch hch hig b0 hb0 b0'
+          simp only [List.mem_append, List.mem_singleton] at hb0
+          rcases hb0 with hb0 | rfl
+          · exact h.ignored ch hch hig b0 hb0 b0'
+          · rw [hc]; simp [Ne.symm (hne ch hch)]
+      · have hu' : unreachable v k = false := by simpa using hu
+        simp only [hu', Bool.false_eq_true, if_false, Splitter.addChecked]
+        by_cases hany : st.choices.any (·.check = k)
+        · simp only [hany, if_true]
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · simp [h.fallback, selectFallback_append, selectFallback, hc]
+          · intro ch hch
+            simp only [List.mem_map] at hch
+            obtain ⟨ch0, hch0, rfl⟩ := hch
+            by_cases hk : ch0.check = k
+            · simp [hk, h.branches ch0 hch0, selectK_append, selectK, hc]
+            · simp [hk, h.branches ch0 hch0, selectK_append, selectK, hc, Ne.symm hk]
+          · intro b0 hb0 k0 b0' hcb hu0
+            simp only [List.mem_append, List.mem_singleton] at hb0
+            rcases hb0 with hb0 | rfl
+            · obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k0 b0' hcb hu0
+              refine ⟨_, List.mem_map.mpr ⟨ch, hch, rfl⟩, ?_⟩
+              split <;> simp [hk]
+            · rw [hc] at hcb; cases hcb
+              obtain ⟨ch, hch, hk⟩ := List.any_eq_true.mp hany
+              refine ⟨_, List.mem_map.mpr ⟨ch, hch, rfl⟩, ?_⟩
+              simp at hk; simp [hk]
+          · intro ch hch hig b0 hb0 b0'
+            simp only [List.mem_map] at hch
+            obtain ⟨ch0, hch0, rfl⟩ := hch
+            by_cases hk : ch0.check = k
+            · simp [hk] at hig
+            · simp only [hk, if_false] at hig ⊢
+              simp only [List.mem_append, List.mem_singleton] at hb0
+              rcases hb0 with hb0 | rfl
+              · exact h.ignored ch0 hch0 hig b0 hb0 b0'
+              · rw [hc]; simp [Ne.symm hk]
+          · intro ch hch
+            obtain ⟨ch', hch', hk⟩ := h.init ch hch
+            refine ⟨_, List.mem_map.mpr ⟨ch', hch', rfl⟩, ?_⟩
             split <;> simp [hk]
-          · rw [hc] at hcb; cases hcb
-            obtain ⟨ch, hch, hk⟩ := List.any_eq_true.mp hany
-            refine ⟨_, List.mem_map.mpr ⟨ch, hch, rfl⟩, ?_⟩
-            simp at hk; simp [hk]
-        · intro ch hch hig b0 hb0 b0'
-          simp only [List.mem_map] at hch
-          obtain ⟨ch0, hch0, rfl⟩ := hch
-          by_cases hk : ch0.check = k
-          · simp [hk] at hig
-          · simp only [hk, if_false] at hig ⊢
+          · intro ch hch
+            simp only [List.mem_map] at hch
+            obtain ⟨ch0, hch0, rfl⟩ := hch
+            split <;> exact h.reachable ch0 hch0
+        · simp only [hany, if_false]
+          have hnone : ∀ b0 ∈ pre, ∀ b0', classify E v b0 ≠ some (k, b0') := by
+            intro b0 hb0 b0' hcb
+            obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k b0' hcb hu'
+            exact hany (List.any_eq_true.mpr ⟨ch, hch, by simp [hk]⟩)
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · simp [h.fallback, selectFallback_append, selectFallback, hc]
+          · intro ch hch
+            rcases List.mem_append.mp hch with hch | hch
+            rotate_left
+            · rw [List.mem_singleton] at hch; subst hch
+              simp [h.fallback, selectK_append, selectK_eq_fallback hnone]; simp [selectK, hc]
+            · have hk : ch.check ≠ k := fun he =>
+                hany (List.any_eq_true.mpr ⟨ch, hch, by simp [he]⟩)
+              simp [h.branches ch hch, selectK_append, selectK, hc, Ne.symm hk]
+          · intro b0 hb0 k0 b0' hcb hu0
             simp only [List.mem_append, List.mem_singleton] at hb0
             rcases hb0 with hb0 | rfl
-            · exact h.ignored ch0 hch0 hig b0 hb0 b0'
-            · rw [hc]; simp [Ne.symm hk]
-        · intro ch hch
-          obtain ⟨ch', hch', hk⟩ := h.init ch hch
-          refine ⟨_, List.mem_map.mpr ⟨ch', hch', rfl⟩, ?_⟩
-          split <;> simp [hk]
-      · simp only [hany, if_false]
-        have hnone : ∀ b0 ∈ pre, ∀ b0', classify E v b0 ≠ some (k, b0') := by
-          intro b0 hb0 b0' hcb
-          obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k b0' hcb
-          exact hany (List.any_eq_true.mpr ⟨ch, hch, by simp [hk]⟩)
-        refine ⟨?_, ?_, ?_, ?_, ?_⟩
-        · simp [h.fallback, selectFallback_append, selectFallback, hc]
-        · intro ch hch
-          rcases List.mem_append.mp hch with hch | hch
-          rotate_left
-          · rw [List.mem_singleton] at hch; subst hch
-            first
-              | simp [h.fallback, selectK_append, selectK_eq_fallback hnone]; simp [selectK, hc]
-              | simp at hig
-          · have hk : ch.check ≠ k := fun he =>
-              hany (List.any_eq_true.mpr ⟨ch, hch, by simp [he]⟩)
-            simp [h.branches ch hch, selectK_append, selectK, hc, Ne.symm hk]
-        · intro b0 hb0 k0 b0' hcb
-          simp only [List.mem_append, List.mem_singleton] at hb0
-          rcases hb0 with hb0 | rfl
-          · obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k0 b0' hcb
-            exact ⟨ch, List.mem_append_left _ hch, hk⟩
-          · rw [hc] at hcb; cases hcb
-            exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl⟩
-        · intro ch hch hig b0 hb0 b0'
-          rcases List.mem_append.mp hch with hch | hch
-          rotate_left
-          · rw [List.mem_singleton] at hch; subst hch
-            first
-              | simp [h.fallback, selectK_append, selectK_eq_fallback hnone]; simp [selectK, hc]
-              | simp at hig
-          · have hk : ch.check ≠ k := fun he =>
-              hany (List.any_eq_true.mpr ⟨ch, hch, by simp [he]⟩)
-            simp only [List.mem_append, List.mem_singleton] at hb0
-            rcases hb0 with hb0 | rfl
-            · exact h.ignored ch hch hig b0 hb0 b0'
-            · rw [hc]; simp [Ne.symm hk]
-        · intro ch hch
-          obtain ⟨ch', hch', hk⟩ := h.init ch hch
-          exact ⟨ch', List.mem_append_left _ hch', hk⟩
+            · obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k0 b0' hcb hu0
+              exact ⟨ch, List.mem_append_left _ hch, hk⟩
+            · rw [hc] at hcb; cases hcb
+              exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl⟩
+          · intro ch hch hig b0 hb0 b0'
+            rcases List.mem_append.mp hch with hch | hch
+            rotate_left
+            · rw [List.mem_singleton] at hch; subst hch
+              simp at hig
+            · have hk : ch.check ≠ k := fun he =>
+                hany (List.any_eq_true.mpr ⟨ch, hch, by simp [he]⟩)
+              simp only [List.mem_append, List.mem_singleton] at hb0
+              rcases hb0 with hb0 | rfl
+              · exact h.ignored ch hch hig b0 hb0 b0'
+              · rw [hc]; simp [Ne.symm hk]
+          · intro ch hch
+            obtain ⟨ch', hch', hk⟩ := h.init ch hch
+            exact ⟨ch', List.mem_append_left _ hch', hk⟩
+          · intro ch hch
+            rcases List.mem_append.mp hch with hch | hch
+            · exact h.reachable ch hch
+            · rw [List.mem_singleton] at hch; subst hch; exact hu'
 
 theorem SplitInv.fold {E : Env} {v : Var} {init : List Choice} :
     ∀ (bs : List Branch) {pre : List Branch} {st : Splitter}, SplitInv E v init pre st →
@@ -368,10 +397,11 @@ theorem SplitInv.fold {E : Env} {v : Var} {init : List Choice} :
       simpa [List.append_assoc] using this
 
 theorem split_inv (E : Env) (v : Var) (init : List Choice) (hinit : ∀ ch ∈ init, ch.branches = [])
+    (hreach : ∀ ch ∈ init, unreachable v ch.check = false)
     (bs : List Branch) : SplitInv E v init bs (split E v init bs) := by
   have h0 : SplitInv E v init [] ⟨init, []⟩ :=
     ⟨rfl, fun ch hch => by simp [hinit ch hch, selectK], by simp, by simp,
-      fun ch hch => ⟨ch, hch, rfl⟩⟩
+      fun ch hch => ⟨ch, hch, rfl⟩, hreach⟩
   simpa using SplitInv.fold bs h0
 
 /-! ## What each choice and the fallback mean -/

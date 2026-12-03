@@ -42,6 +42,7 @@ partial def parseTy (j : Json) : Parse Ty := do
   | "tuple" => return .tuple ((← (← arr (← at! a 1)).mapM parseTy).toList)
   | "list" => return .list (← parseTy (← at! a 1))
   | "named" => return .named (← nat (← at! a 1))
+  | "inferred" => return .inferred (← nat (← at! a 1)) (← nat (← at! a 2))
   | tag => throw s!"unknown type {tag}"
 
 partial def parsePattern (j : Json) : Parse Pattern := do

@@ -128,9 +128,6 @@ impl Exporter<'_, '_> {
                 inferred_variant,
                 ..
             } => {
-                if inferred_variant.is_some() {
-                    self.unsupport("inferred variant");
-                }
                 if is_prelude_module(module) {
                     match name.as_str() {
                         "Int" => return json!(["int"]),
@@ -148,8 +145,12 @@ impl Exporter<'_, '_> {
                     }
                 }
                 let key = type_key(&type_);
+                let reference = |id: usize| match inferred_variant {
+                    Some(index) => json!(["inferred", id, index]),
+                    None => json!(["named", id]),
+                };
                 if let Some(id) = self.named.get(&key) {
-                    return json!(["named", id]);
+                    return reference(*id);
                 }
                 let id = self.types.len();
                 let _ = self.named.insert(key, id);
@@ -174,7 +175,7 @@ impl Exporter<'_, '_> {
                     })
                     .collect::<Vec<_>>();
                 self.types[id] = Some(json!(constructors));
-                json!(["named", id])
+                reference(id)
             }
         }
     }

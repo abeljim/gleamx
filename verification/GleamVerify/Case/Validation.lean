@@ -139,6 +139,10 @@ def patTyB (E : Env) : Pattern → Ty → Bool
       match (E.constructors n)[i]? with
       | some fs => patTysB E ps fs
       | none => false
+  | .variant j ps, .inferred n _ =>
+      match (E.constructors n)[j]? with
+      | some fs => patTysB E ps fs
+      | none => false
   | .emptyList, .list _ => true
   | .cons p q, .list t => patTyB E p t && patTyB E q (.list t)
   | _, _ => false
@@ -169,6 +173,12 @@ theorem patTyB_sound (E : Env) : ∀ (p : Pattern) (t : Ty), patTyB E p t = true
       | some fs =>
           simp only [hfs] at h
           exact .variant hfs (patTysB_sound E ps fs h)
+      rename_i n j
+      cases hfs : (E.constructors n)[i]? with
+      | none => simp [hfs] at h
+      | some fs =>
+          simp only [hfs] at h
+          exact .variantInferred hfs (patTysB_sound E ps fs h)
   | .emptyList, t, h => by cases t <;> simp [patTyB] at h; exact .emptyList _
   | .cons p q, t, h => by
       cases t <;> simp only [patTyB, Bool.false_eq_true, Bool.and_eq_true] at h
