@@ -271,6 +271,22 @@ Per region:
 - `global.rs`: Zig's `globals.setKey` (in `Global.Index.renameAssumeCapacity`) is
   `IndexMap::replace_index`, which panics instead of corrupting the map if the
   new name is already taken.
+- `global.rs` (phase 2): `addFunctionAssumeCapacity` and
+  `Global.Index.toNewFunction` leave `Function.strip` `undefined` upstream;
+  the port passes `true` (it is only read after `WipFunction.finish` sets it).
+- `global.rs`/`types.rs` (phase 2): the uniquified names of
+  `addGlobalAssumeCapacity` and `opaqueTypeAssumeCapacity`
+  (`"{s}.{d}"` via `strtabStringFmtAssumeCapacity`/`fmtAssumeCapacity`) are
+  built by appending the name's raw bytes and `.{d}` and then interning the
+  trailing string, so non-UTF-8 names stay byte-exact.
+- `constant.rs` (phase 2): `fpConst` takes `f64` for `comptime_float`. It
+  rounds to `half` (ties to even, by a local helper) and to `bfloat`/`float`
+  (`as f32`) and widens exactly to `fp128`/`x86_fp80`, so values not exactly
+  representable in `f64` carry `f64` precision in `fp128`/`x86_fp80`/
+  `ppc_fp128` constants instead of `comptime_float`'s `f128` precision.
+- Reference values for the phase 2 type/constant/global tests come from
+  `scripts/zig-probes/types_constants_globals.zig`; its output is checked in as
+  `types_constants_globals.expected` and compared section by section.
 
 Not in phase 1:
 
