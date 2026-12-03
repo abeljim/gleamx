@@ -9,4 +9,5 @@ import GleamVerify.Core.TypingSubst
 import GleamVerify.Core.ValueLemmas
 import GleamVerify.Core.Soundness
 import GleamVerify.Core.Examples
+import GleamVerify.Core.WellTypedExample
 import GleamVerify.Core.Axioms

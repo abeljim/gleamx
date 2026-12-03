@@ -6,3 +6,4 @@ import GleamVerify.Case.Patterns
 import GleamVerify.Case.Split
 import GleamVerify.Case.Correctness
 import GleamVerify.Case.Termination
+import GleamVerify.Core
