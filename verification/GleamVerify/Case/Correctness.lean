@@ -308,10 +308,10 @@ theorem compile_exhaustive (E : Env) (pick : Pick) (g : Guards) {s : List Value}
           obtain ⟨r, hr⟩ := resolve_isSome (hwt' first (by simp)).bindings
           split at hnf
           · rename_i hgd
-            simp only [hgd, Decision.eval, hr]
+            simp only [Decision.eval, hr]
             exact ⟨_, rfl⟩
           · rename_i gi hgd
-            simp only [hgd, Decision.eval, hr]
+            simp only [Decision.eval, hr]
             split
             · exact ⟨_, rfl⟩
             · simp only [Decision.noFail] at hnf

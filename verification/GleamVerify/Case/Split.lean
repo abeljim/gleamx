@@ -262,11 +262,11 @@ theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branc
   | none =>
       simp only [Splitter.addFallback]
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-      · simp [h.fallback, selectFallback_append, selectFallback, hc]
+      · simp [h.fallback, selectFallback, hc]
       · intro ch hch
         simp only [List.mem_map] at hch
         obtain ⟨ch0, hch0, rfl⟩ := hch
-        simp [h.branches ch0 hch0, selectK_append, selectK, hc]
+        simp [h.branches ch0 hch0, selectK, hc]
       · intro b0 hb0 k b' hcb hu
         simp only [List.mem_append, List.mem_singleton] at hb0
         rcases hb0 with hb0 | rfl
@@ -294,9 +294,9 @@ theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branc
         have hne : ∀ ch ∈ st.choices, ch.check ≠ k := fun ch hch he => by
           have := h.reachable ch hch; rw [he, hu] at this; cases this
         refine ⟨?_, ?_, ?_, ?_, h.init, h.reachable⟩
-        · simp [h.fallback, selectFallback_append, selectFallback, hc]
+        · simp [h.fallback, selectFallback, hc]
         · intro ch hch
-          simp [h.branches ch hch, selectK_append, selectK, hc, Ne.symm (hne ch hch)]
+          simp [h.branches ch hch, selectK, hc, Ne.symm (hne ch hch)]
         · intro b0 hb0 k0 b0' hcb hu0
           simp only [List.mem_append, List.mem_singleton] at hb0
           rcases hb0 with hb0 | rfl
@@ -312,13 +312,13 @@ theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branc
         by_cases hany : st.choices.any (·.check = k)
         · simp only [hany, if_true]
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-          · simp [h.fallback, selectFallback_append, selectFallback, hc]
+          · simp [h.fallback, selectFallback, hc]
           · intro ch hch
             simp only [List.mem_map] at hch
             obtain ⟨ch0, hch0, rfl⟩ := hch
             by_cases hk : ch0.check = k
-            · simp [hk, h.branches ch0 hch0, selectK_append, selectK, hc]
-            · simp [hk, h.branches ch0 hch0, selectK_append, selectK, hc, Ne.symm hk]
+            · simp [hk, h.branches ch0 hch0, selectK, hc]
+            · simp [hk, h.branches ch0 hch0, selectK, hc, Ne.symm hk]
           · intro b0 hb0 k0 b0' hcb hu0
             simp only [List.mem_append, List.mem_singleton] at hb0
             rcases hb0 with hb0 | rfl
@@ -347,13 +347,13 @@ theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branc
             simp only [List.mem_map] at hch
             obtain ⟨ch0, hch0, rfl⟩ := hch
             split <;> exact h.reachable ch0 hch0
-        · simp only [hany, if_false]
+        · simp only [hany]
           have hnone : ∀ b0 ∈ pre, ∀ b0', classify E v b0 ≠ some (k, b0') := by
             intro b0 hb0 b0' hcb
             obtain ⟨ch, hch, hk⟩ := h.covered b0 hb0 k b0' hcb hu'
             exact hany (List.any_eq_true.mpr ⟨ch, hch, by simp [hk]⟩)
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-          · simp [h.fallback, selectFallback_append, selectFallback, hc]
+          · simp [h.fallback, selectFallback, hc]
           · intro ch hch
             rcases List.mem_append.mp hch with hch | hch
             rotate_left
@@ -361,7 +361,7 @@ theorem SplitInv.step {E : Env} {v : Var} {init : List Choice} {pre : List Branc
               simp [h.fallback, selectK_append, selectK_eq_fallback hnone]; simp [selectK, hc]
             · have hk : ch.check ≠ k := fun he =>
                 hany (List.any_eq_true.mpr ⟨ch, hch, by simp [he]⟩)
-              simp [h.branches ch hch, selectK_append, selectK, hc, Ne.symm hk]
+              simp [h.branches ch hch, selectK, hc, Ne.symm hk]
           · intro b0 hb0 k0 b0' hcb hu0
             simp only [List.mem_append, List.mem_singleton] at hb0
             rcases hb0 with hb0 | rfl
