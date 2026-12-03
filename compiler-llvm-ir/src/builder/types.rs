@@ -271,7 +271,9 @@ impl TypeSize {
     fn fixed(self) -> u64 {
         match self {
             TypeSize::Fixed(fixed) => fixed,
-            TypeSize::Scalable(_) => panic!("access of union field 'fixed' while field 'scalable' is active"),
+            TypeSize::Scalable(_) => {
+                panic!("access of union field 'fixed' while field 'scalable' is active")
+            }
         }
     }
 }
@@ -331,7 +333,14 @@ impl Type {
     // zig: Builder.zig:1148 isInteger
     pub fn is_integer(self, builder: &Builder) -> bool {
         match self {
-            Type::I1 | Type::I8 | Type::I16 | Type::I29 | Type::I32 | Type::I64 | Type::I80 | Type::I128 => true,
+            Type::I1
+            | Type::I8
+            | Type::I16
+            | Type::I29
+            | Type::I32
+            | Type::I64
+            | Type::I80
+            | Type::I128 => true,
             _ => matches!(self.tag(builder), TypeTag::Integer),
         }
     }
@@ -358,7 +367,10 @@ impl Type {
 
     // zig: Builder.zig:1179 isFunction
     pub fn is_function(self, builder: &Builder) -> bool {
-        matches!(self.tag(builder), TypeTag::Function | TypeTag::VarargFunction)
+        matches!(
+            self.tag(builder),
+            TypeTag::Function | TypeTag::VarargFunction
+        )
     }
 
     // zig: Builder.zig:1186 functionKind
@@ -386,7 +398,9 @@ impl Type {
     pub fn function_return(self, builder: &Builder) -> Type {
         let item = builder.type_items[self.0 as usize];
         match item.tag {
-            TypeTag::Function | TypeTag::VarargFunction => builder.type_extra_data::<TypeFunction>(item.data).ret,
+            TypeTag::Function | TypeTag::VarargFunction => {
+                builder.type_extra_data::<TypeFunction>(item.data).ret
+            }
             _ => unreachable!(),
         }
     }
@@ -447,7 +461,11 @@ impl Type {
                 builder.type_extra_data::<TypeVector>(item.data).child
             }
             TypeTag::Array => builder.type_extra_data::<TypeArray>(item.data).child,
-            TypeTag::NamedStructure => builder.type_extra_data::<TypeNamedStructure>(item.data).body,
+            TypeTag::NamedStructure => {
+                builder
+                    .type_extra_data::<TypeNamedStructure>(item.data)
+                    .body
+            }
             _ => unreachable!(),
         }
     }
@@ -460,7 +478,9 @@ impl Type {
         let item = builder.type_items[self.0 as usize];
         match item.tag {
             TypeTag::Integer | TypeTag::Pointer => self,
-            TypeTag::Vector | TypeTag::ScalableVector => builder.type_extra_data::<TypeVector>(item.data).child,
+            TypeTag::Vector | TypeTag::ScalableVector => {
+                builder.type_extra_data::<TypeVector>(item.data).child
+            }
             _ => unreachable!(),
         }
     }
@@ -499,7 +519,9 @@ impl Type {
     pub fn vector_len(self, builder: &Builder) -> u32 {
         let item = builder.type_items[self.0 as usize];
         match item.tag {
-            TypeTag::Vector | TypeTag::ScalableVector => builder.type_extra_data::<TypeVector>(item.data).len,
+            TypeTag::Vector | TypeTag::ScalableVector => {
+                builder.type_extra_data::<TypeVector>(item.data).len
+            }
             _ => unreachable!(),
         }
     }
@@ -545,9 +567,13 @@ impl Type {
             TypeTag::Vector | TypeTag::ScalableVector | TypeTag::SmallArray => {
                 builder.type_extra_data::<TypeVector>(item.data).len as usize
             }
-            TypeTag::Array => usize::try_from(builder.type_extra_data::<TypeArray>(item.data).length()).unwrap(),
+            TypeTag::Array => {
+                usize::try_from(builder.type_extra_data::<TypeArray>(item.data).length()).unwrap()
+            }
             TypeTag::Structure | TypeTag::PackedStructure => {
-                builder.type_extra_data::<TypeStructure>(item.data).fields_len as usize
+                builder
+                    .type_extra_data::<TypeStructure>(item.data)
+                    .fields_len as usize
             }
             TypeTag::NamedStructure => builder
                 .type_extra_data::<TypeNamedStructure>(item.data)
@@ -614,7 +640,10 @@ impl Type {
         self.is_sized_visited(&mut visited, builder)
     }
 
-    pub(crate) fn format(data: TypeFormatData<'_>, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub(crate) fn format(
+        data: TypeFormatData<'_>,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
         todo!("port: Builder.zig:1463 format")
     }
 
@@ -627,7 +656,11 @@ impl Type {
         }
     }
 
-    pub(crate) fn is_sized_visited(self, visited: &mut TypeIsSizedVisited, builder: &Builder) -> bool {
+    pub(crate) fn is_sized_visited(
+        self,
+        visited: &mut TypeIsSizedVisited,
+        builder: &Builder,
+    ) -> bool {
         todo!("port: Builder.zig:1639 isSizedVisited")
     }
 
@@ -684,7 +717,11 @@ impl TypeExtraDataTrail {
 
     /// `next`: the next `len` words as `T`s.
     // zig: Builder.zig:12341 next
-    pub(crate) fn next<T: crate::intern::ExtraWord>(&mut self, len: u32, builder: &Builder) -> Vec<T> {
+    pub(crate) fn next<T: crate::intern::ExtraWord>(
+        &mut self,
+        len: u32,
+        builder: &Builder,
+    ) -> Vec<T> {
         let mut trail = crate::intern::ExtraDataTrail { index: self.index };
         let items = trail.next(len, &builder.type_extra);
         self.index = trail.index;
@@ -721,7 +758,8 @@ impl Builder {
     // zig: Builder.zig:10267 arrayType
     pub fn array_type(&mut self, len: u64, child: Type) -> Type {
         const _: () = assert!(
-            <TypeArray as crate::intern::ExtraData>::LEN >= <TypeVector as crate::intern::ExtraData>::LEN
+            <TypeArray as crate::intern::ExtraData>::LEN
+                >= <TypeVector as crate::intern::ExtraData>::LEN
         );
         self.ensure_unused_type_capacity::<TypeArray>(1, 0);
         self.array_type_assume_capacity(len, child)
@@ -758,7 +796,12 @@ impl Builder {
     }
 
     // zig: Builder.zig:12036 fnTypeAssumeCapacity
-    pub(crate) fn fn_type_assume_capacity(&mut self, ret: Type, params: &[Type], kind: TypeFunctionKind) -> Type {
+    pub(crate) fn fn_type_assume_capacity(
+        &mut self,
+        ret: Type,
+        params: &[Type],
+        kind: TypeFunctionKind,
+    ) -> Type {
         let tag = match kind {
             TypeFunctionKind::Normal => TypeTag::Function,
             TypeFunctionKind::Vararg => TypeTag::VarargFunction,
@@ -811,7 +854,12 @@ impl Builder {
     }
 
     // zig: Builder.zig:12095 vectorTypeAssumeCapacity
-    pub(crate) fn vector_type_assume_capacity(&mut self, kind: TypeVectorKind, len: u32, child: Type) -> Type {
+    pub(crate) fn vector_type_assume_capacity(
+        &mut self,
+        kind: TypeVectorKind,
+        len: u32,
+        child: Type,
+    ) -> Type {
         assert!(child.is_floating_point() || child.is_integer(self) || child.is_pointer(self));
         let tag = match kind {
             TypeVectorKind::Normal => TypeTag::Vector,
@@ -838,11 +886,15 @@ impl Builder {
     // zig: Builder.zig:12133 arrayTypeAssumeCapacity
     pub(crate) fn array_type_assume_capacity(&mut self, len: u64, child: Type) -> Type {
         if let Ok(small_len) = u32::try_from(len) {
-            let data = TypeVector { len: small_len, child };
+            let data = TypeVector {
+                len: small_len,
+                child,
+            };
             let hash = crate::intern::hash_of(&(TypeTag::SmallArray, data));
             let found = self.type_map.get_index_adapted(hash, |rhs_index| {
                 let rhs_data = self.type_items[rhs_index];
-                rhs_data.tag == TypeTag::SmallArray && data == self.type_extra_data::<TypeVector>(rhs_data.data)
+                rhs_data.tag == TypeTag::SmallArray
+                    && data == self.type_extra_data::<TypeVector>(rhs_data.data)
             });
             let index = match found {
                 Some(index) => index,
@@ -866,7 +918,8 @@ impl Builder {
             let hash = crate::intern::hash_of(&(TypeTag::Array, data));
             let found = self.type_map.get_index_adapted(hash, |rhs_index| {
                 let rhs_data = self.type_items[rhs_index];
-                rhs_data.tag == TypeTag::Array && data == self.type_extra_data::<TypeArray>(rhs_data.data)
+                rhs_data.tag == TypeTag::Array
+                    && data == self.type_extra_data::<TypeArray>(rhs_data.data)
             });
             let index = match found {
                 Some(index) => index,
@@ -885,7 +938,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:12193 structTypeAssumeCapacity
-    pub(crate) fn struct_type_assume_capacity(&mut self, kind: TypeStructureKind, fields: &[Type]) -> Type {
+    pub(crate) fn struct_type_assume_capacity(
+        &mut self,
+        kind: TypeStructureKind,
+        fields: &[Type],
+    ) -> Type {
         let tag = match kind {
             TypeStructureKind::Normal => TypeTag::Structure,
             TypeStructureKind::Packed => TypeTag::PackedStructure,
@@ -975,7 +1032,10 @@ impl Builder {
     }
 
     // zig: Builder.zig:12376 typeExtraData
-    pub(crate) fn type_extra_data<T: crate::intern::ExtraData>(&self, index: TypeItemExtraIndex) -> T {
+    pub(crate) fn type_extra_data<T: crate::intern::ExtraData>(
+        &self,
+        index: TypeItemExtraIndex,
+    ) -> T {
         self.type_extra_data_trail::<T>(index).data
     }
 }

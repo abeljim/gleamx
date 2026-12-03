@@ -258,7 +258,10 @@ mod tests {
         assert_eq!(Intrinsic::ThreadPointer as u8, 8);
         assert_eq!(Intrinsic::ThreadPointer.name(), "thread.pointer");
         assert_eq!(Intrinsic::MemcpyInline.name(), "memcpy.inline");
-        assert_eq!(Intrinsic::NvvmReadPtxSregTidX.name(), "nvvm.read.ptx.sreg.tid.x");
+        assert_eq!(
+            Intrinsic::NvvmReadPtxSregTidX.name(),
+            "nvvm.read.ptx.sreg.tid.x"
+        );
         assert_eq!(Intrinsic::ALL[157], Intrinsic::WasmMemoryGrow);
         assert_eq!(Intrinsic::WasmMemoryGrow.name(), "wasm.memory.grow");
         for (index, intrinsic) in Intrinsic::ALL.iter().enumerate() {

@@ -118,7 +118,6 @@ pub enum Attribute {
     String(AttributeString),
     /// `none: noreturn`: never constructed.
     None(std::convert::Infallible),
-
 }
 
 impl Attribute {
@@ -168,7 +167,9 @@ impl Attribute {
             Attribute::Builtin => AttributeKind::BUILTIN,
             Attribute::Cold => AttributeKind::COLD,
             Attribute::Convergent => AttributeKind::CONVERGENT,
-            Attribute::DisableSanitizerInstrumentation => AttributeKind::DISABLE_SANITIZER_INSTRUMENTATION,
+            Attribute::DisableSanitizerInstrumentation => {
+                AttributeKind::DISABLE_SANITIZER_INSTRUMENTATION
+            }
             Attribute::FnRetThunkExtern => AttributeKind::FN_RET_THUNK_EXTERN,
             Attribute::Hot => AttributeKind::HOT,
             Attribute::Inlinehint => AttributeKind::INLINEHINT,
@@ -285,19 +286,25 @@ impl AttributeIndex {
             AttributeKind::ALIGN => Attribute::Align(AlignmentLazy(storage.value)),
             AttributeKind::NOALIAS => Attribute::Noalias,
             AttributeKind::NOCAPTURE => Attribute::Nocapture,
-            AttributeKind::CAPTURES => Attribute::Captures(AttributeCaptures::from_bits(storage.value)),
+            AttributeKind::CAPTURES => {
+                Attribute::Captures(AttributeCaptures::from_bits(storage.value))
+            }
             AttributeKind::NOFREE => Attribute::Nofree,
             AttributeKind::NEST => Attribute::Nest,
             AttributeKind::RETURNED => Attribute::Returned,
             AttributeKind::NONNULL => Attribute::Nonnull,
             AttributeKind::DEREFERENCEABLE => Attribute::Dereferenceable(storage.value),
-            AttributeKind::DEREFERENCEABLE_OR_NULL => Attribute::DereferenceableOrNull(storage.value),
+            AttributeKind::DEREFERENCEABLE_OR_NULL => {
+                Attribute::DereferenceableOrNull(storage.value)
+            }
             AttributeKind::SWIFTSELF => Attribute::Swiftself,
             AttributeKind::SWIFTASYNC => Attribute::Swiftasync,
             AttributeKind::SWIFTERROR => Attribute::Swifterror,
             AttributeKind::IMMARG => Attribute::Immarg,
             AttributeKind::NOUNDEF => Attribute::Noundef,
-            AttributeKind::NOFPCLASS => Attribute::Nofpclass(AttributeFpClass::from_bits(storage.value)),
+            AttributeKind::NOFPCLASS => {
+                Attribute::Nofpclass(AttributeFpClass::from_bits(storage.value))
+            }
             AttributeKind::ALIGNSTACK => Attribute::Alignstack(AlignmentLazy(storage.value)),
             AttributeKind::ALLOCALIGN => Attribute::Allocalign,
             AttributeKind::ALLOCPTR => Attribute::Allocptr,
@@ -306,13 +313,19 @@ impl AttributeIndex {
             AttributeKind::WRITEONLY => Attribute::Writeonly,
             AttributeKind::WRITABLE => Attribute::Writable,
             AttributeKind::DEAD_ON_UNWIND => Attribute::DeadOnUnwind,
-            AttributeKind::ALLOCKIND => Attribute::Allockind(AttributeAllocKind::from_bits(storage.value)),
-            AttributeKind::ALLOCSIZE => Attribute::Allocsize(AttributeAllocSize::from_bits(storage.value)),
+            AttributeKind::ALLOCKIND => {
+                Attribute::Allockind(AttributeAllocKind::from_bits(storage.value))
+            }
+            AttributeKind::ALLOCSIZE => {
+                Attribute::Allocsize(AttributeAllocSize::from_bits(storage.value))
+            }
             AttributeKind::ALWAYSINLINE => Attribute::Alwaysinline,
             AttributeKind::BUILTIN => Attribute::Builtin,
             AttributeKind::COLD => Attribute::Cold,
             AttributeKind::CONVERGENT => Attribute::Convergent,
-            AttributeKind::DISABLE_SANITIZER_INSTRUMENTATION => Attribute::DisableSanitizerInstrumentation,
+            AttributeKind::DISABLE_SANITIZER_INSTRUMENTATION => {
+                Attribute::DisableSanitizerInstrumentation
+            }
             AttributeKind::FN_RET_THUNK_EXTERN => Attribute::FnRetThunkExtern,
             AttributeKind::HOT => Attribute::Hot,
             AttributeKind::INLINEHINT => Attribute::Inlinehint,
@@ -364,7 +377,9 @@ impl AttributeIndex {
             AttributeKind::NOCF_CHECK => Attribute::NocfCheck,
             AttributeKind::SHADOWCALLSTACK => Attribute::Shadowcallstack,
             AttributeKind::MUSTPROGRESS => Attribute::Mustprogress,
-            AttributeKind::VSCALE_RANGE => Attribute::VscaleRange(AttributeVScaleRange::from_bits(storage.value)),
+            AttributeKind::VSCALE_RANGE => {
+                Attribute::VscaleRange(AttributeVScaleRange::from_bits(storage.value))
+            }
             AttributeKind::NOOUTLINE => Attribute::Nooutline,
             AttributeKind::NOCREATEUNDEFORPOISON => Attribute::Nocreateundeforpoison,
             AttributeKind::INITIALIZES | AttributeKind::DEAD_ON_RETURN | AttributeKind::RANGE => {
@@ -375,12 +390,19 @@ impl AttributeIndex {
     }
 
     /// `format`: writes the attribute in LLVM assembly syntax.
-    pub fn format(data: AttributeIndexFormatData<'_>, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format(
+        data: AttributeIndexFormatData<'_>,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
         todo!("port: Builder.zig:2002 format")
     }
 
     // zig: Builder.zig:2216 fmt
-    pub fn fmt(self, builder: &Builder, flags: AttributeIndexFormatDataFlags) -> AttributeIndexFormatData<'_> {
+    pub fn fmt(
+        self,
+        builder: &Builder,
+        flags: AttributeIndexFormatDataFlags,
+    ) -> AttributeIndexFormatData<'_> {
         AttributeIndexFormatData {
             attribute_index: self,
             builder,
@@ -432,7 +454,8 @@ impl AttributeKind {
     pub const INREG: AttributeKind = AttributeKind(AttributeKindAttrKind::InReg as u32);
     pub const BYVAL: AttributeKind = AttributeKind(AttributeKindAttrKind::ByVal as u32);
     pub const BYREF: AttributeKind = AttributeKind(AttributeKindAttrKind::Byref as u32);
-    pub const PREALLOCATED: AttributeKind = AttributeKind(AttributeKindAttrKind::Preallocated as u32);
+    pub const PREALLOCATED: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::Preallocated as u32);
     pub const INALLOCA: AttributeKind = AttributeKind(AttributeKindAttrKind::InAlloca as u32);
     pub const SRET: AttributeKind = AttributeKind(AttributeKindAttrKind::StructRet as u32);
     pub const ELEMENTTYPE: AttributeKind = AttributeKind(AttributeKindAttrKind::Elementtype as u32);
@@ -444,33 +467,42 @@ impl AttributeKind {
     pub const NEST: AttributeKind = AttributeKind(AttributeKindAttrKind::Nest as u32);
     pub const RETURNED: AttributeKind = AttributeKind(AttributeKindAttrKind::Returned as u32);
     pub const NONNULL: AttributeKind = AttributeKind(AttributeKindAttrKind::NonNull as u32);
-    pub const DEREFERENCEABLE: AttributeKind = AttributeKind(AttributeKindAttrKind::Dereferenceable as u32);
-    pub const DEREFERENCEABLE_OR_NULL: AttributeKind = AttributeKind(AttributeKindAttrKind::DereferenceableOrNull as u32);
+    pub const DEREFERENCEABLE: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::Dereferenceable as u32);
+    pub const DEREFERENCEABLE_OR_NULL: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::DereferenceableOrNull as u32);
     pub const SWIFTSELF: AttributeKind = AttributeKind(AttributeKindAttrKind::SwiftSelf as u32);
     pub const SWIFTASYNC: AttributeKind = AttributeKind(AttributeKindAttrKind::SwiftAsync as u32);
     pub const SWIFTERROR: AttributeKind = AttributeKind(AttributeKindAttrKind::SwiftError as u32);
     pub const IMMARG: AttributeKind = AttributeKind(AttributeKindAttrKind::Immarg as u32);
     pub const NOUNDEF: AttributeKind = AttributeKind(AttributeKindAttrKind::Noundef as u32);
     pub const NOFPCLASS: AttributeKind = AttributeKind(AttributeKindAttrKind::Nofpclass as u32);
-    pub const ALIGNSTACK: AttributeKind = AttributeKind(AttributeKindAttrKind::StackAlignment as u32);
+    pub const ALIGNSTACK: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::StackAlignment as u32);
     pub const ALLOCALIGN: AttributeKind = AttributeKind(AttributeKindAttrKind::AllocAlign as u32);
-    pub const ALLOCPTR: AttributeKind = AttributeKind(AttributeKindAttrKind::AllocatedPointer as u32);
+    pub const ALLOCPTR: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::AllocatedPointer as u32);
     pub const READNONE: AttributeKind = AttributeKind(AttributeKindAttrKind::ReadNone as u32);
     pub const READONLY: AttributeKind = AttributeKind(AttributeKindAttrKind::ReadOnly as u32);
     pub const WRITEONLY: AttributeKind = AttributeKind(AttributeKindAttrKind::Writeonly as u32);
     pub const WRITABLE: AttributeKind = AttributeKind(AttributeKindAttrKind::Writable as u32);
     pub const INITIALIZES: AttributeKind = AttributeKind(AttributeKindAttrKind::Initializes as u32);
-    pub const DEAD_ON_UNWIND: AttributeKind = AttributeKind(AttributeKindAttrKind::DeadOnUnwind as u32);
-    pub const DEAD_ON_RETURN: AttributeKind = AttributeKind(AttributeKindAttrKind::DeadOnReturn as u32);
+    pub const DEAD_ON_UNWIND: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::DeadOnUnwind as u32);
+    pub const DEAD_ON_RETURN: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::DeadOnReturn as u32);
     pub const RANGE: AttributeKind = AttributeKind(AttributeKindAttrKind::Range as u32);
     pub const ALLOCKIND: AttributeKind = AttributeKind(AttributeKindAttrKind::AllocKind as u32);
     pub const ALLOCSIZE: AttributeKind = AttributeKind(AttributeKindAttrKind::AllocSize as u32);
-    pub const ALWAYSINLINE: AttributeKind = AttributeKind(AttributeKindAttrKind::AlwaysInline as u32);
+    pub const ALWAYSINLINE: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::AlwaysInline as u32);
     pub const BUILTIN: AttributeKind = AttributeKind(AttributeKindAttrKind::Builtin as u32);
     pub const COLD: AttributeKind = AttributeKind(AttributeKindAttrKind::Cold as u32);
     pub const CONVERGENT: AttributeKind = AttributeKind(AttributeKindAttrKind::Convergent as u32);
-    pub const DISABLE_SANITIZER_INSTRUMENTATION: AttributeKind = AttributeKind(AttributeKindAttrKind::DisableSanitizerInstrumentation as u32);
-    pub const FN_RET_THUNK_EXTERN: AttributeKind = AttributeKind(AttributeKindAttrKind::FnretthunkExtern as u32);
+    pub const DISABLE_SANITIZER_INSTRUMENTATION: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::DisableSanitizerInstrumentation as u32);
+    pub const FN_RET_THUNK_EXTERN: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::FnretthunkExtern as u32);
     pub const HOT: AttributeKind = AttributeKind(AttributeKindAttrKind::Hot as u32);
     pub const INLINEHINT: AttributeKind = AttributeKind(AttributeKindAttrKind::InlineHint as u32);
     pub const JUMPTABLE: AttributeKind = AttributeKind(AttributeKindAttrKind::JumpTable as u32);
@@ -479,9 +511,11 @@ impl AttributeKind {
     pub const NAKED: AttributeKind = AttributeKind(AttributeKindAttrKind::Naked as u32);
     pub const NOBUILTIN: AttributeKind = AttributeKind(AttributeKindAttrKind::NoBuiltin as u32);
     pub const NOCALLBACK: AttributeKind = AttributeKind(AttributeKindAttrKind::NoCallback as u32);
-    pub const NODIVERGENCESOURCE: AttributeKind = AttributeKind(AttributeKindAttrKind::NoDivergenceSource as u32);
+    pub const NODIVERGENCESOURCE: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::NoDivergenceSource as u32);
     pub const NODUPLICATE: AttributeKind = AttributeKind(AttributeKindAttrKind::NoDuplicate as u32);
-    pub const NOIMPLICITFLOAT: AttributeKind = AttributeKind(AttributeKindAttrKind::NoImplicitFloat as u32);
+    pub const NOIMPLICITFLOAT: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::NoImplicitFloat as u32);
     pub const NOINLINE: AttributeKind = AttributeKind(AttributeKindAttrKind::NoInline as u32);
     pub const NOMERGE: AttributeKind = AttributeKind(AttributeKindAttrKind::NoMerge as u32);
     pub const NONLAZYBIND: AttributeKind = AttributeKind(AttributeKindAttrKind::NonLazyBind as u32);
@@ -493,37 +527,59 @@ impl AttributeKind {
     pub const WILLRETURN: AttributeKind = AttributeKind(AttributeKindAttrKind::Willreturn as u32);
     pub const NOSYNC: AttributeKind = AttributeKind(AttributeKindAttrKind::Nosync as u32);
     pub const NOUNWIND: AttributeKind = AttributeKind(AttributeKindAttrKind::NoUnwind as u32);
-    pub const NOSANITIZE_BOUNDS: AttributeKind = AttributeKind(AttributeKindAttrKind::NoSanitizeBounds as u32);
-    pub const NOSANITIZE_COVERAGE: AttributeKind = AttributeKind(AttributeKindAttrKind::NoSanitizeCoverage as u32);
-    pub const NULL_POINTER_IS_VALID: AttributeKind = AttributeKind(AttributeKindAttrKind::NullPointerIsValid as u32);
-    pub const OPTDEBUG: AttributeKind = AttributeKind(AttributeKindAttrKind::OptimizeForDebugging as u32);
-    pub const OPTFORFUZZING: AttributeKind = AttributeKind(AttributeKindAttrKind::OptForFuzzing as u32);
+    pub const NOSANITIZE_BOUNDS: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::NoSanitizeBounds as u32);
+    pub const NOSANITIZE_COVERAGE: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::NoSanitizeCoverage as u32);
+    pub const NULL_POINTER_IS_VALID: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::NullPointerIsValid as u32);
+    pub const OPTDEBUG: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::OptimizeForDebugging as u32);
+    pub const OPTFORFUZZING: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::OptForFuzzing as u32);
     pub const OPTNONE: AttributeKind = AttributeKind(AttributeKindAttrKind::OptimizeNone as u32);
     pub const OPTSIZE: AttributeKind = AttributeKind(AttributeKindAttrKind::OptimizeForSize as u32);
-    pub const RETURNS_TWICE: AttributeKind = AttributeKind(AttributeKindAttrKind::ReturnsTwice as u32);
+    pub const RETURNS_TWICE: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::ReturnsTwice as u32);
     pub const SAFESTACK: AttributeKind = AttributeKind(AttributeKindAttrKind::Safestack as u32);
-    pub const SANITIZE_ADDRESS: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeAddress as u32);
-    pub const SANITIZE_MEMORY: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeMemory as u32);
-    pub const SANITIZE_THREAD: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeThread as u32);
-    pub const SANITIZE_HWADDRESS: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeHwaddress as u32);
-    pub const SANITIZE_MEMTAG: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeMemtag as u32);
-    pub const SANITIZE_REALTIME: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeRealtime as u32);
-    pub const SANITIZE_REALTIME_BLOCKING: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeRealtimeBlocking as u32);
-    pub const SANITIZE_ALLOC_TOKEN: AttributeKind = AttributeKind(AttributeKindAttrKind::SanitizeAllocToken as u32);
-    pub const SPECULATIVE_LOAD_HARDENING: AttributeKind = AttributeKind(AttributeKindAttrKind::SpeculativeLoadHardening as u32);
-    pub const SPECULATABLE: AttributeKind = AttributeKind(AttributeKindAttrKind::Speculatable as u32);
+    pub const SANITIZE_ADDRESS: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeAddress as u32);
+    pub const SANITIZE_MEMORY: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeMemory as u32);
+    pub const SANITIZE_THREAD: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeThread as u32);
+    pub const SANITIZE_HWADDRESS: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeHwaddress as u32);
+    pub const SANITIZE_MEMTAG: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeMemtag as u32);
+    pub const SANITIZE_REALTIME: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeRealtime as u32);
+    pub const SANITIZE_REALTIME_BLOCKING: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeRealtimeBlocking as u32);
+    pub const SANITIZE_ALLOC_TOKEN: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SanitizeAllocToken as u32);
+    pub const SPECULATIVE_LOAD_HARDENING: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::SpeculativeLoadHardening as u32);
+    pub const SPECULATABLE: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::Speculatable as u32);
     pub const SSP: AttributeKind = AttributeKind(AttributeKindAttrKind::StackProtect as u32);
-    pub const SSPSTRONG: AttributeKind = AttributeKind(AttributeKindAttrKind::StackProtectStrong as u32);
+    pub const SSPSTRONG: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::StackProtectStrong as u32);
     pub const SSPREQ: AttributeKind = AttributeKind(AttributeKindAttrKind::StackProtectReq as u32);
     pub const STRICTFP: AttributeKind = AttributeKind(AttributeKindAttrKind::StrictFp as u32);
-    pub const DENORMAL_FPENV: AttributeKind = AttributeKind(AttributeKindAttrKind::DenormalFpenv as u32);
+    pub const DENORMAL_FPENV: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::DenormalFpenv as u32);
     pub const UWTABLE: AttributeKind = AttributeKind(AttributeKindAttrKind::UwTable as u32);
     pub const NOCF_CHECK: AttributeKind = AttributeKind(AttributeKindAttrKind::NocfCheck as u32);
-    pub const SHADOWCALLSTACK: AttributeKind = AttributeKind(AttributeKindAttrKind::Shadowcallstack as u32);
-    pub const MUSTPROGRESS: AttributeKind = AttributeKind(AttributeKindAttrKind::Mustprogress as u32);
-    pub const VSCALE_RANGE: AttributeKind = AttributeKind(AttributeKindAttrKind::VscaleRange as u32);
+    pub const SHADOWCALLSTACK: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::Shadowcallstack as u32);
+    pub const MUSTPROGRESS: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::Mustprogress as u32);
+    pub const VSCALE_RANGE: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::VscaleRange as u32);
     pub const NOOUTLINE: AttributeKind = AttributeKind(AttributeKindAttrKind::Nooutline as u32);
-    pub const NOCREATEUNDEFORPOISON: AttributeKind = AttributeKind(AttributeKindAttrKind::NoCreateUndefOrPoison as u32);
+    pub const NOCREATEUNDEFORPOISON: AttributeKind =
+        AttributeKind(AttributeKindAttrKind::NoCreateUndefOrPoison as u32);
     pub const STRING: AttributeKind = AttributeKind(0x7fff_ffff);
     pub const NONE: AttributeKind = AttributeKind(u32::MAX);
 
@@ -548,7 +604,10 @@ impl AttributeKind {
         (AttributeKind::RETURNED, "returned"),
         (AttributeKind::NONNULL, "nonnull"),
         (AttributeKind::DEREFERENCEABLE, "dereferenceable"),
-        (AttributeKind::DEREFERENCEABLE_OR_NULL, "dereferenceable_or_null"),
+        (
+            AttributeKind::DEREFERENCEABLE_OR_NULL,
+            "dereferenceable_or_null",
+        ),
         (AttributeKind::SWIFTSELF, "swiftself"),
         (AttributeKind::SWIFTASYNC, "swiftasync"),
         (AttributeKind::SWIFTERROR, "swifterror"),
@@ -572,7 +631,10 @@ impl AttributeKind {
         (AttributeKind::BUILTIN, "builtin"),
         (AttributeKind::COLD, "cold"),
         (AttributeKind::CONVERGENT, "convergent"),
-        (AttributeKind::DISABLE_SANITIZER_INSTRUMENTATION, "disable_sanitizer_instrumentation"),
+        (
+            AttributeKind::DISABLE_SANITIZER_INSTRUMENTATION,
+            "disable_sanitizer_instrumentation",
+        ),
         (AttributeKind::FN_RET_THUNK_EXTERN, "fn_ret_thunk_extern"),
         (AttributeKind::HOT, "hot"),
         (AttributeKind::INLINEHINT, "inlinehint"),
@@ -598,7 +660,10 @@ impl AttributeKind {
         (AttributeKind::NOUNWIND, "nounwind"),
         (AttributeKind::NOSANITIZE_BOUNDS, "nosanitize_bounds"),
         (AttributeKind::NOSANITIZE_COVERAGE, "nosanitize_coverage"),
-        (AttributeKind::NULL_POINTER_IS_VALID, "null_pointer_is_valid"),
+        (
+            AttributeKind::NULL_POINTER_IS_VALID,
+            "null_pointer_is_valid",
+        ),
         (AttributeKind::OPTDEBUG, "optdebug"),
         (AttributeKind::OPTFORFUZZING, "optforfuzzing"),
         (AttributeKind::OPTNONE, "optnone"),
@@ -611,9 +676,15 @@ impl AttributeKind {
         (AttributeKind::SANITIZE_HWADDRESS, "sanitize_hwaddress"),
         (AttributeKind::SANITIZE_MEMTAG, "sanitize_memtag"),
         (AttributeKind::SANITIZE_REALTIME, "sanitize_realtime"),
-        (AttributeKind::SANITIZE_REALTIME_BLOCKING, "sanitize_realtime_blocking"),
+        (
+            AttributeKind::SANITIZE_REALTIME_BLOCKING,
+            "sanitize_realtime_blocking",
+        ),
         (AttributeKind::SANITIZE_ALLOC_TOKEN, "sanitize_alloc_token"),
-        (AttributeKind::SPECULATIVE_LOAD_HARDENING, "speculative_load_hardening"),
+        (
+            AttributeKind::SPECULATIVE_LOAD_HARDENING,
+            "speculative_load_hardening",
+        ),
         (AttributeKind::SPECULATABLE, "speculatable"),
         (AttributeKind::SSP, "ssp"),
         (AttributeKind::SSPSTRONG, "sspstrong"),
@@ -626,7 +697,10 @@ impl AttributeKind {
         (AttributeKind::MUSTPROGRESS, "mustprogress"),
         (AttributeKind::VSCALE_RANGE, "vscale_range"),
         (AttributeKind::NOOUTLINE, "nooutline"),
-        (AttributeKind::NOCREATEUNDEFORPOISON, "nocreateundeforpoison"),
+        (
+            AttributeKind::NOCREATEUNDEFORPOISON,
+            "nocreateundeforpoison",
+        ),
         (AttributeKind::STRING, "string"),
         (AttributeKind::NONE, "none"),
     ];
@@ -661,8 +735,6 @@ impl AttributeKind {
         if str.is_anon() { None } else { Some(str) }
     }
 }
-
-
 
 crate::zig_enum! {
     /// enum AttributeKindCodes
@@ -832,25 +904,75 @@ impl AttributeFpClass {
         _padding: 0,
     };
 
-    pub const NAN: AttributeFpClass = AttributeFpClass { signaling_nan: true, quiet_nan: true, ..Self::NONE_SET };
-    pub const SNAN: AttributeFpClass = AttributeFpClass { signaling_nan: true, ..Self::NONE_SET };
-    pub const QNAN: AttributeFpClass = AttributeFpClass { quiet_nan: true, ..Self::NONE_SET };
+    pub const NAN: AttributeFpClass = AttributeFpClass {
+        signaling_nan: true,
+        quiet_nan: true,
+        ..Self::NONE_SET
+    };
+    pub const SNAN: AttributeFpClass = AttributeFpClass {
+        signaling_nan: true,
+        ..Self::NONE_SET
+    };
+    pub const QNAN: AttributeFpClass = AttributeFpClass {
+        quiet_nan: true,
+        ..Self::NONE_SET
+    };
 
-    pub const INF: AttributeFpClass = AttributeFpClass { negative_infinity: true, positive_infinity: true, ..Self::NONE_SET };
-    pub const NINF: AttributeFpClass = AttributeFpClass { negative_infinity: true, ..Self::NONE_SET };
-    pub const PINF: AttributeFpClass = AttributeFpClass { positive_infinity: true, ..Self::NONE_SET };
+    pub const INF: AttributeFpClass = AttributeFpClass {
+        negative_infinity: true,
+        positive_infinity: true,
+        ..Self::NONE_SET
+    };
+    pub const NINF: AttributeFpClass = AttributeFpClass {
+        negative_infinity: true,
+        ..Self::NONE_SET
+    };
+    pub const PINF: AttributeFpClass = AttributeFpClass {
+        positive_infinity: true,
+        ..Self::NONE_SET
+    };
 
-    pub const ZERO: AttributeFpClass = AttributeFpClass { positive_zero: true, negative_zero: true, ..Self::NONE_SET };
-    pub const NZERO: AttributeFpClass = AttributeFpClass { negative_zero: true, ..Self::NONE_SET };
-    pub const PZERO: AttributeFpClass = AttributeFpClass { positive_zero: true, ..Self::NONE_SET };
+    pub const ZERO: AttributeFpClass = AttributeFpClass {
+        positive_zero: true,
+        negative_zero: true,
+        ..Self::NONE_SET
+    };
+    pub const NZERO: AttributeFpClass = AttributeFpClass {
+        negative_zero: true,
+        ..Self::NONE_SET
+    };
+    pub const PZERO: AttributeFpClass = AttributeFpClass {
+        positive_zero: true,
+        ..Self::NONE_SET
+    };
 
-    pub const SUB: AttributeFpClass = AttributeFpClass { positive_subnormal: true, negative_subnormal: true, ..Self::NONE_SET };
-    pub const NSUB: AttributeFpClass = AttributeFpClass { negative_subnormal: true, ..Self::NONE_SET };
-    pub const PSUB: AttributeFpClass = AttributeFpClass { positive_subnormal: true, ..Self::NONE_SET };
+    pub const SUB: AttributeFpClass = AttributeFpClass {
+        positive_subnormal: true,
+        negative_subnormal: true,
+        ..Self::NONE_SET
+    };
+    pub const NSUB: AttributeFpClass = AttributeFpClass {
+        negative_subnormal: true,
+        ..Self::NONE_SET
+    };
+    pub const PSUB: AttributeFpClass = AttributeFpClass {
+        positive_subnormal: true,
+        ..Self::NONE_SET
+    };
 
-    pub const NORM: AttributeFpClass = AttributeFpClass { positive_normal: true, negative_normal: true, ..Self::NONE_SET };
-    pub const NNORM: AttributeFpClass = AttributeFpClass { negative_normal: true, ..Self::NONE_SET };
-    pub const PNORM: AttributeFpClass = AttributeFpClass { positive_normal: true, ..Self::NONE_SET };
+    pub const NORM: AttributeFpClass = AttributeFpClass {
+        positive_normal: true,
+        negative_normal: true,
+        ..Self::NONE_SET
+    };
+    pub const NNORM: AttributeFpClass = AttributeFpClass {
+        negative_normal: true,
+        ..Self::NONE_SET
+    };
+    pub const PNORM: AttributeFpClass = AttributeFpClass {
+        positive_normal: true,
+        ..Self::NONE_SET
+    };
 
     /// The public decls in declaration order with their Zig names
     /// (`@typeInfo(FpClass).@"struct".decl_names`), as `format` iterates them.
@@ -945,8 +1067,14 @@ crate::packed_struct! {
 
 impl AttributeAllocKind {
     /// The field names in declaration order (excluding `_`), as `format` iterates them.
-    pub(crate) const FIELD_NAMES: &'static [&'static str] =
-        &["alloc", "realloc", "free", "uninitialized", "zeroed", "aligned"];
+    pub(crate) const FIELD_NAMES: &'static [&'static str] = &[
+        "alloc",
+        "realloc",
+        "free",
+        "uninitialized",
+        "zeroed",
+        "aligned",
+    ];
 }
 
 crate::packed_struct! {
@@ -1174,7 +1302,9 @@ impl Attribute {
             Attribute::VscaleRange(value) => value.to_bits(),
             Attribute::Nooutline => 0,
             Attribute::Nocreateundeforpoison => 0,
-            Attribute::Initializes(_) | Attribute::DeadOnReturn(_) | Attribute::Range(_) => panic!("TODO"),
+            Attribute::Initializes(_) | Attribute::DeadOnReturn(_) | Attribute::Range(_) => {
+                panic!("TODO")
+            }
             Attribute::String(string_attr) => {
                 return AttributeStorage {
                     kind: AttributeKind::from_string(string_attr.kind),
@@ -1222,7 +1352,10 @@ impl Attributes {
     }
 
     // zig: Builder.zig:2641 format
-    pub(crate) fn format(data: AttributesFormatData<'_>, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub(crate) fn format(
+        data: AttributesFormatData<'_>,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
         for attribute_index in data.attributes.slice(data.builder) {
             AttributeIndex::format(
                 AttributeIndexFormatData {
@@ -1237,7 +1370,11 @@ impl Attributes {
     }
 
     // zig: Builder.zig:2648 fmt
-    pub fn fmt(self, builder: &Builder, flags: AttributesFormatDataFlags) -> AttributesFormatData<'_> {
+    pub fn fmt(
+        self,
+        builder: &Builder,
+        flags: AttributesFormatDataFlags,
+    ) -> AttributesFormatData<'_> {
         AttributesFormatData {
             attributes: self,
             builder,
@@ -1371,18 +1508,39 @@ impl FunctionAttributesWip {
     }
 
     // zig: Builder.zig:2705 addParamAttr
-    pub fn add_param_attr(&mut self, param_index: usize, attribute: Attribute, builder: &mut Builder) {
-        self.add_attr(FunctionAttributes::PARAMS_INDEX + param_index, attribute, builder);
+    pub fn add_param_attr(
+        &mut self,
+        param_index: usize,
+        attribute: Attribute,
+        builder: &mut Builder,
+    ) {
+        self.add_attr(
+            FunctionAttributes::PARAMS_INDEX + param_index,
+            attribute,
+            builder,
+        );
     }
 
     // zig: Builder.zig:2714 addParamAttrIndex
-    pub fn add_param_attr_index(&mut self, param_index: usize, attribute_index: AttributeIndex, builder: &Builder) {
-        self.add_attr_index(FunctionAttributes::PARAMS_INDEX + param_index, attribute_index, builder);
+    pub fn add_param_attr_index(
+        &mut self,
+        param_index: usize,
+        attribute_index: AttributeIndex,
+        builder: &Builder,
+    ) {
+        self.add_attr_index(
+            FunctionAttributes::PARAMS_INDEX + param_index,
+            attribute_index,
+            builder,
+        );
     }
 
     // zig: Builder.zig:2723 removeParamAttr
     pub fn remove_param_attr(&mut self, param_index: usize, attribute_kind: AttributeKind) -> bool {
-        self.remove_attr(FunctionAttributes::PARAMS_INDEX + param_index, attribute_kind)
+        self.remove_attr(
+            FunctionAttributes::PARAMS_INDEX + param_index,
+            attribute_kind,
+        )
     }
 
     /// `finish`. Upstream takes `*const Wip`, but `builder.attrs` sorts each
@@ -1411,7 +1569,12 @@ impl FunctionAttributesWip {
     }
 
     // zig: Builder.zig:2749 addAttrIndex
-    pub(crate) fn add_attr_index(&mut self, index: usize, attribute_index: AttributeIndex, builder: &Builder) {
+    pub(crate) fn add_attr_index(
+        &mut self,
+        index: usize,
+        attribute_index: AttributeIndex,
+        builder: &Builder,
+    ) {
         let map = self.get_or_put_map(index);
         map.insert(attribute_index.get_kind(builder), attribute_index);
     }
@@ -1427,7 +1590,8 @@ impl FunctionAttributesWip {
     // zig: Builder.zig:2764 getOrPutMap
     pub(crate) fn get_or_put_map(&mut self, index: usize) -> &mut FunctionAttributesWipMap {
         if index >= self.maps.len() {
-            self.maps.resize_with(index + 1, FunctionAttributesWipMap::default);
+            self.maps
+                .resize_with(index + 1, FunctionAttributesWipMap::default);
         }
         &mut self.maps[index]
     }
@@ -1477,14 +1641,22 @@ impl Builder {
     // zig: Builder.zig:10327 fnAttrs
     pub fn fn_attrs(&mut self, fn_attributes: &[Attributes]) -> FunctionAttributes {
         self.function_attributes_set.reserve(1);
-        let len = match fn_attributes.iter().rposition(|&attributes| attributes != Attributes::NONE) {
+        let len = match fn_attributes
+            .iter()
+            .rposition(|&attributes| attributes != Attributes::NONE)
+        {
             Some(last) => last + 1,
             None => 0,
         };
-        let data: Vec<u32> = fn_attributes[..len].iter().map(|attributes| attributes.0).collect();
+        let data: Vec<u32> = fn_attributes[..len]
+            .iter()
+            .map(|attributes| attributes.0)
+            .collect();
         let function_attributes = FunctionAttributes(self.attr_generic(&data));
 
-        self.function_attributes_set.entry(function_attributes).or_insert(());
+        self.function_attributes_set
+            .entry(function_attributes)
+            .or_insert(());
         function_attributes
     }
 
@@ -1594,7 +1766,10 @@ mod tests {
         let llvm = value.to_llvm();
         assert_eq!(AttributeAllocSizeToLlvmResult::BITS, 64);
         assert_eq!(llvm.to_bits(), 0x0000_1234_0000_abcd);
-        assert_eq!(AttributeAllocSizeToLlvmResult::from_bits(0x0000_1234_0000_abcd), llvm);
+        assert_eq!(
+            AttributeAllocSizeToLlvmResult::from_bits(0x0000_1234_0000_abcd),
+            llvm
+        );
         let none = AttributeAllocSize {
             elem_size: 8,
             num_elems: AttributeAllocSize::NONE,
@@ -1613,7 +1788,10 @@ mod tests {
         assert_eq!(AttributeMemory::BITS, 32);
         assert_eq!(value.to_bits(), 0b11_10_01);
         assert_eq!(AttributeMemory::from_bits(0b11_10_01), value);
-        assert_eq!(AttributeMemory::all(AttributeMemoryEffect::Write).to_bits(), 0b10_10_10);
+        assert_eq!(
+            AttributeMemory::all(AttributeMemoryEffect::Write).to_bits(),
+            0b10_10_10
+        );
         assert_eq!(AttributeMemory::default().to_bits(), 0);
     }
 
@@ -1627,10 +1805,16 @@ mod tests {
         assert_eq!(AttributeVScaleRange::BITS, 32);
         assert_eq!(value.to_bits(), 63 << 6 | 3);
         assert_eq!(AttributeVScaleRange::from_bits(63 << 6 | 3), value);
-        let llvm = AttributeVScaleRangeToLlvmResult { max: 0x1111, min: 0x2222 };
+        let llvm = AttributeVScaleRangeToLlvmResult {
+            max: 0x1111,
+            min: 0x2222,
+        };
         assert_eq!(AttributeVScaleRangeToLlvmResult::BITS, 64);
         assert_eq!(llvm.to_bits(), 0x0000_2222_0000_1111);
-        assert_eq!(AttributeVScaleRangeToLlvmResult::from_bits(0x0000_2222_0000_1111), llvm);
+        assert_eq!(
+            AttributeVScaleRangeToLlvmResult::from_bits(0x0000_2222_0000_1111),
+            llvm
+        );
     }
 
     #[test]
@@ -1648,7 +1832,10 @@ mod tests {
         assert_eq!(AttributeKind::NOALIAS.name(), "noalias");
         assert_eq!(AttributeKind::VSCALE_RANGE.name(), "vscale_range");
         assert_eq!(AttributeKindAttrKind::ALL.len(), 108);
-        assert_eq!(AttributeKindAttrKind::from_raw(108), AttributeKindAttrKind::Flatten);
+        assert_eq!(
+            AttributeKindAttrKind::from_raw(108),
+            AttributeKindAttrKind::Flatten
+        );
         assert_eq!(AttributeKindAttrKind::ZExt.name(), "Z_EXT");
     }
 
@@ -1666,7 +1853,12 @@ mod tests {
         let attribute = Attribute::Memory(AttributeMemory::all(AttributeMemoryEffect::Read));
         assert_eq!(attribute.to_storage().value, 0b01_01_01);
         assert_eq!(Attribute::Nounwind.to_storage().value, 0);
-        assert_eq!(Attribute::Uwtable(AttributeUwTable::DEFAULT).to_storage().value, 2);
+        assert_eq!(
+            Attribute::Uwtable(AttributeUwTable::DEFAULT)
+                .to_storage()
+                .value,
+            2
+        );
         assert_eq!(Attribute::Byval(Type::I32).to_storage().value, Type::I32.0);
     }
 }

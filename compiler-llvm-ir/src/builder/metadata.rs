@@ -139,7 +139,10 @@ impl Metadata {
     }
 
     // zig: Builder.zig:9295 toString
-    #[allow(clippy::inherent_to_string_shadow_display, clippy::wrong_self_convention)]
+    #[allow(
+        clippy::inherent_to_string_shadow_display,
+        clippy::wrong_self_convention
+    )]
     pub fn to_string(self) -> MetadataString {
         assert!(self.kind == MetadataKind::String);
         MetadataString(self.index)
@@ -246,8 +249,15 @@ impl MetadataString {
     }
 
     // zig: Builder.zig:9288 format
-    pub(crate) fn format(data: &MetadataStringFormatData<'_>, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
-        Builder::print_escaped_string(data.metadata.slice(data.builder), QuoteBehavior::AlwaysQuote, w)
+    pub(crate) fn format(
+        data: &MetadataStringFormatData<'_>,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
+        Builder::print_escaped_string(
+            data.metadata.slice(data.builder),
+            QuoteBehavior::AlwaysQuote,
+            w,
+        )
     }
 
     // zig: Builder.zig:9291 fmt
@@ -507,7 +517,8 @@ fn metadata_format_flags(
     let mut need_pipe = false;
     for field in fields {
         match *field {
-            MetadataFlagsFormatField::Bool(name, set) | MetadataFlagsFormatField::Enum(name, set) => {
+            MetadataFlagsFormatField::Bool(name, set)
+            | MetadataFlagsFormatField::Enum(name, set) => {
                 if set {
                     if need_pipe {
                         w.write_str(" | ")?;
@@ -533,7 +544,10 @@ impl MetadataDIFlags {
         metadata_format_flags(
             "DIFlag",
             &[
-                Enum(self.visibility.name(), self.visibility != MetadataDIFlagsVisibility::Zero),
+                Enum(
+                    self.visibility.name(),
+                    self.visibility != MetadataDIFlagsVisibility::Zero,
+                ),
                 Bool("FwdDecl", self.fwd_decl),
                 Bool("AppleBlock", self.apple_block),
                 Int(self.reserved_bit4 as u64),
@@ -548,7 +562,10 @@ impl MetadataDIFlags {
                 Bool("LValueReference", self.l_value_reference),
                 Bool("RValueReference", self.r_value_reference),
                 Bool("ExportSymbols", self.export_symbols),
-                Enum(self.inheritance.name(), self.inheritance != MetadataDIFlagsInheritance::Zero),
+                Enum(
+                    self.inheritance.name(),
+                    self.inheritance != MetadataDIFlagsInheritance::Zero,
+                ),
                 Bool("IntroducedVirtual", self.introduced_virtual),
                 Bool("BitField", self.bit_field),
                 Bool("NoReturn", self.no_return),
@@ -1101,14 +1118,22 @@ impl std::fmt::Write for MetadataStringBytesWriter<'_> {
 
 impl Builder {
     // zig: Builder.zig:13323 ensureUnusedMetadataCapacity
-    pub(crate) fn ensure_unused_metadata_capacity<Extra: ExtraData>(&mut self, count: usize, trail_len: usize) {
+    pub(crate) fn ensure_unused_metadata_capacity<Extra: ExtraData>(
+        &mut self,
+        count: usize,
+        trail_len: usize,
+    ) {
         self.metadata_map.ensure_unused_capacity(count);
         self.metadata_items.reserve(count);
-        self.metadata_extra.reserve(count * (Extra::LEN + trail_len));
+        self.metadata_extra
+            .reserve(count * (Extra::LEN + trail_len));
     }
 
     // zig: Builder.zig:13337 addMetadataExtraAssumeCapacity
-    pub(crate) fn add_metadata_extra_assume_capacity<T: ExtraData>(&mut self, extra: T) -> MetadataItemExtraIndex {
+    pub(crate) fn add_metadata_extra_assume_capacity<T: ExtraData>(
+        &mut self,
+        extra: T,
+    ) -> MetadataItemExtraIndex {
         crate::intern::add_extra(&mut self.metadata_extra, &extra)
     }
 
@@ -1140,13 +1165,14 @@ impl Builder {
 
         let indices = &self.metadata_string_indices;
         let string_bytes = &self.metadata_string_bytes;
-        let gop = self
-            .metadata_string_map
-            .get_or_put_assume_capacity_adapted(crate::intern::hash_of(bytes), |rhs_index| {
+        let gop = self.metadata_string_map.get_or_put_assume_capacity_adapted(
+            crate::intern::hash_of(bytes),
+            |rhs_index| {
                 let start = indices[rhs_index] as usize;
                 let end = indices[rhs_index + 1] as usize;
                 bytes == &string_bytes[start..end]
-            });
+            },
+        );
         if !gop.found_existing {
             self.metadata_string_bytes.extend_from_slice(bytes);
             self.metadata_string_indices
@@ -1169,9 +1195,15 @@ impl Builder {
     }
 
     // zig: Builder.zig:13441 metadataStringFmtAssumeCapacity
-    pub fn metadata_string_fmt_assume_capacity(&mut self, fmt_args: std::fmt::Arguments<'_>) -> MetadataString {
-        std::fmt::Write::write_fmt(&mut MetadataStringBytesWriter(&mut self.metadata_string_bytes), fmt_args)
-            .unwrap();
+    pub fn metadata_string_fmt_assume_capacity(
+        &mut self,
+        fmt_args: std::fmt::Arguments<'_>,
+    ) -> MetadataString {
+        std::fmt::Write::write_fmt(
+            &mut MetadataStringBytesWriter(&mut self.metadata_string_bytes),
+            fmt_args,
+        )
+        .unwrap();
         self.trailing_metadata_string_assume_capacity()
     }
 
@@ -1189,13 +1221,14 @@ impl Builder {
         let string_bytes = &self.metadata_string_bytes;
         let bytes: &[u8] = &string_bytes[start..];
         assert!(!bytes.is_empty());
-        let gop = self
-            .metadata_string_map
-            .get_or_put_assume_capacity_adapted(crate::intern::hash_of(bytes), |rhs_index| {
+        let gop = self.metadata_string_map.get_or_put_assume_capacity_adapted(
+            crate::intern::hash_of(bytes),
+            |rhs_index| {
                 let rhs_start = indices[rhs_index] as usize;
                 let rhs_end = indices[rhs_index + 1] as usize;
                 bytes == &string_bytes[rhs_start..rhs_end]
-            });
+            },
+        );
         if gop.found_existing {
             self.metadata_string_bytes.truncate(start);
         } else {
@@ -1213,7 +1246,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:13475 debugFile
-    pub fn debug_file(&mut self, filename: Option<MetadataString>, directory: Option<MetadataString>) -> Metadata {
+    pub fn debug_file(
+        &mut self,
+        filename: Option<MetadataString>,
+        directory: Option<MetadataString>,
+    ) -> Metadata {
         self.ensure_unused_metadata_capacity::<MetadataFile>(1, 0);
         self.debug_file_assume_capacity(filename, directory)
     }
@@ -1259,7 +1296,13 @@ impl Builder {
     }
 
     // zig: Builder.zig:13531 debugLocation
-    pub fn debug_location(&mut self, line: u32, column: u32, scope: Metadata, inlined_at: Option<Metadata>) -> Metadata {
+    pub fn debug_location(
+        &mut self,
+        line: u32,
+        column: u32,
+        scope: Metadata,
+        inlined_at: Option<Metadata>,
+    ) -> Metadata {
         self.ensure_unused_metadata_capacity::<MetadataLocation>(1, 0);
         self.debug_location_assume_capacity(line, column, scope, inlined_at)
     }
@@ -1271,19 +1314,31 @@ impl Builder {
     }
 
     // zig: Builder.zig:13551 debugUnsignedType
-    pub fn debug_unsigned_type(&mut self, name: Option<MetadataString>, size_in_bits: u64) -> Metadata {
+    pub fn debug_unsigned_type(
+        &mut self,
+        name: Option<MetadataString>,
+        size_in_bits: u64,
+    ) -> Metadata {
         self.ensure_unused_metadata_capacity::<MetadataBasicType>(1, 0);
         self.debug_unsigned_type_assume_capacity(name, size_in_bits)
     }
 
     // zig: Builder.zig:13560 debugSignedType
-    pub fn debug_signed_type(&mut self, name: Option<MetadataString>, size_in_bits: u64) -> Metadata {
+    pub fn debug_signed_type(
+        &mut self,
+        name: Option<MetadataString>,
+        size_in_bits: u64,
+    ) -> Metadata {
         self.ensure_unused_metadata_capacity::<MetadataBasicType>(1, 0);
         self.debug_signed_type_assume_capacity(name, size_in_bits)
     }
 
     // zig: Builder.zig:13569 debugFloatType
-    pub fn debug_float_type(&mut self, name: Option<MetadataString>, size_in_bits: u64) -> Metadata {
+    pub fn debug_float_type(
+        &mut self,
+        name: Option<MetadataString>,
+        size_in_bits: u64,
+    ) -> Metadata {
         self.ensure_unused_metadata_capacity::<MetadataBasicType>(1, 0);
         self.debug_float_type_assume_capacity(name, size_in_bits)
     }
@@ -1438,7 +1493,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:13793 debugSubrange
-    pub fn debug_subrange(&mut self, lower_bound: Option<Metadata>, count: Option<Metadata>) -> Metadata {
+    pub fn debug_subrange(
+        &mut self,
+        lower_bound: Option<Metadata>,
+        count: Option<Metadata>,
+    ) -> Metadata {
         self.ensure_unused_metadata_capacity::<MetadataSubrange>(1, 0);
         self.debug_subrange_assume_capacity(lower_bound, count)
     }
@@ -1453,7 +1512,10 @@ impl Builder {
     pub fn metadata_tuple(&mut self, elements: &[Metadata]) -> Metadata {
         // `@ptrCast` to `[]const Metadata.Optional`: bit 31 of a `Metadata` is
         // zero, which is `is_none = false`.
-        let optionals: Vec<MetadataOptional> = elements.iter().map(|element| element.to_optional()).collect();
+        let optionals: Vec<MetadataOptional> = elements
+            .iter()
+            .map(|element| element.to_optional())
+            .collect();
         self.metadata_tuple_optionals(&optionals)
     }
 
@@ -1506,7 +1568,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:13868 debugGlobalVarExpression
-    pub fn debug_global_var_expression(&mut self, variable: Option<Metadata>, expression: Option<Metadata>) -> Metadata {
+    pub fn debug_global_var_expression(
+        &mut self,
+        variable: Option<Metadata>,
+        expression: Option<Metadata>,
+    ) -> Metadata {
         self.ensure_unused_metadata_capacity::<MetadataGlobalVarExpression>(1, 0);
         self.debug_global_var_expression_assume_capacity(variable, expression)
     }
@@ -1558,7 +1624,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:13929 metadataDistinctAssumeCapacity
-    pub(crate) fn metadata_distinct_assume_capacity<T: ExtraData>(&mut self, tag: MetadataTag, value: T) -> Metadata {
+    pub(crate) fn metadata_distinct_assume_capacity<T: ExtraData>(
+        &mut self,
+        tag: MetadataTag,
+        value: T,
+    ) -> Metadata {
         let index = self.metadata_items.len();
         let _ = self.metadata_map.add_one_unindexed_assume_capacity();
         let data = self.add_metadata_extra_assume_capacity(value);
@@ -1570,7 +1640,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:13939 addNamedMetadataAssumeCapacity
-    pub(crate) fn add_named_metadata_assume_capacity(&mut self, name: String, operands: &[Metadata]) {
+    pub(crate) fn add_named_metadata_assume_capacity(
+        &mut self,
+        name: String,
+        operands: &[Metadata],
+    ) {
         assert!(name != String::NONE);
         let extra_index = u32::try_from(self.metadata_extra.len()).unwrap();
         self.metadata_extra
@@ -1668,7 +1742,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:14041 debugBoolTypeAssumeCapacity
-    pub(crate) fn debug_bool_type_assume_capacity(&mut self, name: Option<MetadataString>, size_in_bits: u64) -> Metadata {
+    pub(crate) fn debug_bool_type_assume_capacity(
+        &mut self,
+        name: Option<MetadataString>,
+        size_in_bits: u64,
+    ) -> Metadata {
         assert!(!self.strip);
         self.metadata_simple_assume_capacity(
             MetadataTag::BasicBoolType,
@@ -1698,7 +1776,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:14059 debugSignedTypeAssumeCapacity
-    pub(crate) fn debug_signed_type_assume_capacity(&mut self, name: Option<MetadataString>, size_in_bits: u64) -> Metadata {
+    pub(crate) fn debug_signed_type_assume_capacity(
+        &mut self,
+        name: Option<MetadataString>,
+        size_in_bits: u64,
+    ) -> Metadata {
         assert!(!self.strip);
         self.metadata_simple_assume_capacity(
             MetadataTag::BasicSignedType,
@@ -1711,7 +1793,11 @@ impl Builder {
     }
 
     // zig: Builder.zig:14068 debugFloatTypeAssumeCapacity
-    pub(crate) fn debug_float_type_assume_capacity(&mut self, name: Option<MetadataString>, size_in_bits: u64) -> Metadata {
+    pub(crate) fn debug_float_type_assume_capacity(
+        &mut self,
+        name: Option<MetadataString>,
+        size_in_bits: u64,
+    ) -> Metadata {
         assert!(!self.strip);
         self.metadata_simple_assume_capacity(
             MetadataTag::BasicFloatType,
@@ -1727,7 +1813,8 @@ impl Builder {
     pub(crate) fn debug_forward_reference_assume_capacity(&mut self) -> Metadata {
         assert!(!self.strip);
         let index = self.metadata_forward_references.len();
-        self.metadata_forward_references.push(MetadataOptional::NONE);
+        self.metadata_forward_references
+            .push(MetadataOptional::NONE);
         Metadata {
             index: u32::try_from(index).unwrap(),
             kind: MetadataKind::Forward,
@@ -1871,7 +1958,10 @@ impl Builder {
     }
 
     // zig: Builder.zig:14317 debugSubroutineTypeAssumeCapacity
-    pub(crate) fn debug_subroutine_type_assume_capacity(&mut self, types_tuple: Option<Metadata>) -> Metadata {
+    pub(crate) fn debug_subroutine_type_assume_capacity(
+        &mut self,
+        types_tuple: Option<Metadata>,
+    ) -> Metadata {
         assert!(!self.strip);
         self.metadata_simple_assume_capacity(
             MetadataTag::SubroutineType,
@@ -1912,7 +2002,10 @@ impl Builder {
     }
 
     // zig: Builder.zig:14451 metadataTupleOptionalsAssumeCapacity
-    pub(crate) fn metadata_tuple_optionals_assume_capacity(&mut self, elements: &[MetadataOptional]) -> Metadata {
+    pub(crate) fn metadata_tuple_optionals_assume_capacity(
+        &mut self,
+        elements: &[MetadataOptional],
+    ) -> Metadata {
         let hash = crate::intern::hash_of(&(MetadataTag::Tuple, elements));
         let found = self.metadata_map.get_index_adapted(hash, |rhs_index| {
             if MetadataTag::Tuple != self.metadata_items[rhs_index].tag {
@@ -1920,7 +2013,8 @@ impl Builder {
             }
             let rhs_data = self.metadata_items[rhs_index].data;
             let mut rhs_extra = self.metadata_extra_data_trail::<MetadataTuple>(rhs_data);
-            let rhs_elements: Vec<MetadataOptional> = rhs_extra.trail.next(rhs_extra.data.elements_len, self);
+            let rhs_elements: Vec<MetadataOptional> =
+                rhs_extra.trail.next(rhs_extra.data.elements_len, self);
             elements == rhs_elements.as_slice()
         });
         let index = match found {
@@ -2033,8 +2127,14 @@ mod tests {
         assert_eq!(optional.to_bits(), 7 | 2 << 29 | 1 << 31);
         assert_eq!(MetadataOptional::from_bits(7 | 2 << 29 | 1 << 31), optional);
         assert_eq!(MetadataOptional::NONE.to_bits(), 0x8000_0000);
-        assert_eq!(MetadataStringOptional::NONE.0, MetadataOptional::NONE.to_bits());
-        assert_eq!(MetadataOptional::EMPTY_TUPLE.to_bits(), Metadata::EMPTY_TUPLE.to_bits());
+        assert_eq!(
+            MetadataStringOptional::NONE.0,
+            MetadataOptional::NONE.to_bits()
+        );
+        assert_eq!(
+            MetadataOptional::EMPTY_TUPLE.to_bits(),
+            Metadata::EMPTY_TUPLE.to_bits()
+        );
         let m = Metadata {
             index: 9,
             kind: MetadataKind::Node,
@@ -2050,10 +2150,19 @@ mod tests {
         let s = MetadataString(42);
         assert_eq!(MetadataStringOptional::wrap(Some(s)).unwrap(), Some(s));
         assert_eq!(MetadataStringOptional::NONE.unwrap(), None);
-        assert_eq!(s.to_metadata(), Metadata { index: 42, kind: MetadataKind::String });
+        assert_eq!(
+            s.to_metadata(),
+            Metadata {
+                index: 42,
+                kind: MetadataKind::String
+            }
+        );
         assert_eq!(s.to_metadata().to_string(), s);
         assert_eq!(s.to_optional().to_metadata(), s.to_metadata().to_optional());
-        assert_eq!(MetadataStringOptional::NONE.to_metadata(), MetadataOptional::NONE);
+        assert_eq!(
+            MetadataStringOptional::NONE.to_metadata(),
+            MetadataOptional::NONE
+        );
     }
 
     #[test]
@@ -2165,7 +2274,10 @@ mod tests {
     fn metadata_tag_values() {
         assert_eq!(MetadataTag::ALL.len(), 38);
         assert_eq!(MetadataTag::Constant as u8, 37);
-        assert_eq!(MetadataTag::SubprogramOptimizedLocalDefinition.name(), "subprogram optimized local definition");
+        assert_eq!(
+            MetadataTag::SubprogramOptimizedLocalDefinition.name(),
+            "subprogram optimized local definition"
+        );
         assert!(MetadataTag::Expression.is_inline());
         assert!(MetadataTag::Constant.is_inline());
         assert!(!MetadataTag::Tuple.is_inline());
@@ -2198,7 +2310,19 @@ mod tests {
         assert_eq!(index, 1);
         assert_eq!(
             extra,
-            [0xdead, 3, 0x8000_0000, 4 | 1 << 29, 17, 0x8000_0000, 64, 1, 8, 0, 1 << 29]
+            [
+                0xdead,
+                3,
+                0x8000_0000,
+                4 | 1 << 29,
+                17,
+                0x8000_0000,
+                64,
+                1,
+                8,
+                0,
+                1 << 29
+            ]
         );
         let result = crate::intern::extra_data_trail::<MetadataCompositeType>(&extra, index);
         assert_eq!(result.data, composite);
@@ -2226,6 +2350,9 @@ mod tests {
         let mut extra = Vec::new();
         crate::intern::add_extra(&mut extra, &subprogram);
         assert_eq!(extra[6], 1 << 8);
-        assert_eq!(crate::intern::extra_data_trail::<MetadataSubprogram>(&extra, 0).data, subprogram);
+        assert_eq!(
+            crate::intern::extra_data_trail::<MetadataSubprogram>(&extra, 0).data,
+            subprogram
+        );
     }
 }

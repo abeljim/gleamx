@@ -57,11 +57,18 @@ impl String {
     // zig: Builder.zig:873 slice
     pub fn slice(self, builder: &Builder) -> Option<&[u8]> {
         let index = self.to_index()?;
-        Some(interned_string_slice(&builder.string_indices, &builder.string_bytes, index))
+        Some(interned_string_slice(
+            &builder.string_indices,
+            &builder.string_bytes,
+            index,
+        ))
     }
 
     // zig: Builder.zig:885 format
-    pub(crate) fn format(data: StringFormatData<'_>, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub(crate) fn format(
+        data: StringFormatData<'_>,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
         assert!(data.string != String::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {
             return write!(w, "{}", data.string.0);
@@ -109,7 +116,9 @@ impl String {
 
     // zig: Builder.zig:922 toIndex
     pub(crate) fn to_index(self) -> Option<usize> {
-        self.0.checked_sub(String::EMPTY.0).map(|index| index as usize)
+        self.0
+            .checked_sub(String::EMPTY.0)
+            .map(|index| index as usize)
     }
 }
 
@@ -141,7 +150,10 @@ impl StringAdapter<'_> {
 
     // zig: Builder.zig:931 eql
     pub fn eql(&self, lhs_key: &[u8], _: (), rhs_index: usize) -> bool {
-        lhs_key == String::from_index(Some(rhs_index)).slice(self.builder).unwrap()
+        lhs_key
+            == String::from_index(Some(rhs_index))
+                .slice(self.builder)
+                .unwrap()
     }
 }
 
@@ -163,7 +175,10 @@ impl StrtabString {
     }
 
     // zig: Builder.zig:3294 format
-    pub(crate) fn format(data: StrtabStringFormatData<'_>, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub(crate) fn format(
+        data: StrtabStringFormatData<'_>,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
         assert!(data.string != StrtabString::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {
             return write!(w, "{}", data.string.0);
@@ -175,7 +190,11 @@ impl StrtabString {
     }
 
     // zig: Builder.zig:3301 fmt
-    pub fn fmt(self, builder: &Builder, quote_behavior: Option<QuoteBehavior>) -> StrtabStringFormatData<'_> {
+    pub fn fmt(
+        self,
+        builder: &Builder,
+        quote_behavior: Option<QuoteBehavior>,
+    ) -> StrtabStringFormatData<'_> {
         StrtabStringFormatData {
             string: self,
             builder,
@@ -193,7 +212,9 @@ impl StrtabString {
 
     // zig: Builder.zig:3317 toIndex
     pub(crate) fn to_index(self) -> Option<usize> {
-        self.0.checked_sub(StrtabString::EMPTY.0).map(|index| index as usize)
+        self.0
+            .checked_sub(StrtabString::EMPTY.0)
+            .map(|index| index as usize)
     }
 }
 
@@ -225,7 +246,10 @@ impl StrtabStringAdapter<'_> {
 
     // zig: Builder.zig:3326 eql
     pub fn eql(&self, lhs_key: &[u8], _: (), rhs_index: usize) -> bool {
-        lhs_key == StrtabString::from_index(Some(rhs_index)).slice(self.builder).unwrap()
+        lhs_key
+            == StrtabString::from_index(Some(rhs_index))
+                .slice(self.builder)
+                .unwrap()
     }
 }
 
@@ -254,10 +278,12 @@ impl Builder {
     // zig: Builder.zig:3345 strtabStringIfExists
     pub fn strtab_string_if_exists(&self, bytes: &[u8]) -> Option<StrtabString> {
         let adapter = StrtabStringAdapter { builder: self };
-        Some(StrtabString::from_index(Some(self.strtab_string_map.get_index_adapted(
-            adapter.hash(bytes) as u64,
-            |rhs_index| adapter.eql(bytes, (), rhs_index),
-        )?)))
+        Some(StrtabString::from_index(Some(
+            self.strtab_string_map
+                .get_index_adapted(adapter.hash(bytes) as u64, |rhs_index| {
+                    adapter.eql(bytes, (), rhs_index)
+                })?,
+        )))
     }
 
     /// `strtabStringFmt`: `fmt_args` is the `format_args!` of Zig's
@@ -270,7 +296,10 @@ impl Builder {
     }
 
     // zig: Builder.zig:3358 strtabStringFmtAssumeCapacity
-    pub fn strtab_string_fmt_assume_capacity(&mut self, fmt_args: std::fmt::Arguments<'_>) -> StrtabString {
+    pub fn strtab_string_fmt_assume_capacity(
+        &mut self,
+        fmt_args: std::fmt::Arguments<'_>,
+    ) -> StrtabString {
         self.strtab_string_bytes
             .extend_from_slice(std::fmt::format(fmt_args).as_bytes());
         self.trailing_strtab_string_assume_capacity()
@@ -333,10 +362,12 @@ impl Builder {
     // zig: Builder.zig:10197 stringIfExists
     pub fn string_if_exists(&self, bytes: &[u8]) -> Option<String> {
         let adapter = StringAdapter { builder: self };
-        Some(String::from_index(Some(self.string_map.get_index_adapted(
-            adapter.hash(bytes) as u64,
-            |rhs_index| adapter.eql(bytes, (), rhs_index),
-        )?)))
+        Some(String::from_index(Some(
+            self.string_map
+                .get_index_adapted(adapter.hash(bytes) as u64, |rhs_index| {
+                    adapter.eql(bytes, (), rhs_index)
+                })?,
+        )))
     }
 
     /// `fmt`: `fmt_args` is the `format_args!` of Zig's `fmt_str`/`fmt_args`

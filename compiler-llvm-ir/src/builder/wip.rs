@@ -103,7 +103,12 @@ pub struct WipFunctionWipSwitch {
 }
 
 impl WipFunctionWipSwitch {
-    pub fn add_case(&mut self, val: Constant, dest: WipFunctionBlockIndex, wip: &mut WipFunction<'_>) {
+    pub fn add_case(
+        &mut self,
+        val: Constant,
+        dest: WipFunctionBlockIndex,
+        wip: &mut WipFunction<'_>,
+    ) {
         todo!("port: Builder.zig:6611 addCase")
     }
 
@@ -129,7 +134,12 @@ impl WipFunctionWipPhi {
         self.instruction.to_value()
     }
 
-    pub fn finish(self, vals: &[Value], blocks: &[WipFunctionBlockIndex], wip: &mut WipFunction<'_>) {
+    pub fn finish(
+        self,
+        vals: &[Value],
+        blocks: &[WipFunctionBlockIndex],
+        wip: &mut WipFunction<'_>,
+    ) {
         todo!("port: Builder.zig:7261 finish")
     }
 }
@@ -211,7 +221,11 @@ impl<'a> WipFunction<'a> {
         todo!("port: Builder.zig:6633 switch")
     }
 
-    pub fn indirectbr(&mut self, addr: Value, targets: &[WipFunctionBlockIndex]) -> FunctionInstructionIndex {
+    pub fn indirectbr(
+        &mut self,
+        addr: Value,
+        targets: &[WipFunctionBlockIndex],
+    ) -> FunctionInstructionIndex {
         todo!("port: Builder.zig:6655 indirectbr")
     }
 
@@ -239,7 +253,13 @@ impl<'a> WipFunction<'a> {
         self.bin(FunctionInstructionTag::Sub, zero, val, name)
     }
 
-    pub fn bin(&mut self, tag: FunctionInstructionTag, lhs: Value, rhs: Value, name: &[u8]) -> Value {
+    pub fn bin(
+        &mut self,
+        tag: FunctionInstructionTag,
+        lhs: Value,
+        rhs: Value,
+        name: &[u8],
+    ) -> Value {
         todo!("port: Builder.zig:6708 bin")
     }
 
@@ -344,7 +364,14 @@ impl<'a> WipFunction<'a> {
         ptr: Value,
         alignment: Alignment,
     ) -> FunctionInstructionIndex {
-        self.store_atomic(kind, val, ptr, SyncScope::System, AtomicOrdering::None, alignment)
+        self.store_atomic(
+            kind,
+            val,
+            ptr,
+            SyncScope::System,
+            AtomicOrdering::None,
+            alignment,
+        )
     }
 
     pub fn store_atomic(
@@ -359,7 +386,11 @@ impl<'a> WipFunction<'a> {
         todo!("port: Builder.zig:6977 storeAtomic")
     }
 
-    pub fn fence(&mut self, sync_scope: SyncScope, ordering: AtomicOrdering) -> FunctionInstructionIndex {
+    pub fn fence(
+        &mut self,
+        sync_scope: SyncScope,
+        ordering: AtomicOrdering,
+    ) -> FunctionInstructionIndex {
         todo!("port: Builder.zig:7010 fence")
     }
 
@@ -432,11 +463,19 @@ impl<'a> WipFunction<'a> {
         if val_ty == ty {
             return val;
         }
-        let tag = self.builder.conv_tag(val_signedness, val_ty, ty_signedness, ty);
+        let tag = self
+            .builder
+            .conv_tag(val_signedness, val_ty, ty_signedness, ty);
         self.cast(tag, val, ty, name)
     }
 
-    pub fn cast(&mut self, tag: FunctionInstructionTag, val: Value, ty: Type, name: &[u8]) -> Value {
+    pub fn cast(
+        &mut self,
+        tag: FunctionInstructionTag,
+        val: Value,
+        ty: Type,
+        name: &[u8],
+    ) -> Value {
         todo!("port: Builder.zig:7184 cast")
     }
 
@@ -478,7 +517,14 @@ impl<'a> WipFunction<'a> {
     }
 
     // zig: Builder.zig:7285 select
-    pub fn select(&mut self, fast: FastMathKind, cond: Value, lhs: Value, rhs: Value, name: &[u8]) -> Value {
+    pub fn select(
+        &mut self,
+        fast: FastMathKind,
+        cond: Value,
+        lhs: Value,
+        rhs: Value,
+        name: &[u8],
+    ) -> Value {
         self.select_tag(
             match fast {
                 FastMathKind::Normal => FunctionInstructionTag::Select,
@@ -503,7 +549,16 @@ impl<'a> WipFunction<'a> {
         args: &[Value],
         name: &[u8],
     ) -> Value {
-        self.call_inner(kind, call_conv, function_attributes, ty, callee, args, name, false)
+        self.call_inner(
+            kind,
+            call_conv,
+            function_attributes,
+            ty,
+            callee,
+            args,
+            name,
+            false,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -651,11 +706,22 @@ impl<'a> WipFunction<'a> {
         self.blocks = Vec::new();
     }
 
-    pub(crate) fn cmp_tag(&mut self, tag: FunctionInstructionTag, lhs: Value, rhs: Value, name: &[u8]) -> Value {
+    pub(crate) fn cmp_tag(
+        &mut self,
+        tag: FunctionInstructionTag,
+        lhs: Value,
+        rhs: Value,
+        name: &[u8],
+    ) -> Value {
         todo!("port: Builder.zig:8063 cmpTag")
     }
 
-    pub(crate) fn phi_tag(&mut self, tag: FunctionInstructionTag, ty: Type, name: &[u8]) -> WipFunctionWipPhi {
+    pub(crate) fn phi_tag(
+        &mut self,
+        tag: FunctionInstructionTag,
+        ty: Type,
+        name: &[u8],
+    ) -> WipFunctionWipPhi {
         todo!("port: Builder.zig:8128 phiTag")
     }
 
@@ -673,18 +739,29 @@ impl<'a> WipFunction<'a> {
     /// Reserves `extra` space for `count` `Extra` structs with `trail_len`
     /// trailing words each.
     // zig: Builder.zig:8176 ensureUnusedExtraCapacity
-    pub(crate) fn ensure_unused_extra_capacity<Extra: ExtraData>(&mut self, count: usize, trail_len: usize) {
+    pub(crate) fn ensure_unused_extra_capacity<Extra: ExtraData>(
+        &mut self,
+        count: usize,
+        trail_len: usize,
+    ) {
         self.extra.reserve(count * (Extra::LEN + trail_len));
     }
 
-    pub(crate) fn add_inst(&mut self, name: Option<&[u8]>, instruction: WipFunctionInstruction) -> FunctionInstructionIndex {
+    pub(crate) fn add_inst(
+        &mut self,
+        name: Option<&[u8]>,
+        instruction: WipFunctionInstruction,
+    ) -> FunctionInstructionIndex {
         todo!("port: Builder.zig:8188 addInst")
     }
 
     /// Appends `extra` to `WipFunction.extra` field by field (u32 as is, index
     /// enums as their backing integer, packed structs bit-cast).
     // zig: Builder.zig:8221 addExtraAssumeCapacity
-    pub(crate) fn add_extra_assume_capacity<T: ExtraData>(&mut self, extra: T) -> FunctionInstructionExtraIndex {
+    pub(crate) fn add_extra_assume_capacity<T: ExtraData>(
+        &mut self,
+        extra: T,
+    ) -> FunctionInstructionExtraIndex {
         crate::intern::add_extra(&mut self.extra, &extra)
     }
 
@@ -739,15 +816,23 @@ mod tests {
     fn block_index_entry_is_zero() {
         assert_eq!(WipFunctionBlockIndex::ENTRY, WipFunctionBlockIndex(0));
         assert_eq!(
-            <WipFunctionBlockIndex as crate::packed::PackedField>::to_packed(WipFunctionBlockIndex(7)),
+            <WipFunctionBlockIndex as crate::packed::PackedField>::to_packed(
+                WipFunctionBlockIndex(7)
+            ),
             7
         );
-        assert_eq!(<WipFunctionBlockIndex as ExtraWord>::from_word(9), WipFunctionBlockIndex(9));
+        assert_eq!(
+            <WipFunctionBlockIndex as ExtraWord>::from_word(9),
+            WipFunctionBlockIndex(9)
+        );
     }
 
     #[test]
     fn br_cond_weights_tags() {
-        assert_eq!(WipFunctionBrCondWeights::from_raw(3), WipFunctionBrCondWeights::ElseLikely);
+        assert_eq!(
+            WipFunctionBrCondWeights::from_raw(3),
+            WipFunctionBrCondWeights::ElseLikely
+        );
         assert_eq!(WipFunctionBrCondWeights::ThenLikely.name(), "then_likely");
     }
 }

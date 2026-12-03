@@ -24,7 +24,8 @@
 use std::marker::PhantomData;
 
 use crate::builder::{
-    Constant, FunctionAttributes, Metadata, MetadataOptional, MetadataString, MetadataStringOptional, Value,
+    Constant, FunctionAttributes, Metadata, MetadataOptional, MetadataString,
+    MetadataStringOptional, Value,
 };
 use crate::packed::PackedField;
 
@@ -287,7 +288,11 @@ pub trait Block {
 /// `std.math.log2_int_ceil(u6, x)` for `x >= 1`.
 pub const fn log2_int_ceil(x: usize) -> u8 {
     assert!(x >= 1);
-    if x == 1 { 0 } else { (usize::BITS - (x - 1).leading_zeros()) as u8 }
+    if x == 1 {
+        0
+    } else {
+        (usize::BITS - (x - 1).leading_zeros()) as u8
+    }
 }
 
 /// `abbrev_len`: the minimum abbrev id width for a block with `num_abbrevs`
@@ -481,7 +486,11 @@ impl<'a, B: Block> BlockWriter<'a, B> {
     /// `init`: writes ENTER_SUBBLOCK, the block id, the abbrev width and a
     /// placeholder length word, then optionally defines the block's abbrevs.
     // zig: bitcode_writer.zig:178 init
-    pub fn init(bitcode: &'a mut BitcodeWriter, parent_abbrev_len: u8, define_abbrevs: bool) -> Self {
+    pub fn init(
+        bitcode: &'a mut BitcodeWriter,
+        parent_abbrev_len: u8,
+        define_abbrevs: bool,
+    ) -> Self {
         bitcode.write_bits(1, parent_abbrev_len as u16);
         bitcode.write_vbr(B::ID as u64, 8);
         bitcode.write_vbr(Self::ABBREV_LEN as u64, 4);
@@ -510,7 +519,10 @@ impl<'a, B: Block> BlockWriter<'a, B> {
     /// `enterSubBlock`. The sub-block borrows this block's writer until it is
     /// dropped, so end it before writing to this block again.
     // zig: bitcode_writer.zig:203 enterSubBlock
-    pub fn enter_sub_block<SubBlock: Block>(&mut self, define_abbrevs: bool) -> BlockWriter<'_, SubBlock> {
+    pub fn enter_sub_block<SubBlock: Block>(
+        &mut self,
+        define_abbrevs: bool,
+    ) -> BlockWriter<'_, SubBlock> {
         BlockWriter::init(self.bitcode, Self::ABBREV_LEN, define_abbrevs)
     }
 
@@ -555,7 +567,8 @@ impl<'a, B: Block> BlockWriter<'a, B> {
     /// skipped.
     // zig: bitcode_writer.zig:240 writeAbbrevAdapted
     pub fn write_abbrev_adapted<A: BlockAbbrev<B>>(&mut self, params: &A, adapter: &dyn Adapter) {
-        self.bitcode.write_bits(Self::abbrev_id::<A>() as u64, Self::ABBREV_LEN as u16);
+        self.bitcode
+            .write_bits(Self::abbrev_id::<A>() as u64, Self::ABBREV_LEN as u16);
 
         let field_count = A::FIELD_COUNT;
 
@@ -602,7 +615,8 @@ impl<'a, B: Block> BlockWriter<'a, B> {
                 AbbrevOp::ArrayChar6 => {
                     self.bitcode.write_vbr(param.slice_len() as u64, 6);
                     for x in 0..param.slice_len() {
-                        self.bitcode.write_6bit_char(param.element(x, adapter) as u8);
+                        self.bitcode
+                            .write_6bit_char(param.element(x, adapter) as u8);
                     }
                 }
             }
@@ -933,7 +947,14 @@ mod tests {
         let mut w = writer();
         w.write_bits(0b1, 1);
         w.write_blob(b"hello");
-        assert_eq!(w.buffer, [1, u32::from_le_bytes(*b"hell"), u32::from_le_bytes(*b"o\0\0\0")]);
+        assert_eq!(
+            w.buffer,
+            [
+                1,
+                u32::from_le_bytes(*b"hell"),
+                u32::from_le_bytes(*b"o\0\0\0")
+            ]
+        );
         w.write_blob(b"");
         assert_eq!(w.buffer.len(), 3);
         w.write_blob(b"abcd");
@@ -1095,7 +1116,10 @@ mod tests {
             }
             top.end();
             let words = top.bitcode.buffer.clone();
-            let mut r = Reader { words: &words, pos: 0 };
+            let mut r = Reader {
+                words: &words,
+                pos: 0,
+            };
             assert_eq!(r.bits(2), 1);
             assert_eq!(r.vbr(8), 8);
             assert_eq!(r.vbr(4), 4);
@@ -1105,7 +1129,10 @@ mod tests {
         let words = w.buffer.clone();
         // Find the sub block: skip the top block header and the five abbrev
         // definitions by decoding them.
-        let mut r = Reader { words: &words, pos: 64 };
+        let mut r = Reader {
+            words: &words,
+            pos: 64,
+        };
         for _ in 0..5 {
             assert_eq!(r.bits(4), 2);
             let count = r.vbr(5);
@@ -1164,23 +1191,23 @@ mod tests {
             block.bitcode.align_to_32();
         }
         let expected: &[(u64, usize)] = &[
-            (2, 2),           // DEFINE_ABBREV
-            (6, 5),           // numabbrevops
-            (1, 1),           // literal
-            (7, 8),           // value
-            (0, 1),           // encoded
-            (1, 3),           // fixed
-            (3, 5),           // width
+            (2, 2), // DEFINE_ABBREV
+            (6, 5), // numabbrevops
+            (1, 1), // literal
+            (7, 8), // value
+            (0, 1), // encoded
+            (1, 3), // fixed
+            (3, 5), // width
             (0, 1),
-            (1, 3),           // fixed (runtime)
-            (7, 5),           // width of Type
+            (1, 3), // fixed (runtime)
+            (7, 5), // width of Type
             (0, 1),
-            (2, 3),           // vbr
+            (2, 3), // vbr
             (6, 5),
             (0, 1),
-            (4, 3),           // char6
+            (4, 3), // char6
             (0, 1),
-            (5, 3),           // blob
+            (5, 3), // blob
         ];
         assert_eq!(w.buffer, pack(expected));
 
@@ -1335,7 +1362,14 @@ mod tests {
             metadata.index + 1
         }
         fn metadata_optional(&self, metadata: MetadataOptional) -> u32 {
-            if metadata.is_none { 0 } else { 1 + self.metadata(Metadata { index: metadata.index, kind: metadata.kind }) }
+            if metadata.is_none {
+                0
+            } else {
+                1 + self.metadata(Metadata {
+                    index: metadata.index,
+                    kind: metadata.kind,
+                })
+            }
         }
         fn function_attributes(&self, function_attributes: FunctionAttributes) -> u32 {
             function_attributes.0 * 2
@@ -1355,7 +1389,10 @@ mod tests {
             )
         });
         // u32 fields pass through; Constant maps to 101 (vbr6: 0b100101|cont, 0b000011).
-        assert_eq!(words, pack(&[(5, 4), (3, 7), (0b1_00101, 6), (0b000011, 6), (0, 1)]));
+        assert_eq!(
+            words,
+            pack(&[(5, 4), (3, 7), (0b1_00101, 6), (0b000011, 6), (0, 1)])
+        );
 
         let words = block_body(|b| {
             b.write_abbrev_adapted(
@@ -1396,9 +1433,6 @@ mod tests {
 
         // The identity adapter writes the packed bits.
         let words = block_body(|b| b.write_abbrev(&record));
-        assert_eq!(
-            words,
-            pack(&[(8, 4), (4 | 1 << 29, 32), (2, 32), (3, 3)])
-        );
+        assert_eq!(words, pack(&[(8, 4), (4 | 1 << 29, 32), (2, 32), (3, 3)]));
     }
 }

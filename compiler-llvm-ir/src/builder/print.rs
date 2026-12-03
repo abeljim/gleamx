@@ -51,7 +51,11 @@ impl Builder {
     /// `printEscapedString`: writes `slice` with `\\` doubled and bytes outside
     /// printable ASCII (and `"`) as `\XX`, quoted per `quotes`.
     // zig: Builder.zig:12011 printEscapedString
-    pub fn print_escaped_string(slice: &[u8], quotes: QuoteBehavior, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn print_escaped_string(
+        slice: &[u8],
+        quotes: QuoteBehavior,
+        w: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
         let need_quotes = match quotes {
             QuoteBehavior::AlwaysQuote => true,
             QuoteBehavior::QuoteUnlessValidIdentifier => !Builder::is_valid_identifier(slice),
@@ -125,16 +129,41 @@ mod tests {
 
     #[test]
     fn escaping_matches_upstream() {
-        assert_eq!(escaped(b"abc", QuoteBehavior::QuoteUnlessValidIdentifier), "abc");
+        assert_eq!(
+            escaped(b"abc", QuoteBehavior::QuoteUnlessValidIdentifier),
+            "abc"
+        );
         assert_eq!(escaped(b"abc", QuoteBehavior::AlwaysQuote), "\"abc\"");
-        assert_eq!(escaped(b"a\"b\\c\n\x7f\xff ~", QuoteBehavior::QuoteUnlessValidIdentifier), "\"a\\22b\\\\c\\0A\\7F\\FF ~\"");
-        assert_eq!(escaped(b"1", QuoteBehavior::QuoteUnlessValidIdentifier), "\"1\"");
+        assert_eq!(
+            escaped(
+                b"a\"b\\c\n\x7f\xff ~",
+                QuoteBehavior::QuoteUnlessValidIdentifier
+            ),
+            "\"a\\22b\\\\c\\0A\\7F\\FF ~\""
+        );
+        assert_eq!(
+            escaped(b"1", QuoteBehavior::QuoteUnlessValidIdentifier),
+            "\"1\""
+        );
     }
 
     #[test]
     fn format_flags_only_percent() {
-        assert!(FormatFlags { percent: true, ..Default::default() }.only_percent());
-        assert!(!FormatFlags { percent: true, comma: true, ..Default::default() }.only_percent());
+        assert!(
+            FormatFlags {
+                percent: true,
+                ..Default::default()
+            }
+            .only_percent()
+        );
+        assert!(
+            !FormatFlags {
+                percent: true,
+                comma: true,
+                ..Default::default()
+            }
+            .only_percent()
+        );
         assert!(!FormatFlags::default().only_percent());
     }
 }

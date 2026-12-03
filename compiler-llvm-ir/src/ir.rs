@@ -84,11 +84,7 @@ impl BlockInfoBlock {
     pub const SET_BLOCK_ID: u32 = 1;
 }
 
-crate::block!(
-    BlockInfoBlock,
-    id = BlockId::Blockinfo as u32,
-    abbrevs = [],
-);
+crate::block!(BlockInfoBlock, id = BlockId::Blockinfo as u32, abbrevs = [],);
 
 crate::zig_enum! {
     pub enum ModuleBlockCode: u8, bits = 5 {
@@ -1557,9 +1553,7 @@ pub struct ModuleBlockFunctionBlockMetadataBlock;
 crate::block!(
     ModuleBlockFunctionBlockMetadataBlock,
     id = BlockId::Metadata as u32,
-    abbrevs = [
-        ModuleBlockFunctionBlockMetadataBlockValue,
-    ],
+    abbrevs = [ModuleBlockFunctionBlockMetadataBlockValue,],
 );
 
 crate::abbrev! {
@@ -2548,27 +2542,74 @@ mod tests {
 
     #[test]
     fn packed_record_layouts() {
-        let v = ModuleBlockVariableAddrSpaceAndIsConst { is_const: true, one: 1, addr_space: AddrSpace(5) };
+        let v = ModuleBlockVariableAddrSpaceAndIsConst {
+            is_const: true,
+            one: 1,
+            addr_space: AddrSpace(5),
+        };
         assert_eq!(ModuleBlockVariableAddrSpaceAndIsConst::BITS, 26);
         assert_eq!(v.to_bits(), 0b1 | 0b1 << 1 | 5 << 2);
-        assert_eq!(ModuleBlockVariableAddrSpaceAndIsConst::from_bits(v.to_bits()), v);
-        let call = ModuleBlockFunctionBlockCallCallType { tail: true, call_conv: CallConv(0x3ff), reserved: 0, must_tail: false, explicit_type: true, no_tail: true };
+        assert_eq!(
+            ModuleBlockVariableAddrSpaceAndIsConst::from_bits(v.to_bits()),
+            v
+        );
+        let call = ModuleBlockFunctionBlockCallCallType {
+            tail: true,
+            call_conv: CallConv(0x3ff),
+            reserved: 0,
+            must_tail: false,
+            explicit_type: true,
+            no_tail: true,
+        };
         assert_eq!(ModuleBlockFunctionBlockCallCallType::BITS, 17);
         assert_eq!(call.to_bits(), 1 | 0x3ff << 1 | 1 << 15 | 1 << 16);
-        assert_eq!(ModuleBlockFunctionBlockCallCallType::from_bits(call.to_bits()), call);
-        let call = ModuleBlockFunctionBlockCallFastCallType { tail: false, call_conv: CallConv(8), reserved: 0, must_tail: true, explicit_type: true, no_tail: false, fast: true };
+        assert_eq!(
+            ModuleBlockFunctionBlockCallCallType::from_bits(call.to_bits()),
+            call
+        );
+        let call = ModuleBlockFunctionBlockCallFastCallType {
+            tail: false,
+            call_conv: CallConv(8),
+            reserved: 0,
+            must_tail: true,
+            explicit_type: true,
+            no_tail: false,
+            fast: true,
+        };
         assert_eq!(ModuleBlockFunctionBlockCallFastCallType::BITS, 18);
         assert_eq!(call.to_bits(), 8 << 1 | 1 << 14 | 1 << 15 | 1 << 17);
-        assert_eq!(ModuleBlockFunctionBlockCallFastCallType::from_bits(call.to_bits()), call);
-        let flags = ModuleBlockFunctionBlockBinaryNoWrapFlags { no_unsigned_wrap: false, no_signed_wrap: true };
+        assert_eq!(
+            ModuleBlockFunctionBlockCallFastCallType::from_bits(call.to_bits()),
+            call
+        );
+        let flags = ModuleBlockFunctionBlockBinaryNoWrapFlags {
+            no_unsigned_wrap: false,
+            no_signed_wrap: true,
+        };
         assert_eq!(flags.to_bits(), 0b10);
-        let flags = ModuleBlockFunctionBlockTruncNoWrapFlags { no_unsigned_wrap: true, no_signed_wrap: false };
+        let flags = ModuleBlockFunctionBlockTruncNoWrapFlags {
+            no_unsigned_wrap: true,
+            no_signed_wrap: false,
+        };
         assert_eq!(flags.to_bits(), 0b01);
-        let flags = ModuleBlockFunctionBlockAllocaFlags { align_lower: 0b10110, inalloca: false, explicit_type: true, swift_error: false, align_upper: 0b101 };
+        let flags = ModuleBlockFunctionBlockAllocaFlags {
+            align_lower: 0b10110,
+            inalloca: false,
+            explicit_type: true,
+            swift_error: false,
+            align_upper: 0b101,
+        };
         assert_eq!(ModuleBlockFunctionBlockAllocaFlags::BITS, 11);
         assert_eq!(flags.to_bits(), 0b10110 | 1 << 6 | 0b101 << 8);
-        assert_eq!(ModuleBlockFunctionBlockAllocaFlags::from_bits(flags.to_bits()), flags);
-        let flags = ModuleBlockMetadataBlockEnumeratorFlags { distinct: false, unsigned: true, bigint: true };
+        assert_eq!(
+            ModuleBlockFunctionBlockAllocaFlags::from_bits(flags.to_bits()),
+            flags
+        );
+        let flags = ModuleBlockMetadataBlockEnumeratorFlags {
+            distinct: false,
+            unsigned: true,
+            bigint: true,
+        };
         assert_eq!(ModuleBlockMetadataBlockEnumeratorFlags::BITS, 3);
         assert_eq!(flags.to_bits(), 0b110);
     }
@@ -2581,7 +2622,14 @@ mod tests {
         assert_eq!(BlockId::Blockinfo.name(), "BLOCKINFO");
         assert_eq!(ModuleBlockFunctionBlockCode::DebugRecordLabel as u32, 65);
         assert_eq!(ModuleBlockMetadataBlockCode::AssignId as u32, 47);
-        assert_eq!(FixedMetadataKind::ALL, &[FixedMetadataKind::Dbg, FixedMetadataKind::Prof, FixedMetadataKind::Unpredictable]);
+        assert_eq!(
+            FixedMetadataKind::ALL,
+            &[
+                FixedMetadataKind::Dbg,
+                FixedMetadataKind::Prof,
+                FixedMetadataKind::Unpredictable
+            ]
+        );
         assert_eq!(FixedMetadataKind::Unpredictable as u32, 15);
         assert_eq!(<ModuleBlock as Block>::ID, 8);
         assert_eq!(<ModuleBlockConstantsBlock as Block>::ABBREVS.len(), 22);
@@ -2591,8 +2639,16 @@ mod tests {
         assert_eq!(<BlockInfoBlock as Block>::ABBREVS.len(), 0);
         assert_eq!(BlockInfoBlock::SET_BLOCK_ID, 1);
         assert_eq!(<ModuleBlockFunctionBlockIndirectBr<'_> as BlockAbbrev<ModuleBlockFunctionBlock>>::ABBREV_ID, 42);
-        assert_eq!(<StrtabBlockBlob<'_> as BlockAbbrev<StrtabBlock>>::ABBREV_ID, 4);
-        assert_eq!(<ModuleBlockMetadataBlockGlobalDeclAttachment as BlockAbbrev<ModuleBlockMetadataBlock>>::ABBREV_ID, 25);
+        assert_eq!(
+            <StrtabBlockBlob<'_> as BlockAbbrev<StrtabBlock>>::ABBREV_ID,
+            4
+        );
+        assert_eq!(
+            <ModuleBlockMetadataBlockGlobalDeclAttachment as BlockAbbrev<
+                ModuleBlockMetadataBlock,
+            >>::ABBREV_ID,
+            25
+        );
     }
 
     #[test]
@@ -2605,15 +2661,36 @@ mod tests {
         assert_eq!(ModuleBlockVariable::OPS.len(), 17);
         assert_eq!(<ModuleBlockVariable as Abbrev>::FIELD_COUNT, 14);
         assert_eq!(ModuleBlockVariable::OPS[4], AbbrevOp::Fixed(26));
-        assert_eq!(ModuleBlockVariable::OPS[6], AbbrevOp::Fixed(Linkage::BITS as u16));
-        assert_eq!(ModuleBlockFunctionBlockCall::OPS[1], AbbrevOp::FixedRuntime(WidthType::FunctionAttributes));
+        assert_eq!(
+            ModuleBlockVariable::OPS[6],
+            AbbrevOp::Fixed(Linkage::BITS as u16)
+        );
+        assert_eq!(
+            ModuleBlockFunctionBlockCall::OPS[1],
+            AbbrevOp::FixedRuntime(WidthType::FunctionAttributes)
+        );
         assert_eq!(ModuleBlockFunctionBlockCall::OPS[2], AbbrevOp::Fixed(17));
-        assert_eq!(ModuleBlockFunctionBlockTruncNoWrap::OPS[3], AbbrevOp::Literal(CastOpcode::Trunc as u32));
-        assert_eq!(ModuleBlockMetadataBlockCompileUnit::OPS[2], AbbrevOp::Literal(0x0c));
-        assert_eq!(ModuleBlockMetadataBlockBasicType::OPS[2], AbbrevOp::Literal(0x24));
-        assert_eq!(ModuleBlockMetadataBlockSubrange::OPS[1], AbbrevOp::Literal(4));
+        assert_eq!(
+            ModuleBlockFunctionBlockTruncNoWrap::OPS[3],
+            AbbrevOp::Literal(CastOpcode::Trunc as u32)
+        );
+        assert_eq!(
+            ModuleBlockMetadataBlockCompileUnit::OPS[2],
+            AbbrevOp::Literal(0x0c)
+        );
+        assert_eq!(
+            ModuleBlockMetadataBlockBasicType::OPS[2],
+            AbbrevOp::Literal(0x24)
+        );
+        assert_eq!(
+            ModuleBlockMetadataBlockSubrange::OPS[1],
+            AbbrevOp::Literal(4)
+        );
         assert_eq!(ModuleBlockMetadataBlockStrings::OPS[3], AbbrevOp::Blob);
-        assert_eq!(ModuleBlockOperandBundleTagsBlockOperandBundleTag::OPS[1], AbbrevOp::ArrayChar6);
+        assert_eq!(
+            ModuleBlockOperandBundleTagsBlockOperandBundleTag::OPS[1],
+            AbbrevOp::ArrayChar6
+        );
         assert_eq!(ModuleBlockTypeBlockSimple::OPS, &[AbbrevOp::Vbr(4)]);
     }
 }

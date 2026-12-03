@@ -36,7 +36,8 @@ pub type DataLayoutPrimitiveSpecBitWidth = u32;
 /// void, Context, false)`, whose keys are identified by `bit_width` alone
 /// (see [`DataLayoutPrimitiveSpecContext`]). Modelled as an insertion-ordered
 /// map from `bit_width` to the full spec; `keys()` upstream is `values()` here.
-pub type DataLayoutPrimitiveSpecMap = IndexMap<DataLayoutPrimitiveSpecBitWidth, DataLayoutPrimitiveSpec>;
+pub type DataLayoutPrimitiveSpecMap =
+    IndexMap<DataLayoutPrimitiveSpecBitWidth, DataLayoutPrimitiveSpec>;
 
 /// `DataLayout.PrimitiveSpec.Context`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -49,7 +50,12 @@ impl DataLayoutPrimitiveSpecContext {
     }
 
     // zig: Builder.zig:407 eql
-    pub fn eql(&self, lhs_spec: DataLayoutPrimitiveSpec, rhs_spec: DataLayoutPrimitiveSpec, _: usize) -> bool {
+    pub fn eql(
+        &self,
+        lhs_spec: DataLayoutPrimitiveSpec,
+        rhs_spec: DataLayoutPrimitiveSpec,
+        _: usize,
+    ) -> bool {
         lhs_spec.bit_width == rhs_spec.bit_width
     }
 }
@@ -93,7 +99,11 @@ pub type DataLayoutPointerSpecMap = IndexMap<AddrSpace, DataLayoutPointerSpec>;
 /// A `PrimitiveSpec` with byte alignments given as their log2
 /// (`Alignment.fromByteUnits` of a power of two), for the `default_*_specs`
 /// tables.
-const fn data_layout_default_spec(bit_width: u32, abi_log2: u8, pref_log2: u8) -> DataLayoutPrimitiveSpec {
+const fn data_layout_default_spec(
+    bit_width: u32,
+    abi_log2: u8,
+    pref_log2: u8,
+) -> DataLayoutPrimitiveSpec {
     DataLayoutPrimitiveSpec {
         bit_width,
         abi_align: Alignment(abi_log2),
@@ -142,9 +152,13 @@ impl DataLayout {
         let is_coff = target.ofmt == TargetObjectFormat::Coff;
         // These data layouts should match Clang.
         let s: &'static str = match target.cpu.arch {
-            A::Arc => "e-m:e-p:32:32-i1:8:32-i8:8:32-i16:16:32-i32:32:32-f32:32:32-i64:32-f64:32-a:0:32-n32",
+            A::Arc => {
+                "e-m:e-p:32:32-i1:8:32-i8:8:32-i16:16:32-i32:32:32-f32:32:32-i64:32-f64:32-a:0:32-n32"
+            }
             A::Xcore => "e-m:e-p:32:32-i1:8:32-i8:8:32-i16:16:32-i64:32-f64:32-a:0:32-n32",
-            A::Hexagon => "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048",
+            A::Hexagon => {
+                "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048"
+            }
             A::Lanai => "E-m:e-p:32:32-i64:64-a:0:32-n32-S64",
             A::Aarch64 => {
                 if is_macho {
@@ -161,7 +175,9 @@ impl DataLayout {
                     "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
                 }
             }
-            A::Aarch64Be => "E-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32",
+            A::Aarch64Be => {
+                "E-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            }
             A::Arm => {
                 if is_macho {
                     "e-m:o-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
@@ -207,7 +223,9 @@ impl DataLayout {
             A::Powerpc => "E-m:e-p:32:32-Fn32-i64:64-n32",
             A::Powerpcle => "e-m:e-p:32:32-Fn32-i64:64-n32",
             A::Powerpc64 => match os_tag {
-                TargetOsTag::Linux => "E-m:e-Fn32-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512",
+                TargetOsTag::Linux => {
+                    "E-m:e-Fn32-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+                }
                 TargetOsTag::Ps3 => "E-m:e-p:32:32-Fi64-i64:64-i128:128-n32:64",
                 _ => "E-m:e-Fn32-i64:64-i128:128-n32:64",
             },
@@ -218,9 +236,13 @@ impl DataLayout {
                     "e-m:e-Fn32-i64:64-i128:128-n32:64"
                 }
             }
-            A::Nvptx => "e-p:32:32-p6:32:32-p7:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",
+            A::Nvptx => {
+                "e-p:32:32-p6:32:32-p7:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64"
+            }
             A::Nvptx64 => "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",
-            A::Amdgcn => "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9",
+            A::Amdgcn => {
+                "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9"
+            }
             A::Riscv32 => {
                 if target.cpu.has(TargetCpuArchFamily::Riscv, "e") {
                     "e-m:e-p:32:32-i64:64-n32-S32"
@@ -306,9 +328,13 @@ impl DataLayout {
                 TargetOsTag::Vulkan | TargetOsTag::Opengl => {
                     "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1"
                 }
-                _ => "e-p:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1",
+                _ => {
+                    "e-p:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1"
+                }
             },
-            A::Spirv64 => "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1",
+            A::Spirv64 => {
+                "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-G1"
+            }
             A::Wasm32 => {
                 if os_tag == TargetOsTag::Emscripten {
                     "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-f128:64-n32:64-S128-ni:1:10:20"
@@ -323,8 +349,12 @@ impl DataLayout {
                     "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
                 }
             }
-            A::Ve => "e-m:e-i64:64-n32:64-S128-v64:64:64-v128:64:64-v256:64:64-v512:64:64-v1024:64:64-v2048:64:64-v4096:64:64-v8192:64:64-v16384:64:64",
-            A::Csky => "e-m:e-S32-p:32:32-i32:32:32-i64:32:32-f32:32:32-f64:32:32-v64:32:32-v128:32:32-a:0:32-Fi32-n32",
+            A::Ve => {
+                "e-m:e-i64:64-n32:64-S128-v64:64:64-v128:64:64-v256:64:64-v512:64:64-v1024:64:64-v2048:64:64-v4096:64:64-v8192:64:64-v16384:64:64"
+            }
+            A::Csky => {
+                "e-m:e-S32-p:32:32-i32:32:32-i64:32:32-f32:32:32-f64:32:32-v64:32:32-v128:32:32-a:0:32-Fi32-n32"
+            }
             A::Loongarch32 => "e-m:e-p:32:32-i64:64-n32-S128",
             A::Loongarch64 => "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
             A::Xtensa => "e-m:e-p:32:32-i8:8:32-i16:16:32-i64:64-n32",
@@ -362,10 +392,18 @@ impl DataLayout {
             assert!(int_specs.insert(int_spec.bit_width, int_spec).is_none());
         }
         for &float_spec in DataLayout::DEFAULT_FLOAT_SPECS {
-            assert!(float_specs.insert(float_spec.bit_width, float_spec).is_none());
+            assert!(
+                float_specs
+                    .insert(float_spec.bit_width, float_spec)
+                    .is_none()
+            );
         }
         for &vector_spec in DataLayout::DEFAULT_VECTOR_SPECS {
-            assert!(vector_specs.insert(vector_spec.bit_width, vector_spec).is_none());
+            assert!(
+                vector_specs
+                    .insert(vector_spec.bit_width, vector_spec)
+                    .is_none()
+            );
         }
         assert!(
             pointer_specs
@@ -432,7 +470,8 @@ impl DataLayout {
                                 }
                                 let name_start = as_start
                                     + first[as_start..].iter().position(|&b| b == b'(').unwrap();
-                                addr_space_name = builder.string(&first[name_start + 1..first.len() - 1]);
+                                addr_space_name =
+                                    builder.string(&first[name_start + 1..first.len() - 1]);
                                 addr_space = &first[as_start..name_start];
                                 break;
                             }
@@ -444,9 +483,9 @@ impl DataLayout {
                         64,
                     )));
                     let pref_align = match field_it.next() {
-                        Some(pref_align) => {
-                            Alignment::from_byte_units(exact_div_8(data_layout_parse_int(pref_align, 64)))
-                        }
+                        Some(pref_align) => Alignment::from_byte_units(exact_div_8(
+                            data_layout_parse_int(pref_align, 64),
+                        )),
                         None => abi_align,
                     };
                     let index_bit_width = match field_it.next() {
@@ -468,7 +507,8 @@ impl DataLayout {
                                 pref_align,
                                 has_unstable_repr,
                                 has_external_state,
-                                null_ptr_repr: null_ptr_repr.unwrap_or(DataLayoutPointerSpecNullPtrRepr::AllZeros),
+                                null_ptr_repr: null_ptr_repr
+                                    .unwrap_or(DataLayoutPointerSpecNullPtrRepr::AllZeros),
                                 unused: 0,
                             },
                             addr_space_name,
@@ -487,9 +527,9 @@ impl DataLayout {
                         64,
                     )));
                     let pref_align = match field_it.next() {
-                        Some(pref_align) => {
-                            Alignment::from_byte_units(exact_div_8(data_layout_parse_int(pref_align, 64)))
-                        }
+                        Some(pref_align) => Alignment::from_byte_units(exact_div_8(
+                            data_layout_parse_int(pref_align, 64),
+                        )),
                         None => abi_align,
                     };
                     assert!(field_it.peek().is_none());
@@ -513,9 +553,9 @@ impl DataLayout {
                         exact_div_8(data_layout_parse_int(field_it.next().unwrap(), 64)).max(1),
                     );
                     struct_pref_align = match field_it.next() {
-                        Some(pref_align) => {
-                            Alignment::from_byte_units(exact_div_8(data_layout_parse_int(pref_align, 64)))
-                        }
+                        Some(pref_align) => Alignment::from_byte_units(exact_div_8(
+                            data_layout_parse_int(pref_align, 64),
+                        )),
                         None => struct_abi_align,
                     };
                     assert!(field_it.peek().is_none());
@@ -524,8 +564,11 @@ impl DataLayout {
                     let mut field_it = spec[1..].split(|&b| b == b':');
                     if field_it.next().unwrap() == b"i" {
                         for non_integral_addr_space in field_it {
-                            non_integral_addr_spaces
-                                .push(AddrSpace(data_layout_parse_int(non_integral_addr_space, 24) as u32));
+                            non_integral_addr_spaces.push(AddrSpace(data_layout_parse_int(
+                                non_integral_addr_space,
+                                24,
+                            )
+                                as u32));
                         }
                     } else {
                         for native_bit_width in spec[1..].split(|&b| b == b':') {
@@ -539,7 +582,9 @@ impl DataLayout {
 
         for non_integral_addr_space in non_integral_addr_spaces {
             let default = pointer_specs[&AddrSpace::DEFAULT];
-            let pointer_spec = pointer_specs.entry(non_integral_addr_space).or_insert(default);
+            let pointer_spec = pointer_specs
+                .entry(non_integral_addr_space)
+                .or_insert(default);
             pointer_spec.flags.has_unstable_repr = true;
             pointer_spec.flags.has_external_state = false;
         }
@@ -592,7 +637,8 @@ impl DataLayout {
             return *spec;
         }
         assert!(fixed_bit_width.is_multiple_of(8));
-        let default_align = Alignment::from_byte_units(ceil_power_of_two_u20(fixed_bit_width / 8) as u64);
+        let default_align =
+            Alignment::from_byte_units(ceil_power_of_two_u20(fixed_bit_width / 8) as u64);
         DataLayoutPrimitiveSpec {
             bit_width: fixed_bit_width,
             abi_align: default_align,
@@ -610,8 +656,9 @@ impl DataLayout {
         if let Some(spec) = self.vector_specs.get(&known_min_bit_width) {
             return *spec;
         }
-        let default_align =
-            Alignment::from_byte_units(ceil_power_of_two_u20(known_min_bit_width.div_ceil(8)) as u64);
+        let default_align = Alignment::from_byte_units(ceil_power_of_two_u20(
+            known_min_bit_width.div_ceil(8),
+        ) as u64);
         DataLayoutPrimitiveSpec {
             bit_width: known_min_bit_width,
             abi_align: default_align,
@@ -653,10 +700,19 @@ mod tests {
             .chain(DataLayout::DEFAULT_VECTOR_SPECS)
         {
             let pref_bytes = spec.bit_width.min(64) as u64 / 8;
-            assert_eq!(spec.pref_align, Alignment::from_byte_units(pref_bytes.max(spec.bit_width as u64 / 8)));
+            assert_eq!(
+                spec.pref_align,
+                Alignment::from_byte_units(pref_bytes.max(spec.bit_width as u64 / 8))
+            );
         }
-        assert_eq!(DataLayout::DEFAULT_INT_SPECS[3].abi_align, Alignment::from_byte_units(4));
-        assert_eq!(DataLayout::DEFAULT_INT_SPECS[3].pref_align, Alignment::from_byte_units(8));
+        assert_eq!(
+            DataLayout::DEFAULT_INT_SPECS[3].abi_align,
+            Alignment::from_byte_units(4)
+        );
+        assert_eq!(
+            DataLayout::DEFAULT_INT_SPECS[3].pref_align,
+            Alignment::from_byte_units(8)
+        );
     }
 
     #[test]
@@ -682,8 +738,14 @@ mod tests {
             unused: 0x1_0001,
         };
         assert_eq!(DataLayoutPointerSpecFlags::BITS, 32);
-        assert_eq!(flags.to_bits(), 5 | 0x3f << 6 | 1 << 12 | 1 << 14 | 0x1_0001 << 15);
-        assert_eq!(DataLayoutPointerSpecFlags::from_bits(flags.to_bits()), flags);
+        assert_eq!(
+            flags.to_bits(),
+            5 | 0x3f << 6 | 1 << 12 | 1 << 14 | 0x1_0001 << 15
+        );
+        assert_eq!(
+            DataLayoutPointerSpecFlags::from_bits(flags.to_bits()),
+            flags
+        );
     }
 
     fn builder() -> Builder {
@@ -701,20 +763,49 @@ mod tests {
         let dl = &b.data_layout;
         assert_eq!(dl.endian, Some(Endian::Little));
         assert_eq!(
-            dl.int_specs.values().map(|s| (s.bit_width, s.abi_align, s.pref_align)).collect::<Vec<_>>(),
+            dl.int_specs
+                .values()
+                .map(|s| (s.bit_width, s.abi_align, s.pref_align))
+                .collect::<Vec<_>>(),
             [
-                (8, Alignment::from_byte_units(1), Alignment::from_byte_units(1)),
-                (16, Alignment::from_byte_units(2), Alignment::from_byte_units(2)),
-                (32, Alignment::from_byte_units(4), Alignment::from_byte_units(4)),
-                (64, Alignment::from_byte_units(8), Alignment::from_byte_units(8)),
-                (128, Alignment::from_byte_units(16), Alignment::from_byte_units(16)),
+                (
+                    8,
+                    Alignment::from_byte_units(1),
+                    Alignment::from_byte_units(1)
+                ),
+                (
+                    16,
+                    Alignment::from_byte_units(2),
+                    Alignment::from_byte_units(2)
+                ),
+                (
+                    32,
+                    Alignment::from_byte_units(4),
+                    Alignment::from_byte_units(4)
+                ),
+                (
+                    64,
+                    Alignment::from_byte_units(8),
+                    Alignment::from_byte_units(8)
+                ),
+                (
+                    128,
+                    Alignment::from_byte_units(16),
+                    Alignment::from_byte_units(16)
+                ),
             ]
         );
         assert_eq!(
-            dl.float_specs.values().map(|s| s.bit_width).collect::<Vec<_>>(),
+            dl.float_specs
+                .values()
+                .map(|s| s.bit_width)
+                .collect::<Vec<_>>(),
             [16, 32, 64, 80, 128]
         );
-        assert_eq!(dl.float_specs[&80].abi_align, Alignment::from_byte_units(16));
+        assert_eq!(
+            dl.float_specs[&80].abi_align,
+            Alignment::from_byte_units(16)
+        );
         assert_eq!(dl.vector_specs.len(), 2);
         assert_eq!(
             dl.pointer_specs.keys().copied().collect::<Vec<_>>(),

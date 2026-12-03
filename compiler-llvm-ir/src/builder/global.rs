@@ -721,8 +721,14 @@ impl CallConv {
         (CallConv::AARCH64_SVE_VECTOR_PCS, "aarch64_sve_vector_pcs"),
         (CallConv::AMDGPU_GFX, "amdgpu_gfx"),
         (CallConv::M68K_INTRCC, "m68k_intrcc"),
-        (CallConv::AARCH64_SME_PRESERVEMOST_FROM_X0, "aarch64_sme_preservemost_from_x0"),
-        (CallConv::AARCH64_SME_PRESERVEMOST_FROM_X2, "aarch64_sme_preservemost_from_x2"),
+        (
+            CallConv::AARCH64_SME_PRESERVEMOST_FROM_X0,
+            "aarch64_sme_preservemost_from_x0",
+        ),
+        (
+            CallConv::AARCH64_SME_PRESERVEMOST_FROM_X2,
+            "aarch64_sme_preservemost_from_x2",
+        ),
         (CallConv::M68K_RTDCC, "m68k_rtdcc"),
         (CallConv::RISCV_VECTORCALLCC, "riscv_vectorcallcc"),
     ];
@@ -856,7 +862,8 @@ impl GlobalIndex {
 
         GlobalIndexStrtabResult {
             offset: builder.strtab_string_indices[name_index],
-            size: builder.strtab_string_indices[name_index + 1] - builder.strtab_string_indices[name_index],
+            size: builder.strtab_string_indices[name_index + 1]
+                - builder.strtab_string_indices[name_index],
         }
     }
 
@@ -912,16 +919,19 @@ impl GlobalIndex {
         write!(
             w,
             "@{}",
-            data.global
-                .unwrap(data.builder)
-                .name(data.builder)
-                .fmt(data.builder, Some(QuoteBehavior::QuoteUnlessValidIdentifier))
+            data.global.unwrap(data.builder).name(data.builder).fmt(
+                data.builder,
+                Some(QuoteBehavior::QuoteUnlessValidIdentifier)
+            )
         )
     }
 
     // zig: Builder.zig:3492 fmt
     pub fn fmt(self, builder: &Builder) -> GlobalIndexFormatData<'_> {
-        GlobalIndexFormatData { global: self, builder }
+        GlobalIndexFormatData {
+            global: self,
+            builder,
+        }
     }
 
     // zig: Builder.zig:3496 rename
@@ -1223,7 +1233,9 @@ impl VariableIndex {
 
     // zig: Builder.zig:3720 setGlobalVariableExpression
     pub fn set_global_variable_expression(self, expression: Metadata, builder: &mut Builder) {
-        self.ptr_const(builder).global.set_debug_metadata(expression, builder);
+        self.ptr_const(builder)
+            .global
+            .set_debug_metadata(expression, builder);
     }
 
     // zig: Builder.zig:3724 getGlobalVariableExpression
@@ -1241,17 +1253,29 @@ impl Builder {
         self.add_global_assume_capacity(name, global)
     }
 
-    pub fn add_global_assume_capacity(&mut self, name: StrtabString, global: Global) -> GlobalIndex {
+    pub fn add_global_assume_capacity(
+        &mut self,
+        name: StrtabString,
+        global: Global,
+    ) -> GlobalIndex {
         todo!("port: Builder.zig:10347 addGlobalAssumeCapacity")
     }
 
     // zig: Builder.zig:10371 getGlobal
     pub fn get_global(&self, name: StrtabString) -> Option<GlobalIndex> {
-        Some(GlobalIndex(u32::try_from(self.globals.get_index_of(&name)?).unwrap()))
+        Some(GlobalIndex(
+            u32::try_from(self.globals.get_index_of(&name)?).unwrap(),
+        ))
     }
 
     // zig: Builder.zig:10375 addAlias
-    pub fn add_alias(&mut self, name: StrtabString, ty: Type, addr_space: AddrSpace, aliasee: Constant) -> AliasIndex {
+    pub fn add_alias(
+        &mut self,
+        name: StrtabString,
+        ty: Type,
+        addr_space: AddrSpace,
+        aliasee: Constant,
+    ) -> AliasIndex {
         assert!(!name.is_anon());
         self.ensure_unused_type_capacity::<NoExtra>(1, 0);
         self.ensure_unused_global_capacity(name);
@@ -1293,7 +1317,12 @@ impl Builder {
     }
 
     // zig: Builder.zig:10405 addVariable
-    pub fn add_variable(&mut self, name: StrtabString, ty: Type, addr_space: AddrSpace) -> VariableIndex {
+    pub fn add_variable(
+        &mut self,
+        name: StrtabString,
+        ty: Type,
+        addr_space: AddrSpace,
+    ) -> VariableIndex {
         assert!(!name.is_anon());
         self.ensure_unused_type_capacity::<NoExtra>(1, 0);
         self.ensure_unused_global_capacity(name);
@@ -1302,7 +1331,12 @@ impl Builder {
     }
 
     // zig: Builder.zig:10418 addVariableAssumeCapacity
-    pub fn add_variable_assume_capacity(&mut self, ty: Type, name: StrtabString, addr_space: AddrSpace) -> VariableIndex {
+    pub fn add_variable_assume_capacity(
+        &mut self,
+        ty: Type,
+        name: StrtabString,
+        addr_space: AddrSpace,
+    ) -> VariableIndex {
         let variable_index = VariableIndex(u32::try_from(self.variables.len()).unwrap());
         let global = self.add_global_assume_capacity(
             name,
@@ -1332,7 +1366,12 @@ impl Builder {
     }
 
     // zig: Builder.zig:10433 addFunction
-    pub fn add_function(&mut self, ty: Type, name: StrtabString, addr_space: AddrSpace) -> FunctionIndex {
+    pub fn add_function(
+        &mut self,
+        ty: Type,
+        name: StrtabString,
+        addr_space: AddrSpace,
+    ) -> FunctionIndex {
         assert!(!name.is_anon());
         self.ensure_unused_type_capacity::<NoExtra>(1, 0);
         self.ensure_unused_global_capacity(name);
@@ -1340,7 +1379,12 @@ impl Builder {
         self.add_function_assume_capacity(ty, name, addr_space)
     }
 
-    pub fn add_function_assume_capacity(&mut self, ty: Type, name: StrtabString, addr_space: AddrSpace) -> FunctionIndex {
+    pub fn add_function_assume_capacity(
+        &mut self,
+        ty: Type,
+        name: StrtabString,
+        addr_space: AddrSpace,
+    ) -> FunctionIndex {
         todo!("port: Builder.zig:10446 addFunctionAssumeCapacity")
     }
 
@@ -1409,7 +1453,10 @@ mod tests {
         assert_eq!(Linkage::BITS, 4);
         assert_eq!(display(Linkage::External), "");
         assert_eq!(display(Linkage::Internal), " internal");
-        assert_eq!(display(Linkage::fmt_optional(Some(Linkage::External))), " external");
+        assert_eq!(
+            display(Linkage::fmt_optional(Some(Linkage::External))),
+            " external"
+        );
         assert_eq!(display(Linkage::fmt_optional(None)), "");
     }
 
@@ -1447,11 +1494,23 @@ mod tests {
         assert_eq!(display(Preemption::ImplicitDsoLocal), "");
         assert_eq!(display(Visibility::Hidden), " hidden");
         assert_eq!(display(DllStorageClass::Dllexport), " dllexport");
-        assert_eq!(display(UnnamedAddr::LocalUnnamedAddr), " local_unnamed_addr");
-        assert_eq!(display(ExternallyInitialized::ExternallyInitialized), " externally_initialized");
+        assert_eq!(
+            display(UnnamedAddr::LocalUnnamedAddr),
+            " local_unnamed_addr"
+        );
+        assert_eq!(
+            display(ExternallyInitialized::ExternallyInitialized),
+            " externally_initialized"
+        );
         assert_eq!(display(ThreadLocal::Default), "");
-        assert_eq!(display(ThreadLocal::Generaldynamic.fmt(b" ")), " thread_local");
-        assert_eq!(display(ThreadLocal::Initialexec.fmt(b" ")), " thread_local(initialexec)");
+        assert_eq!(
+            display(ThreadLocal::Generaldynamic.fmt(b" ")),
+            " thread_local"
+        );
+        assert_eq!(
+            display(ThreadLocal::Initialexec.fmt(b" ")),
+            " thread_local(initialexec)"
+        );
         assert_eq!(display(AddrSpace::DEFAULT), "");
         assert_eq!(display(AddrSpace(4).fmt(b" ")), " addrspace(4)");
         assert_eq!(AddrSpaceAmdgpu::CONSTANT, AddrSpace(4));

@@ -416,9 +416,15 @@ mod tests {
     #[test]
     fn prefixed_formatting() {
         assert_eq!(MemoryAccessKind::Normal.fmt(b" ").to_string(), "");
-        assert_eq!(MemoryAccessKind::Volatile.fmt(b" ").to_string(), " volatile");
+        assert_eq!(
+            MemoryAccessKind::Volatile.fmt(b" ").to_string(),
+            " volatile"
+        );
         assert_eq!(SyncScope::System.fmt(b" ").to_string(), "");
-        assert_eq!(SyncScope::Singlethread.to_string(), "syncscope(\"singlethread\")");
+        assert_eq!(
+            SyncScope::Singlethread.to_string(),
+            "syncscope(\"singlethread\")"
+        );
         assert_eq!(AtomicOrdering::None.fmt(b" ").to_string(), "");
         assert_eq!(AtomicOrdering::AcqRel.fmt(b" ").to_string(), " acq_rel");
         assert_eq!(AtomicOrdering::SeqCst.to_string(), "seq_cst");
@@ -431,6 +437,9 @@ mod tests {
         assert_eq!(CmpPredicate::IcmpSle as u8, 41);
         assert_eq!(FloatCondition::from_raw(14), FloatCondition::Une);
         assert_eq!(IntegerCondition::Eq as u8, 32);
-        assert_eq!(FastMathKind::Fast.to_call_kind(), FunctionInstructionCallKind::Fast);
+        assert_eq!(
+            FastMathKind::Fast.to_call_kind(),
+            FunctionInstructionCallKind::Fast
+        );
     }
 }

@@ -78,9 +78,15 @@ impl InternMap {
 
     /// `getIndexAdapted`: the index of the entry with this hash for which `eql`
     /// returns true.
-    pub fn get_index_adapted(&self, hash: u64, mut eql: impl FnMut(usize) -> bool) -> Option<usize> {
+    pub fn get_index_adapted(
+        &self,
+        hash: u64,
+        mut eql: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
         self.table
-            .find(hash, |entry| entry.hash == hash && eql(entry.index as usize))
+            .find(hash, |entry| {
+                entry.hash == hash && eql(entry.index as usize)
+            })
             .map(|entry| entry.index as usize)
     }
 
@@ -300,7 +306,10 @@ pub struct ExtraDataTrailResult<T, Trail> {
 
 /// Reads a `T` at `index` and returns it with the trail that follows it
 /// (the body of Zig's `*ExtraDataTrail` functions).
-pub fn extra_data_trail<T: ExtraData>(extra: &[u32], index: u32) -> ExtraDataTrailResult<T, ExtraDataTrail> {
+pub fn extra_data_trail<T: ExtraData>(
+    extra: &[u32],
+    index: u32,
+) -> ExtraDataTrailResult<T, ExtraDataTrail> {
     let data = T::from_extra(&extra[index as usize..]);
     ExtraDataTrailResult {
         data,
@@ -354,9 +363,15 @@ mod tests {
         }
         assert_eq!(keys, ["a", "b", "c"]);
         assert_eq!(map.count(), 3);
-        assert_eq!(map.get_index_adapted(hash_of("c"), |i| keys[i] == "c"), Some(2));
+        assert_eq!(
+            map.get_index_adapted(hash_of("c"), |i| keys[i] == "c"),
+            Some(2)
+        );
         assert_eq!(map.add_one_unindexed_assume_capacity(), 3);
         assert_eq!(map.count(), 4);
-        assert_eq!(map.get_index_adapted(hash_of("d"), |i| keys[i] == "d"), None);
+        assert_eq!(
+            map.get_index_adapted(hash_of("d"), |i| keys[i] == "d"),
+            None
+        );
     }
 }

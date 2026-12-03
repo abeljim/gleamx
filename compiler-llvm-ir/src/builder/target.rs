@@ -187,7 +187,9 @@ impl Builder {
                     ("v9_7a", "v9.7a"),
                 ],
             ),
-            A::Powerpc => Builder::sub_arch_name(target, TargetCpuArchFamily::Powerpc, &[("spe", "spe")]),
+            A::Powerpc => {
+                Builder::sub_arch_name(target, TargetCpuArchFamily::Powerpc, &[("spe", "spe")])
+            }
             A::Spirv32 | A::Spirv64 => Builder::sub_arch_name(
                 target,
                 TargetCpuArchFamily::Spirv,
@@ -210,7 +212,13 @@ impl Builder {
 
         use TargetOsTag as O;
         llvm_triple.push_str(match target.os.tag {
-            O::Driverkit | O::Ios | O::Maccatalyst | O::Macos | O::Tvos | O::Visionos | O::Watchos => "apple",
+            O::Driverkit
+            | O::Ios
+            | O::Maccatalyst
+            | O::Macos
+            | O::Tvos
+            | O::Visionos
+            | O::Watchos => "apple",
             O::Ps4 | O::Ps5 => "scei",
             O::Amdhsa | O::Amdpal => "amd",
             O::Cuda | O::Nvcl => "nvidia",
@@ -276,7 +284,12 @@ impl Builder {
                 if target.os.tag == O::Wasi && ver.min.major == 0 {
                     write!(llvm_triple, "p{}", ver.min.minor).unwrap();
                 } else if target.os.tag != O::Amdhsa {
-                    write!(llvm_triple, "{}.{}.{}", ver.min.major, ver.min.minor, ver.min.patch).unwrap();
+                    write!(
+                        llvm_triple,
+                        "{}.{}.{}",
+                        ver.min.major, ver.min.minor, ver.min.patch
+                    )
+                    .unwrap();
                 }
             }
             TargetOsVersionRange::Linux(ver) => {
@@ -336,17 +349,29 @@ impl Builder {
         llvm_triple.push_str(llvm_abi);
 
         match target.os.version_range() {
-            TargetOsVersionRange::None | TargetOsVersionRange::Semver(_) | TargetOsVersionRange::Windows(_) => {}
+            TargetOsVersionRange::None
+            | TargetOsVersionRange::Semver(_)
+            | TargetOsVersionRange::Windows(_) => {}
             TargetOsVersionRange::Hurd(ver) => {
                 if target.abi.is_gnu() {
                     let glibc = ver.glibc;
-                    write!(llvm_triple, "{}.{}.{}", glibc.major, glibc.minor, glibc.patch).unwrap();
+                    write!(
+                        llvm_triple,
+                        "{}.{}.{}",
+                        glibc.major, glibc.minor, glibc.patch
+                    )
+                    .unwrap();
                 }
             }
             TargetOsVersionRange::Linux(ver) => {
                 if target.abi.is_gnu() {
                     let glibc = ver.glibc;
-                    write!(llvm_triple, "{}.{}.{}", glibc.major, glibc.minor, glibc.patch).unwrap();
+                    write!(
+                        llvm_triple,
+                        "{}.{}.{}",
+                        glibc.major, glibc.minor, glibc.patch
+                    )
+                    .unwrap();
                 } else if target.abi.is_android() {
                     write!(llvm_triple, "{}", ver.android).unwrap();
                 }
@@ -437,7 +462,11 @@ pub struct SemanticVersion {
 
 impl SemanticVersion {
     pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
-        Self { major, minor, patch }
+        Self {
+            major,
+            minor,
+            patch,
+        }
     }
 }
 
@@ -829,7 +858,10 @@ mod tests {
     #[test]
     fn triple_x86_64_linux_gnu() {
         let t = Target::x86_64_linux_gnu();
-        assert_eq!(Builder::triple_for_target(&t), b"x86_64-unknown-linux5.10.0-gnu2.31.0");
+        assert_eq!(
+            Builder::triple_for_target(&t),
+            b"x86_64-unknown-linux5.10.0-gnu2.31.0"
+        );
         assert_eq!(
             DataLayout::string_for_target(&t),
             b"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
@@ -842,11 +874,17 @@ mod tests {
             TargetCpuArch::Aarch64,
             &[],
             TargetOsTag::Macos,
-            semver(SemanticVersion::new(15, 0, 0), SemanticVersion::new(26, 0, 0)),
+            semver(
+                SemanticVersion::new(15, 0, 0),
+                SemanticVersion::new(26, 0, 0),
+            ),
             TargetAbi::None,
             TargetObjectFormat::Macho,
         );
-        assert_eq!(Builder::triple_for_target(&macos), b"aarch64-apple-macosx15.0.0-unknown");
+        assert_eq!(
+            Builder::triple_for_target(&macos),
+            b"aarch64-apple-macosx15.0.0-unknown"
+        );
         assert_eq!(
             DataLayout::string_for_target(&macos),
             b"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
@@ -860,7 +898,10 @@ mod tests {
             TargetAbi::Musl,
             TargetObjectFormat::Wasm,
         );
-        assert_eq!(Builder::triple_for_target(&wasi), b"wasm32-unknown-wasip1-unknown");
+        assert_eq!(
+            Builder::triple_for_target(&wasi),
+            b"wasm32-unknown-wasip1-unknown"
+        );
         assert_eq!(
             DataLayout::string_for_target(&wasi),
             b"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
@@ -869,7 +910,9 @@ mod tests {
         let mut android = Target::x86_64_linux_gnu();
         android.cpu = TargetCpu {
             arch: TargetCpuArch::Thumb,
-            features: ["v7a".to_string(), "thumb_mode".to_string()].into_iter().collect(),
+            features: ["v7a".to_string(), "thumb_mode".to_string()]
+                .into_iter()
+                .collect(),
         };
         android.abi = TargetAbi::Androideabi;
         assert_eq!(
@@ -889,7 +932,10 @@ mod tests {
             TargetAbi::Msvc,
             TargetObjectFormat::Coff,
         );
-        assert_eq!(Builder::triple_for_target(&windows), b"x86_64-unknown-windows-msvc");
+        assert_eq!(
+            Builder::triple_for_target(&windows),
+            b"x86_64-unknown-windows-msvc"
+        );
         assert_eq!(
             DataLayout::string_for_target(&windows),
             b"e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
@@ -902,6 +948,9 @@ mod tests {
         t.cpu.features.insert("spe".to_string());
         assert!(!t.cpu.has(TargetCpuArchFamily::Powerpc, "spe"));
         assert!(t.cpu.has(TargetCpuArchFamily::X86, "spe"));
-        assert_eq!(Builder::sub_arch_name(&t, TargetCpuArchFamily::X86, &[("v1", "a"), ("spe", "b")]), Some("b"));
+        assert_eq!(
+            Builder::sub_arch_name(&t, TargetCpuArchFamily::X86, &[("v1", "a"), ("spe", "b")]),
+            Some("b")
+        );
     }
 }

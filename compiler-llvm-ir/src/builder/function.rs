@@ -120,7 +120,11 @@ impl FunctionIndex {
     }
 
     // zig: Builder.zig:5362 setAttributes
-    pub fn set_attributes(self, new_function_attributes: FunctionAttributes, builder: &mut Builder) {
+    pub fn set_attributes(
+        self,
+        new_function_attributes: FunctionAttributes,
+        builder: &mut Builder,
+    ) {
         self.ptr(builder).attributes = new_function_attributes;
     }
 
@@ -316,10 +320,16 @@ impl FunctionInstructionTag {
     pub fn to_binary_opcode(self) -> BinaryOpcode {
         use FunctionInstructionTag as T;
         match self {
-            T::Add | T::AddNsw | T::AddNuw | T::AddNuwNsw | T::Fadd | T::FaddFast => BinaryOpcode::Add,
-            T::Sub | T::SubNsw | T::SubNuw | T::SubNuwNsw | T::Fsub | T::FsubFast => BinaryOpcode::Sub,
+            T::Add | T::AddNsw | T::AddNuw | T::AddNuwNsw | T::Fadd | T::FaddFast => {
+                BinaryOpcode::Add
+            }
+            T::Sub | T::SubNsw | T::SubNuw | T::SubNuwNsw | T::Fsub | T::FsubFast => {
+                BinaryOpcode::Sub
+            }
             T::Sdiv | T::SdivExact | T::Fdiv | T::FdivFast => BinaryOpcode::Sdiv,
-            T::Fmul | T::FmulFast | T::Mul | T::MulNsw | T::MulNuw | T::MulNuwNsw => BinaryOpcode::Mul,
+            T::Fmul | T::FmulFast | T::Mul | T::MulNsw | T::MulNuw | T::MulNuwNsw => {
+                BinaryOpcode::Mul
+            }
             T::Srem | T::Frem | T::FremFast => BinaryOpcode::Srem,
             T::Udiv | T::UdivExact => BinaryOpcode::Udiv,
             T::Shl | T::ShlNsw | T::ShlNuw | T::ShlNuwNsw => BinaryOpcode::Shl,
@@ -502,8 +512,10 @@ crate::impl_extra_word_newtype!(FunctionInstructionBrCondWeights);
 
 impl FunctionInstructionBrCondWeights {
     /// `@bitCast(Metadata.Optional.none)`.
-    pub const NONE: FunctionInstructionBrCondWeights = FunctionInstructionBrCondWeights(0x8000_0000);
-    pub const UNPREDICTABLE: FunctionInstructionBrCondWeights = FunctionInstructionBrCondWeights(0x8000_0001);
+    pub const NONE: FunctionInstructionBrCondWeights =
+        FunctionInstructionBrCondWeights(0x8000_0000);
+    pub const UNPREDICTABLE: FunctionInstructionBrCondWeights =
+        FunctionInstructionBrCondWeights(0x8000_0001);
 
     // zig: Builder.zig:6169 fromMetadata
     pub fn from_metadata(metadata: Metadata) -> FunctionInstructionBrCondWeights {
@@ -882,7 +894,10 @@ mod tests {
         };
         assert_eq!(FunctionInstructionAllocaInfo::BITS, 32);
         assert_eq!(info.to_bits(), 5 | 0x12_3456 << 6 | 0b10 << 30);
-        assert_eq!(FunctionInstructionAllocaInfo::from_bits(info.to_bits()), info);
+        assert_eq!(
+            FunctionInstructionAllocaInfo::from_bits(info.to_bits()),
+            info
+        );
     }
 
     #[test]

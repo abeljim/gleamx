@@ -11,7 +11,8 @@ use std::fmt;
 use num_bigint::{BigInt, Sign};
 
 use crate::intern::{
-    ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord, GetOrPutResult, add_extra, extra_data_trail, hash_of,
+    ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord, GetOrPutResult, add_extra,
+    extra_data_trail, hash_of,
 };
 
 /// `Constant`: an index into `Builder.constant_items`, or (from
@@ -437,7 +438,12 @@ impl Value {
     }
 
     // zig: Builder.zig:9192 fmt
-    pub fn fmt(self, function: FunctionIndex, builder: &mut Builder, flags: FormatFlags) -> ValueFormatData<'_> {
+    pub fn fmt(
+        self,
+        function: FunctionIndex,
+        builder: &mut Builder,
+        flags: FormatFlags,
+    ) -> ValueFormatData<'_> {
         ValueFormatData {
             value: self,
             function,
@@ -558,7 +564,11 @@ fn constant_canonical_big_int(value: &BigInt, bits: u32) -> BigInt {
         assert!(constant_big_int_fits_in_twos_comp(value, false, bits));
         constant_big_int_truncate_signed(value, bits)
     };
-    assert!(constant_big_int_fits_in_twos_comp(&canonical_value, true, bits));
+    assert!(constant_big_int_fits_in_twos_comp(
+        &canonical_value,
+        true,
+        bits
+    ));
     canonical_value
 }
 
@@ -579,7 +589,8 @@ impl Builder {
         self.constant_map.ensure_unused_capacity(1);
         self.constant_items.reserve(1);
         let (_, limbs) = constant_zig_big_int_parts(value);
-        self.constant_limbs.reserve(ConstantInteger::LIMBS + limbs.len());
+        self.constant_limbs
+            .reserve(ConstantInteger::LIMBS + limbs.len());
         self.big_int_const_assume_capacity(ty, value)
     }
 
@@ -814,13 +825,21 @@ impl Builder {
     }
 
     // zig: Builder.zig:10783 blockAddrConst
-    pub fn block_addr_const(&mut self, function: FunctionIndex, block: FunctionBlockIndex) -> Constant {
+    pub fn block_addr_const(
+        &mut self,
+        function: FunctionIndex,
+        block: FunctionBlockIndex,
+    ) -> Constant {
         self.ensure_unused_constant_capacity::<ConstantBlockAddress>(1, 0);
         self.block_addr_const_assume_capacity(function, block)
     }
 
     // zig: Builder.zig:10792 blockAddrValue
-    pub fn block_addr_value(&mut self, function: FunctionIndex, block: FunctionBlockIndex) -> Value {
+    pub fn block_addr_value(
+        &mut self,
+        function: FunctionIndex,
+        block: FunctionBlockIndex,
+    ) -> Value {
         self.block_addr_const(function, block).to_value()
     }
 
@@ -941,7 +960,11 @@ impl Builder {
     ///
     /// Asserts that `fwd_ref` is a forward reference, as opposed to a resolved alignment value.
     // zig: Builder.zig:10913 resolveAlignmentForwardReference
-    pub fn resolve_alignment_forward_reference(&mut self, fwd_ref: AlignmentLazy, value: Alignment) {
+    pub fn resolve_alignment_forward_reference(
+        &mut self,
+        fwd_ref: AlignmentLazy,
+        value: Alignment,
+    ) {
         let index = fwd_ref.to_fwd_ref_index();
         self.alignment_forward_references[index] = value;
     }
@@ -962,9 +985,9 @@ impl Builder {
         };
         let constant_items = &self.constant_items;
         let constant_limbs = &self.constant_limbs;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(tag, ty, limbs.as_slice())), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(tag, ty, limbs.as_slice())),
+            |rhs_index| {
                 let rhs_item = constant_items[rhs_index];
                 if tag != rhs_item.tag {
                     return false;
@@ -972,9 +995,11 @@ impl Builder {
                 let rhs_data = rhs_item.data as usize;
                 let rhs_extra = ConstantInteger::from_bits(constant_limbs[rhs_data]);
                 let rhs_start = rhs_data + ConstantInteger::LIMBS;
-                let rhs_limbs = &constant_limbs[rhs_start..rhs_start + rhs_extra.limbs_len as usize];
+                let rhs_limbs =
+                    &constant_limbs[rhs_start..rhs_start + rhs_extra.limbs_len as usize];
                 ty == rhs_extra.type_ && limbs.as_slice() == rhs_limbs
-            });
+            },
+        );
         if !gop.found_existing {
             self.constant_items.push(ConstantItem {
                 tag,
@@ -1024,16 +1049,17 @@ impl Builder {
         let bits = val.to_bits();
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(ConstantTag::Double, bits)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(ConstantTag::Double, bits)),
+            |rhs_index| {
                 if constant_items[rhs_index].tag != ConstantTag::Double {
                     return false;
                 }
                 let rhs_data = constant_items[rhs_index].data;
                 let rhs_extra = extra_data_trail::<ConstantDouble>(constant_extra, rhs_data).data;
                 bits == ((rhs_extra.hi as u64) << 32 | rhs_extra.lo as u64)
-            });
+            },
+        );
         if !gop.found_existing {
             let data = self.add_constant_extra_assume_capacity(ConstantDouble {
                 lo: bits as u32,
@@ -1052,9 +1078,9 @@ impl Builder {
     pub(crate) fn fp128_const_assume_capacity(&mut self, val: u128) -> Constant {
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(ConstantTag::Fp128, val)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(ConstantTag::Fp128, val)),
+            |rhs_index| {
                 if constant_items[rhs_index].tag != ConstantTag::Fp128 {
                     return false;
                 }
@@ -1064,7 +1090,8 @@ impl Builder {
                     | (rhs_extra.hi_lo as u128) << 64
                     | (rhs_extra.lo_hi as u128) << 32
                     | rhs_extra.lo_lo as u128)
-            });
+            },
+        );
         if !gop.found_existing {
             let data = self.add_constant_extra_assume_capacity(ConstantFp128 {
                 lo_lo: val as u32,
@@ -1086,16 +1113,19 @@ impl Builder {
         assert!(val >> 80 == 0);
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(ConstantTag::X86Fp80, val)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(ConstantTag::X86Fp80, val)),
+            |rhs_index| {
                 if constant_items[rhs_index].tag != ConstantTag::X86Fp80 {
                     return false;
                 }
                 let rhs_data = constant_items[rhs_index].data;
                 let rhs_extra = extra_data_trail::<ConstantFp80>(constant_extra, rhs_data).data;
-                val == ((rhs_extra.hi as u128) << 64 | (rhs_extra.lo_hi as u128) << 32 | rhs_extra.lo_lo as u128)
-            });
+                val == ((rhs_extra.hi as u128) << 64
+                    | (rhs_extra.lo_hi as u128) << 32
+                    | rhs_extra.lo_lo as u128)
+            },
+        );
         if !gop.found_existing {
             let hi = (val >> 64) as u64;
             let data = self.add_constant_extra_assume_capacity(ConstantFp80 {
@@ -1116,9 +1146,9 @@ impl Builder {
         let bits = [val[0].to_bits(), val[1].to_bits()];
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(ConstantTag::PpcFp128, bits)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(ConstantTag::PpcFp128, bits)),
+            |rhs_index| {
                 if constant_items[rhs_index].tag != ConstantTag::PpcFp128 {
                     return false;
                 }
@@ -1126,7 +1156,8 @@ impl Builder {
                 let rhs_extra = extra_data_trail::<ConstantFp128>(constant_extra, rhs_data).data;
                 bits[0] == ((rhs_extra.lo_hi as u64) << 32 | rhs_extra.lo_lo as u64)
                     && bits[1] == ((rhs_extra.hi_hi as u64) << 32 | rhs_extra.hi_lo as u64)
-            });
+            },
+        );
         if !gop.found_existing {
             let data = self.add_constant_extra_assume_capacity(ConstantFp128 {
                 lo_lo: bits[0] as u32,
@@ -1241,16 +1272,18 @@ impl Builder {
         let data = ConstantBlockAddress { function, block };
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(ConstantTag::Blockaddress, data)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(ConstantTag::Blockaddress, data)),
+            |rhs_index| {
                 if constant_items[rhs_index].tag != ConstantTag::Blockaddress {
                     return false;
                 }
                 let rhs_data = constant_items[rhs_index].data;
-                let rhs_extra = extra_data_trail::<ConstantBlockAddress>(constant_extra, rhs_data).data;
+                let rhs_extra =
+                    extra_data_trail::<ConstantBlockAddress>(constant_extra, rhs_data).data;
                 data == rhs_extra
-            });
+            },
+        );
         if !gop.found_existing {
             let extra = self.add_constant_extra_assume_capacity(data);
             self.constant_items.push(ConstantItem {
@@ -1262,7 +1295,10 @@ impl Builder {
     }
 
     // zig: Builder.zig:12861 dsoLocalEquivalentConstAssumeCapacity
-    pub(crate) fn dso_local_equivalent_const_assume_capacity(&mut self, function: FunctionIndex) -> Constant {
+    pub(crate) fn dso_local_equivalent_const_assume_capacity(
+        &mut self,
+        function: FunctionIndex,
+    ) -> Constant {
         let result = self.get_or_put_constant_no_extra_assume_capacity(ConstantItem {
             tag: ConstantTag::DsoLocalEquivalent,
             data: function.0,
@@ -1304,20 +1340,26 @@ impl Builder {
     }
 
     // zig: Builder.zig:12965 castConstAssumeCapacity
-    pub(crate) fn cast_const_assume_capacity(&mut self, tag: ConstantTag, val: Constant, ty: Type) -> Constant {
+    pub(crate) fn cast_const_assume_capacity(
+        &mut self,
+        tag: ConstantTag,
+        val: Constant,
+        ty: Type,
+    ) -> Constant {
         let cast = ConstantCast { val, type_: ty };
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(tag, cast)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(tag, cast)),
+            |rhs_index| {
                 if tag != constant_items[rhs_index].tag {
                     return false;
                 }
                 let rhs_data = constant_items[rhs_index].data;
                 let rhs_extra = extra_data_trail::<ConstantCast>(constant_extra, rhs_data).data;
                 cast == rhs_extra
-            });
+            },
+        );
         if !gop.found_existing {
             let data = self.add_constant_extra_assume_capacity(cast);
             self.constant_items.push(ConstantItem { tag, data });
@@ -1338,7 +1380,12 @@ impl Builder {
     }
 
     // zig: Builder.zig:13087 binConstAssumeCapacity
-    pub(crate) fn bin_const_assume_capacity(&mut self, tag: ConstantTag, lhs: Constant, rhs: Constant) -> Constant {
+    pub(crate) fn bin_const_assume_capacity(
+        &mut self,
+        tag: ConstantTag,
+        lhs: Constant,
+        rhs: Constant,
+    ) -> Constant {
         match tag {
             ConstantTag::Add
             | ConstantTag::AddNsw
@@ -1353,16 +1400,17 @@ impl Builder {
         let extra = ConstantBinary { lhs, rhs };
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(tag, extra)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(tag, extra)),
+            |rhs_index| {
                 if tag != constant_items[rhs_index].tag {
                     return false;
                 }
                 let rhs_data = constant_items[rhs_index].data;
                 let rhs_extra = extra_data_trail::<ConstantBinary>(constant_extra, rhs_data).data;
                 extra == rhs_extra
-            });
+            },
+        );
         if !gop.found_existing {
             let data = self.add_constant_extra_assume_capacity(extra);
             self.constant_items.push(ConstantItem { tag, data });
@@ -1388,16 +1436,17 @@ impl Builder {
         };
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop = self
-            .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&(tag, extra)), |rhs_index| {
+        let gop = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(tag, extra)),
+            |rhs_index| {
                 if tag != constant_items[rhs_index].tag {
                     return false;
                 }
                 let rhs_data = constant_items[rhs_index].data;
                 let rhs_extra = extra_data_trail::<ConstantAssembly>(constant_extra, rhs_data).data;
                 extra == rhs_extra
-            });
+            },
+        );
         if !gop.found_existing {
             let data = self.add_constant_extra_assume_capacity(extra);
             self.constant_items.push(ConstantItem { tag, data });
@@ -1406,10 +1455,15 @@ impl Builder {
     }
 
     // zig: Builder.zig:13176 ensureUnusedConstantCapacity
-    pub(crate) fn ensure_unused_constant_capacity<Extra: ExtraData>(&mut self, count: usize, trail_len: usize) {
+    pub(crate) fn ensure_unused_constant_capacity<Extra: ExtraData>(
+        &mut self,
+        count: usize,
+        trail_len: usize,
+    ) {
         self.constant_map.ensure_unused_capacity(count);
         self.constant_items.reserve(count);
-        self.constant_extra.reserve(count * (Extra::LEN + trail_len));
+        self.constant_extra
+            .reserve(count * (Extra::LEN + trail_len));
     }
 
     // zig: Builder.zig:13190 getOrPutConstantNoExtraAssumeCapacity
@@ -1420,7 +1474,9 @@ impl Builder {
         let constant_items = &self.constant_items;
         let gop = self
             .constant_map
-            .get_or_put_assume_capacity_adapted(hash_of(&item), |rhs_index| item == constant_items[rhs_index]);
+            .get_or_put_assume_capacity_adapted(hash_of(&item), |rhs_index| {
+                item == constant_items[rhs_index]
+            });
         if !gop.found_existing {
             self.constant_items.push(item);
         }
@@ -1438,30 +1494,36 @@ impl Builder {
         vals: &[Constant],
     ) -> GetOrPutConstantAggregateAssumeCapacityResult {
         match tag {
-            ConstantTag::Structure | ConstantTag::PackedStructure | ConstantTag::Array | ConstantTag::Vector => {}
+            ConstantTag::Structure
+            | ConstantTag::PackedStructure
+            | ConstantTag::Array
+            | ConstantTag::Vector => {}
             _ => unreachable!(),
         }
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
-        let gop: GetOrPutResult =
-            self.constant_map
-                .get_or_put_assume_capacity_adapted(hash_of(&(tag, ty, vals)), |rhs_index| {
-                    if tag != constant_items[rhs_index].tag {
-                        return false;
-                    }
-                    let rhs_data = constant_items[rhs_index].data;
-                    let mut rhs_extra = extra_data_trail::<ConstantAggregate>(constant_extra, rhs_data);
-                    if ty != rhs_extra.data.type_ {
-                        return false;
-                    }
-                    let rhs_vals: Vec<Constant> =
-                        rhs_extra.trail.next(u32::try_from(vals.len()).unwrap(), constant_extra);
-                    vals == rhs_vals.as_slice()
-                });
+        let gop: GetOrPutResult = self.constant_map.get_or_put_assume_capacity_adapted(
+            hash_of(&(tag, ty, vals)),
+            |rhs_index| {
+                if tag != constant_items[rhs_index].tag {
+                    return false;
+                }
+                let rhs_data = constant_items[rhs_index].data;
+                let mut rhs_extra = extra_data_trail::<ConstantAggregate>(constant_extra, rhs_data);
+                if ty != rhs_extra.data.type_ {
+                    return false;
+                }
+                let rhs_vals: Vec<Constant> = rhs_extra
+                    .trail
+                    .next(u32::try_from(vals.len()).unwrap(), constant_extra);
+                vals == rhs_vals.as_slice()
+            },
+        );
         if !gop.found_existing {
             let data = self.add_constant_extra_assume_capacity(ConstantAggregate { type_: ty });
             self.constant_items.push(ConstantItem { tag, data });
-            self.constant_extra.extend(vals.iter().map(|val| val.to_word()));
+            self.constant_extra
+                .extend(vals.iter().map(|val| val.to_word()));
         }
         GetOrPutConstantAggregateAssumeCapacityResult {
             new: !gop.found_existing,
@@ -1470,7 +1532,10 @@ impl Builder {
     }
 
     // zig: Builder.zig:13259 addConstantExtraAssumeCapacity
-    pub(crate) fn add_constant_extra_assume_capacity<T: ExtraData>(&mut self, extra: T) -> ConstantItemExtraIndex {
+    pub(crate) fn add_constant_extra_assume_capacity<T: ExtraData>(
+        &mut self,
+        extra: T,
+    ) -> ConstantItemExtraIndex {
         add_extra(&mut self.constant_extra, &extra)
     }
 
@@ -1542,13 +1607,19 @@ mod tests {
     #[test]
     fn constant_tag_names_and_values() {
         assert_eq!(ConstantTag::ALL.len(), 54);
-        assert_eq!(ConstantTag::GetelementptrInbounds.name(), "getelementptr inbounds");
+        assert_eq!(
+            ConstantTag::GetelementptrInbounds.name(),
+            "getelementptr inbounds"
+        );
         assert_eq!(
             ConstantTag::AsmSideeffectAlignstackInteldialectUnwind as u8,
             ConstantTag::Asm as u8 + 15
         );
         assert_eq!(ConstantTag::AddNuw.to_binary_opcode(), BinaryOpcode::Add);
-        assert_eq!(ConstantTag::Addrspacecast.to_cast_opcode(), CastOpcode::Addrspacecast);
+        assert_eq!(
+            ConstantTag::Addrspacecast.to_cast_opcode(),
+            CastOpcode::Addrspacecast
+        );
     }
 
     #[test]
@@ -1580,15 +1651,33 @@ mod tests {
         assert_eq!(canonical, BigInt::from(-1));
         assert_eq!(constant_zig_big_int_parts(&canonical), (false, vec![1]));
         // i1 1 becomes -1 (how `true` is interned).
-        assert_eq!(constant_canonical_big_int(&BigInt::from(1), 1), BigInt::from(-1));
+        assert_eq!(
+            constant_canonical_big_int(&BigInt::from(1), 1),
+            BigInt::from(-1)
+        );
         // Zero is one limb, positive.
-        assert_eq!(constant_zig_big_int_parts(&BigInt::from(0)), (true, vec![0]));
-        assert_eq!(constant_canonical_big_int(&BigInt::from(0), 1), BigInt::from(0));
+        assert_eq!(
+            constant_zig_big_int_parts(&BigInt::from(0)),
+            (true, vec![0])
+        );
+        assert_eq!(
+            constant_canonical_big_int(&BigInt::from(0), 1),
+            BigInt::from(0)
+        );
         // In-range signed values pass through.
-        assert_eq!(constant_canonical_big_int(&BigInt::from(-128), 8), BigInt::from(-128));
-        assert_eq!(constant_canonical_big_int(&BigInt::from(127), 8), BigInt::from(127));
+        assert_eq!(
+            constant_canonical_big_int(&BigInt::from(-128), 8),
+            BigInt::from(-128)
+        );
+        assert_eq!(
+            constant_canonical_big_int(&BigInt::from(127), 8),
+            BigInt::from(127)
+        );
         // u64::MAX at 64 bits is -1; at 128 bits it stays positive with one limb.
-        assert_eq!(constant_canonical_big_int(&BigInt::from(u64::MAX), 64), BigInt::from(-1));
+        assert_eq!(
+            constant_canonical_big_int(&BigInt::from(u64::MAX), 64),
+            BigInt::from(-1)
+        );
         let wide = constant_canonical_big_int(&BigInt::from(u64::MAX), 128);
         assert_eq!(constant_zig_big_int_parts(&wide), (true, vec![u64::MAX]));
         let big = BigInt::from(1u128 << 64 | 5);
@@ -1613,7 +1702,10 @@ mod tests {
             Value(5).unwrap(),
             ValueUnwrapResult::Instruction(FunctionInstructionIndex(5))
         );
-        assert_eq!(Value::TRUE.unwrap(), ValueUnwrapResult::Constant(Constant::TRUE));
+        assert_eq!(
+            Value::TRUE.unwrap(),
+            ValueUnwrapResult::Constant(Constant::TRUE)
+        );
         assert_eq!(Value::TRUE.to_const(), Some(Constant::TRUE));
         assert_eq!(Value(5).to_const(), None);
         let metadata = Metadata {

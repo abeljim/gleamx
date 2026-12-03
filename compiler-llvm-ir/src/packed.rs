@@ -58,7 +58,11 @@ packed_field_int!(u8, u16, u32, u64);
 
 /// Mask with the low `width` bits set.
 pub const fn mask(width: u32) -> u64 {
-    if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }
+    if width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }
 }
 
 /// Implements [`PackedField`] for `#[repr(transparent)]` index newtypes

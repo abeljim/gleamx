@@ -207,7 +207,9 @@ impl Builder {
         {
             let static_len = Type::NAMED.len();
             self_.type_map.ensure_total_capacity(static_len);
-            self_.type_items.reserve(static_len.saturating_sub(self_.type_items.len()));
+            self_
+                .type_items
+                .reserve(static_len.saturating_sub(self_.type_items.len()));
             for (simple_index, &simple) in TypeSimple::ALL.iter().enumerate() {
                 let result = self_.get_or_put_type_no_extra_assume_capacity(TypeItem {
                     tag: TypeTag::Simple,
