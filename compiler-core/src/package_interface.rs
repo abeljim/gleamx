@@ -155,6 +155,9 @@ pub struct FunctionInterface {
     parameters: Vec<ParameterInterface>,
     #[serde(rename = "return")]
     return_: TypeInterface,
+    /// The effects the function may perform. Omitted when it is total.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effects: Option<TypeInterface>,
 }
 
 /// Informations about how a value is implemented.
@@ -499,7 +502,7 @@ impl ModuleInterface {
                     Type::Fn {
                         arguments,
                         return_: return_type,
-                        ..
+                        effects,
                     },
                     ValueConstructorVariant::ModuleFn {
                         documentation,
@@ -534,6 +537,8 @@ impl ModuleInterface {
                                 })
                                 .collect(),
                             return_: from_type_with_ids(return_type, &mut id_map),
+                            effects: (!effects::is_total(effects))
+                                .then(|| from_type_with_ids(effects, &mut id_map)),
                         },
                     );
                 }
