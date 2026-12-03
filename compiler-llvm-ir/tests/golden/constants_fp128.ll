@@ -1,0 +1,11 @@
+; ModuleID = 'constants_fp128'
+source_filename = "constants_fp128"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+@q_one = global fp128 0xL00000000000000003FFF000000000000
+@q_third = global fp128 0xL55555555555555553FFD555555555555
+@q_neg_zero = global fp128 0xL00000000000000008000000000000000
+@q_inf = global fp128 0xL00000000000000007FFF000000000000
+@q_nan = global fp128 0xL00000000000000007FFF800000000000
+@q_denorm_min = global fp128 0xL00000000000000010000000000000000

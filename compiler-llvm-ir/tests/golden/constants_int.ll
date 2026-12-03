@@ -1,0 +1,22 @@
+; ModuleID = 'constants_int'
+source_filename = "constants_int"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+@i1_false = global i1 false
+@i1_true = global i1 true
+@i1_one = global i1 true
+@i8_min = global i8 -128
+@i8_max = global i8 127
+@i8_255 = global i8 -1
+@i16_neg = global i16 -12345
+@i29_val = global i29 19088743
+@i32_zero = global i32 0
+@i32_one = global i32 1
+@i32_min = global i32 -2147483648
+@i32_max_u = global i32 -1
+@i64_min = global i64 -9223372036854775808
+@i64_max = global i64 9223372036854775807
+@i64_typed = global i64 -2401053089206453570
+@i80_val = global i80 -1
+@i7_val = global i7 63

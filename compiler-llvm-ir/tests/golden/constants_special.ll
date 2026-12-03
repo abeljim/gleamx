@@ -1,0 +1,19 @@
+; ModuleID = 'constants_special'
+source_filename = "constants_special"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+
+@null_ptr = global ptr null
+@null_ptr_as1 = global ptr addrspace(1) null
+@undef_i32 = global i32 undef
+@undef_struct = global { i32, ptr } undef
+@poison_i64 = global i64 poison
+@poison_vector = global <4 x float> poison
+@zero_i8 = global i8 0
+@zero_double = global double 0x0000000000000000
+@zero_ptr = global ptr null
+@zero_struct = global { i32, ptr } zeroinitializer
+@zero_array = global [3 x i16] zeroinitializer
+@zero_vector = global <4 x float> zeroinitializer
+@zero_i256 = global i256 0
+@zero_fp128 = global fp128 0xL00000000000000000000000000000000
