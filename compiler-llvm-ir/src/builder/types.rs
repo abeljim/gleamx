@@ -612,25 +612,32 @@ impl Type {
         }
     }
 
+    /// Upstream returns `usize`, `@intCast`ing an `array`'s `u64` length, so
+    /// a 32-bit host (wasm32) panics on arrays of 2^32 elements or more. The
+    /// port keeps that signature and adds [`Type::aggregate_len_u64`] for the
+    /// callers that only need the number (bitcode, type sizes).
     // zig: Builder.zig:1390 aggregateLen
     pub fn aggregate_len(self, builder: &Builder) -> usize {
+        usize::try_from(self.aggregate_len_u64(builder)).unwrap()
+    }
+
+    /// `aggregateLen` without the narrowing to `usize` (Rust-only).
+    pub fn aggregate_len_u64(self, builder: &Builder) -> u64 {
         let item = builder.type_items[self.0 as usize];
         match item.tag {
             TypeTag::Vector | TypeTag::ScalableVector | TypeTag::SmallArray => {
-                builder.type_extra_data::<TypeVector>(item.data).len as usize
+                u64::from(builder.type_extra_data::<TypeVector>(item.data).len)
             }
-            TypeTag::Array => {
-                usize::try_from(builder.type_extra_data::<TypeArray>(item.data).length()).unwrap()
-            }
-            TypeTag::Structure | TypeTag::PackedStructure => {
+            TypeTag::Array => builder.type_extra_data::<TypeArray>(item.data).length(),
+            TypeTag::Structure | TypeTag::PackedStructure => u64::from(
                 builder
                     .type_extra_data::<TypeStructure>(item.data)
-                    .fields_len as usize
-            }
+                    .fields_len,
+            ),
             TypeTag::NamedStructure => builder
                 .type_extra_data::<TypeNamedStructure>(item.data)
                 .body
-                .aggregate_len(builder),
+                .aggregate_len_u64(builder),
             _ => unreachable!(),
         }
     }
@@ -1056,7 +1063,7 @@ impl Type {
                 }
             }
             TypeTag::SmallArray | TypeTag::Array => TypeSize::Fixed(
-                ty.aggregate_len(builder) as u64
+                ty.aggregate_len_u64(builder)
                     * ty.child_type(builder).alloc_size(builder).fixed()
                     * 8,
             ),

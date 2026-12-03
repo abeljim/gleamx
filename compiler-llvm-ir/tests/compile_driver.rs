@@ -1,6 +1,8 @@
 //! `compile::driver`: modules built with `Builder`, compiled by an external
 //! clang or llc. Tests skip (or fail, with `GLEAM_LLVM_IR_REQUIRE_TOOLS=1`)
-//! when the tool is missing or older than LLVM 22.
+//! when the tool is missing or older than LLVM 22. Not built for wasm, which
+//! has no processes (`driver.rs` unit-tests `DriverError::Unsupported`).
+#![cfg(not(target_family = "wasm"))]
 
 mod common;
 

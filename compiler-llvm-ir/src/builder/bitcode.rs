@@ -561,13 +561,13 @@ impl Builder {
                         }
                         TypeTag::Array | TypeTag::SmallArray => {
                             type_block.write_abbrev(&ModuleBlockTypeBlockArray {
-                                len: ty.aggregate_len(self) as u64,
+                                len: ty.aggregate_len_u64(self),
                                 child: ty.child_type(self),
                             })
                         }
                         TypeTag::Vector | TypeTag::ScalableVector => {
                             type_block.write_abbrev(&ModuleBlockTypeBlockVector {
-                                len: ty.aggregate_len(self) as u64,
+                                len: ty.aggregate_len_u64(self),
                                 child: ty.child_type(self),
                             })
                         }

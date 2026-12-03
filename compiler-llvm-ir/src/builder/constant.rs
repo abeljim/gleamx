@@ -3327,6 +3327,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(panic = "unwind"),
+        ignore = "needs unwinding to observe the panics"
+    )]
     fn conv_tag_unreachable_pairs() {
         use ConstantCastSignedness::{Signed as S, Unneeded as N};
         // Same type, equal widths, unneeded signedness where one is required,
@@ -3361,6 +3365,8 @@ mod tests {
         for (val_ty, ty, expected) in cases {
             assert_eq!(b.conv_const_tag(val_ty, ty), expected);
         }
+        // Needs unwinding to observe the panics (wasm32 aborts instead).
+        #[cfg(panic = "unwind")]
         for (val_ty, ty) in [
             (Type::I8, Type::I32),
             (Type::I32, Type::I32),
