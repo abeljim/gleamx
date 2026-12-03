@@ -287,6 +287,23 @@ Per region:
 - Reference values for the phase 2 type/constant/global tests come from
   `scripts/zig-probes/types_constants_globals.zig`; its output is checked in as
   `types_constants_globals.expected` and compared section by section.
+- `wip.rs` (phase 2): `Value.typeOfWip`, `Function.Instruction.Index.typeOfWip`
+  and `hasResultWip` take `&mut WipFunction` (upstream: `*const WipFunction`),
+  because computing a result type may intern it in `wip.builder`
+  (`ptrTypeAssumeCapacity`, `structTypeAssumeCapacity`, ...). This resolves the
+  `constant.rs` note above.
+- `wip.rs` (phase 2): `WipFunction.init` starts `cursor` at the beginning of
+  the entry block (upstream: `undefined`). Words upstream leaves `undefined`
+  are `0`: the `data` of `ret void`/`unreachable`, the case and incoming words
+  reserved by `switch`/`phiTag` until `addCase`/`WipPhi.finish` fill them, and
+  the padding fields of `MemoryAccessInfo`, `Alloca.Info` and `Call.Info`.
+- `wip.rs` (phase 2): `WipFunction.finish` moves `function.instructions` out of
+  the builder, fills it, and stores it back with the other fields at the end
+  (upstream appends through a `*Function` while also calling into the
+  builder). Its local `wip_name.map` takes the builder as a parameter, and
+  interns `name ++ sep ++ counter` with `string` instead of
+  `fmt("{f}{s}{f}", ...)`, which leaves the builder in the same state and
+  avoids the lossy UTF-8 formatting of raw names.
 
 Not in phase 1:
 
