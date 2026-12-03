@@ -1,0 +1,9 @@
+name = "gleam_verify"
+version = "0.1.0"
+defaultTargets = ["GleamVerify"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "GleamVerify"
