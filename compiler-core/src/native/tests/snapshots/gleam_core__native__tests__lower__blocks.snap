@@ -1,0 +1,28 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main() {\n  let x = {\n    let y = 1\n    y + 1\n  }\n  {\n    let y = x\n    y\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main() {
+  let x = {
+    let y = 1
+    y + 1
+  }
+  {
+    let y = x
+    y
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"() {
+  let v0:y! = 1
+  let v1! = 1
+  let v2:x! = int_add(v0:y!, v1!)
+  return v2:x!
+}

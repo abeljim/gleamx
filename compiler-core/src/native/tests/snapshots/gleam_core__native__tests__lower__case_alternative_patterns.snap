@@ -1,0 +1,36 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type T { A(Int) B(Int) C }\n\npub fn main(t: T) {\n  case t {\n    A(x) | B(x) -> x\n    C -> 0\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type T { A(Int) B(Int) C }
+
+pub fn main(t: T) {
+  case t {
+    A(x) | B(x) -> x
+    C -> 0
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:t) {
+  join j0(v1:x!) {
+    return v1:x!
+  }
+  switch tag v0:t {
+    0 ->
+      let v2! = v0:t.0 (fields/1)
+      jump j0(v2!)
+    1 ->
+      let v3! = v0:t.0 (fields/1)
+      jump j0(v3!)
+    _ ->
+      let v4! = 0
+      return v4!
+  }
+}

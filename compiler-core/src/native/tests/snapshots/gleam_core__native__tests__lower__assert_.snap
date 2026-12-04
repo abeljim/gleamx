@@ -1,0 +1,35 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: Int) {\n  assert x > 0\n  assert x < 10 as \"too big\"\n  x\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: Int) {
+  assert x > 0
+  assert x < 10 as "too big"
+  x
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x!) {
+  let v1! = 0
+  let v2! = int_gt(v0:x!, v1!)
+  if v2! {
+    let v3! = #0
+    let v4! = 10
+    let v5! = int_lt(v0:x!, v4!)
+    if v5! {
+      let v7! = #0
+      return v0:x!
+    } else {
+      let v6* = "too big"
+      assert in main line 4 message v6*
+    }
+  } else {
+    assert in main line 3
+  }
+}

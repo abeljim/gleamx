@@ -1,0 +1,54 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other.{T, U, one as uno, pair as twin}\n\npub fn main() {\n  let _ = T(b: 2, a: 1)\n  let _ = T\n  let _ = U\n  let _ = twin\n  case uno {\n    1 -> T(1, 2)\n    _ -> U\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+pub type T { T(a: Int, b: Int) U }
+pub const one = 1
+pub const pair = #(1, 2)
+
+-- my/mod.gleam
+
+import other.{T, U, one as uno, pair as twin}
+
+pub fn main() {
+  let _ = T(b: 2, a: 1)
+  let _ = T
+  let _ = U
+  let _ = twin
+  case uno {
+    1 -> T(1, 2)
+    _ -> U
+  }
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.$other.T"(v0, v1) {
+  let v2* = #0(v0, v1)
+  return v2*
+}
+
+fn "my/mod.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0!, v1!)
+  let v3* = fn "my/mod.$other.T"/2
+  let v4! = #1
+  let v5* = const "other.pair"
+  let v6! = 1
+  switch int v6! {
+    1 ->
+      let v7! = 1
+      let v8! = 2
+      let v9* = #0(v7!, v8!)
+      return v9*
+    _ ->
+      let v10! = #1
+      return v10!
+  }
+}

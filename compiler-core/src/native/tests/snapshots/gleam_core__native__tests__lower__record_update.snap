@@ -1,0 +1,40 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Person { Person(name: String, age: Int, alive: Bool) }\n\nfn make() { Person(\"a\", 1, True) }\n\npub fn main(p: Person) {\n  let q = Person(..p, age: 2)\n  Person(..make(), name: q.name)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Person { Person(name: String, age: Int, alive: Bool) }
+
+fn make() { Person("a", 1, True) }
+
+pub fn main(p: Person) {
+  let q = Person(..p, age: 2)
+  Person(..make(), name: q.name)
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.make"() {
+  let v0* = "a"
+  let v1! = 1
+  let v2! = #1
+  let v3* = #0(v0*, v1!, v2!)
+  return v3*
+}
+
+fn "my/mod.main"(v0:p*) {
+  let v1* = v0:p*.0 (fields/3)
+  let v2! = 2
+  let v3! = v0:p*.2 (fields/3)
+  let v4:q* = #0(v1*, v2!, v3!)
+  let v5:_record* = call "my/mod.make"()
+  let v6* = v4:q*.0 (fields/3)
+  let v7! = v5:_record*.1 (fields/3)
+  let v8! = v5:_record*.2 (fields/3)
+  let v9* = #0(v6*, v7!, v8!)
+  return v9*
+}

@@ -1,0 +1,20 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(a: String) {\n  a <> \"!\"\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(a: String) {
+  a <> "!"
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:a*) {
+  let v1* = "!"
+  let v2* = string_concat(v0:a*, v1*)
+  return v2*
+}

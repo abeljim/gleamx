@@ -1,0 +1,37 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: Result(Int, Int)) {\n  case x {\n    Ok(a) if a > 1 -> a\n    _ -> 0\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: Result(Int, Int)) {
+  case x {
+    Ok(a) if a > 1 -> a
+    _ -> 0
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  join j0() {
+    let v4! = 0
+    return v4!
+  }
+  switch tag v0:x* {
+    0 ->
+      let v1:a! = v0:x*.0 (fields/1)
+      let v2! = 1
+      let v3! = int_gt(v1:a!, v2!)
+      if v3! {
+        return v1:a!
+      } else {
+        jump j0()
+      }
+    _ ->
+      jump j0()
+  }
+}

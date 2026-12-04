@@ -1,0 +1,33 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(a: Bool, b: Bool) {\n  case a, b {\n    True, True -> 1\n    False, _ -> 2\n    _, False -> 3\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(a: Bool, b: Bool) {
+  case a, b {
+    True, True -> 1
+    False, _ -> 2
+    _, False -> 3
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:a!, v1:b!) {
+  if v0:a! {
+    if v1:b! {
+      let v2! = 1
+      return v2!
+    } else {
+      let v3! = 3
+      return v3!
+    }
+  } else {
+    let v4! = 2
+    return v4!
+  }
+}

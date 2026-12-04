@@ -36,7 +36,7 @@ Every Gleam value is one 64-bit word (`i64` in LLVM).
 | --- | --- |
 | `Int` | fixnum `(n << 1) \| 1`, n in [-2^62, 2^62) |
 | `UtfCodepoint` | fixnum of the code point |
-| constructor without fields (incl. `Nil`, `True`, `False`, `[]`) | immediate `(tag << 1) \| 1` |
+| constructor without fields (incl. `Nil`, `True`, `False`, `[]`, `#()`) | immediate `(tag << 1) \| 1` |
 | constructor with fields, tuple, `[x, ..y]` | pointer to a `FIELDS` object |
 | `Float` | pointer to a `FLOAT` object |
 | `String` | pointer to a `STRING` object (UTF-8) |
@@ -49,7 +49,7 @@ Tags: a custom type's constructors are numbered in declaration order
 (`constructor_index`), except `Bool`: `False` is 0 and `True` is 1, so a Bool
 word is 1 or 3. `Nil` is 0. `[]` is tag 0 (word 1) and `[x, ..y]` is a
 `FIELDS` object with tag 1 and fields `[x, y]`. Tuples are `FIELDS` objects with
-tag 0.
+tag 0, except the empty tuple `#()`, which is the immediate of tag 0.
 
 `Int` overflow panics ("Int overflow: arbitrary precision integers are not yet
 supported on the native target"); promotion to heap bignums is planned. `/`
@@ -103,7 +103,7 @@ A variable's `Repr` comes from its type and lets `rc` and codegen skip work:
 
 - `Immediate`: never a pointer (`Int`, `Bool`, `Nil`, `UtfCodepoint`, custom
   types whose constructors have no fields). No reference counting.
-- `Boxed`: always a pointer (`Float`, `String`, `BitArray`, tuples, functions,
+- `Boxed`: always a pointer (`Float`, `String`, `BitArray`, non-empty tuples, functions,
   custom types whose constructors all have fields). No low-bit check.
 - `Any`: either (type variables, `List`, other custom types).
 

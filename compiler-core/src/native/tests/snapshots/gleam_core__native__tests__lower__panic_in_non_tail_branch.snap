@@ -1,0 +1,38 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nfn f(x: Int) -> Int { x }\n\npub fn main(x: Int) {\n  let y = case x {\n    0 -> panic as \"zero\"\n    _ -> x\n  }\n  f(y)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+fn f(x: Int) -> Int { x }
+
+pub fn main(x: Int) {
+  let y = case x {
+    0 -> panic as "zero"
+    _ -> x
+  }
+  f(y)
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.f"(v0:x!) {
+  return v0:x!
+}
+
+fn "my/mod.main"(v0:x!) {
+  join j0(v1:y!) {
+    let v4! = call "my/mod.f"(v1:y!)
+    return v4!
+  }
+  switch int v0:x! {
+    0 ->
+      let v2* = "zero"
+      panic in main line 6 message v2*
+    _ ->
+      jump j0(v0:x!)
+  }
+}

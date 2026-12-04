@@ -1,0 +1,33 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn add(a: Int, b: Int) -> Int { a + b }\n\npub fn main() {\n  let x = add(1, 2)\n  add(x, add(3, 4))\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn add(a: Int, b: Int) -> Int { a + b }
+
+pub fn main() {
+  let x = add(1, 2)
+  add(x, add(3, 4))
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.add"(v0:a!, v1:b!) {
+  let v2! = int_add(v0:a!, v1:b!)
+  return v2!
+}
+
+fn "my/mod.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2:x! = call "my/mod.add"(v0!, v1!)
+  let v3! = 3
+  let v4! = 4
+  let v5! = call "my/mod.add"(v3!, v4!)
+  let v6! = call "my/mod.add"(v2:x!, v5!)
+  return v6!
+}

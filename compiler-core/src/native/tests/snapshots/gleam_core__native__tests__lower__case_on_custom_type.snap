@@ -1,0 +1,40 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Shape {\n  Circle(radius: Float)\n  Square(side: Float)\n  Empty\n}\n\npub fn area(shape: Shape) -> Float {\n  case shape {\n    Circle(r) -> r *. r\n    Square(side:) -> side *. side\n    Empty -> 0.0\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Shape {
+  Circle(radius: Float)
+  Square(side: Float)
+  Empty
+}
+
+pub fn area(shape: Shape) -> Float {
+  case shape {
+    Circle(r) -> r *. r
+    Square(side:) -> side *. side
+    Empty -> 0.0
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.area"(v0:shape) {
+  switch tag v0:shape {
+    0 ->
+      let v1:r* = v0:shape.0 (fields/1)
+      let v2* = float_mul(v1:r*, v1:r*)
+      return v2*
+    1 ->
+      let v3:side* = v0:shape.0 (fields/1)
+      let v4* = float_mul(v3:side*, v3:side*)
+      return v4*
+    _ ->
+      let v5* = 0.0
+      return v5*
+  }
+}

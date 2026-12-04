@@ -1,0 +1,28 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other.{f as g}\n\npub fn main() {\n  let a = other.f(1)\n  g(a)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+pub fn f(x: Int) -> Int { x }
+
+-- my/mod.gleam
+
+import other.{f as g}
+
+pub fn main() {
+  let a = other.f(1)
+  g(a)
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"() {
+  let v0! = 1
+  let v1:a! = call "other.f"(v0!)
+  let v2! = call "other.f"(v1:a!)
+  return v2!
+}

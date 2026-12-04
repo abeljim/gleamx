@@ -1,0 +1,33 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Shared {\n  One(x: Int, y: Int)\n  Two(x: Int)\n}\n\npub fn main(s: Shared) {\n  case s {\n    One(..) as one -> one.y\n    Two(..) -> 0\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Shared {
+  One(x: Int, y: Int)
+  Two(x: Int)
+}
+
+pub fn main(s: Shared) {
+  case s {
+    One(..) as one -> one.y
+    Two(..) -> 0
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:s*) {
+  switch tag v0:s* {
+    0 ->
+      let v1! = v0:s*.1 (fields/2)
+      return v1!
+    _ ->
+      let v2! = 0
+      return v2!
+  }
+}
