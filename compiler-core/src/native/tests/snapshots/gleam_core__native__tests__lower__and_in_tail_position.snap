@@ -1,0 +1,35 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn all(list: List(Bool)) -> Bool {\n  case list {\n    [] -> True\n    [x, ..rest] -> x && all(rest)\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn all(list: List(Bool)) -> Bool {
+  case list {
+    [] -> True
+    [x, ..rest] -> x && all(rest)
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.all"(v0:list) {
+  switch tag v0:list {
+    0 ->
+      let v1! = #1
+      return v1!
+    _ ->
+      let v2:x! = v0:list.0 (fields/2)
+      let v3:rest = v0:list.1 (fields/2)
+      if v2:x! {
+        let v4! = call "my/mod.all"(v3:rest)
+        return v4!
+      } else {
+        let v5! = #0
+        return v5!
+      }
+  }
+}

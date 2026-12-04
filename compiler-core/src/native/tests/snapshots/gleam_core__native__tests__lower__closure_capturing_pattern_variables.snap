@@ -1,0 +1,37 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: Result(Int, Int)) {\n  case x {\n    Ok(a) | Error(a) -> fn(b: Int) { a + b }\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: Result(Int, Int)) {
+  case x {
+    Ok(a) | Error(a) -> fn(b: Int) { a + b }
+  }
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.main$1"(v0*, v1:b!) {
+  let v2:a! = v0*.0 (closure/1)
+  let v3! = int_add(v2:a!, v1:b!)
+  return v3!
+}
+
+fn "my/mod.main"(v0:x*) {
+  join j0(v1:a!) {
+    let v4* = closure "my/mod.main$1"[v1:a!]
+    return v4*
+  }
+  switch tag v0:x* {
+    0 ->
+      let v2! = v0:x*.0 (fields/1)
+      jump j0(v2!)
+    _ ->
+      let v3! = v0:x*.0 (fields/1)
+      jump j0(v3!)
+  }
+}

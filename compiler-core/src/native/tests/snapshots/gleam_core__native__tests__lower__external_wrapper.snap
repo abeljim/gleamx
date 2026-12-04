@@ -1,0 +1,9 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "format!(\"{function}\")"
+snapshot_kind: text
+---
+fn "my/mod.print"(v0*) {
+  let v1! = call_external "my_print"(v0*)
+  return v1!
+}

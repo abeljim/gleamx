@@ -1,0 +1,32 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nfn make() { fn(x: Int) { x } }\n\npub fn main() {\n  make()(1)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+fn make() { fn(x: Int) { x } }
+
+pub fn main() {
+  make()(1)
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.make$1"(v0*, v1:x!) {
+  return v1:x!
+}
+
+private fn "my/mod.make"() {
+  let v0* = closure "my/mod.make$1"[]
+  return v0*
+}
+
+fn "my/mod.main"() {
+  let v0* = call "my/mod.make"()
+  let v1! = 1
+  let v2! = call_closure v0*(v1!)
+  return v2!
+}

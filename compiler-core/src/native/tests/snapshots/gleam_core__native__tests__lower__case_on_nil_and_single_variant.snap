@@ -1,0 +1,36 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Box { Box(inner: Int) }\n\npub fn main(n: Nil, b: Box) {\n  let x = case n {\n    Nil -> 1\n  }\n  case b {\n    Box(1) -> x\n    Box(inner) -> inner\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Box { Box(inner: Int) }
+
+pub fn main(n: Nil, b: Box) {
+  let x = case n {
+    Nil -> 1
+  }
+  case b {
+    Box(1) -> x
+    Box(inner) -> inner
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:n!, v1:b*) {
+  join j0(v2:x!) {
+    let v4:inner! = v1:b*.0 (fields/1)
+    switch int v4:inner! {
+      1 ->
+        return v2:x!
+      _ ->
+        return v4:inner!
+    }
+  }
+  let v3! = 1
+  jump j0(v3!)
+}

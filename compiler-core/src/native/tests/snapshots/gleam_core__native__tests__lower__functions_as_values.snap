@@ -1,0 +1,37 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other\n\nfn local(x: Int) -> Int { x }\n\npub fn main() {\n  let a = local\n  let b = other.f\n  a(b(1))\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+pub fn f(x: Int) -> Int { x }
+
+-- my/mod.gleam
+
+import other
+
+fn local(x: Int) -> Int { x }
+
+pub fn main() {
+  let a = local
+  let b = other.f
+  a(b(1))
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.local"(v0:x!) {
+  return v0:x!
+}
+
+fn "my/mod.main"() {
+  let v0:a* = fn "my/mod.local"/1
+  let v1:b* = fn "other.f"/1
+  let v2! = 1
+  let v3! = call_closure v1:b*(v2!)
+  let v4! = call_closure v0:a*(v3!)
+  return v4!
+}

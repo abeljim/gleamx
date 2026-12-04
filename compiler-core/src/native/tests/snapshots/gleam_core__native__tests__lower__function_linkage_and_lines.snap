@@ -1,0 +1,24 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn public(x) { x }\n\nfn private(x: Int) -> Int {\n  x\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn public(x) { x }
+
+fn private(x: Int) -> Int {
+  x
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.public"(v0:x) {
+  return v0:x
+}
+
+private fn "my/mod.private"(v0:x!) {
+  return v0:x!
+}

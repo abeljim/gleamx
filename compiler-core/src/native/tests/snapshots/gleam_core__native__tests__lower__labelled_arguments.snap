@@ -1,0 +1,28 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn sub(from a: Int, take b: Int) -> Int { a - b }\n\npub fn main() {\n  sub(take: 1, from: 2)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn sub(from a: Int, take b: Int) -> Int { a - b }
+
+pub fn main() {
+  sub(take: 1, from: 2)
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.sub"(v0:a!, v1:b!) {
+  let v2! = int_sub(v0:a!, v1:b!)
+  return v2!
+}
+
+fn "my/mod.main"() {
+  let v0! = 2
+  let v1! = 1
+  let v2! = call "my/mod.sub"(v0!, v1!)
+  return v2!
+}

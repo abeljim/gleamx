@@ -1,0 +1,33 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main() {\n  let _ = 1\n  let _ = -4_611_686_018_427_387_904\n  let _ = 2.5\n  let _ = \"hello\\n\"\n  let _ = Nil\n  let _ = True\n  let _ = False\n  #()\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main() {
+  let _ = 1
+  let _ = -4_611_686_018_427_387_904
+  let _ = 2.5
+  let _ = "hello\n"
+  let _ = Nil
+  let _ = True
+  let _ = False
+  #()
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"() {
+  let v0! = 1
+  let v1! = -4611686018427387904
+  let v2* = 2.5
+  let v3* = "hello\n"
+  let v4! = #0
+  let v5! = #1
+  let v6! = #0
+  let v7! = #0
+  return v7!
+}

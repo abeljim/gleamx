@@ -1,0 +1,28 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(rest: List(Int)) {\n  let _ = []\n  let _ = [1, 2]\n  [3, ..rest]\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(rest: List(Int)) {
+  let _ = []
+  let _ = [1, 2]
+  [3, ..rest]
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:rest) {
+  let v1! = #0
+  let v2! = 1
+  let v3! = 2
+  let v4! = #0
+  let v5* = #1(v3!, v4!)
+  let v6* = #1(v2!, v5*)
+  let v7! = 3
+  let v8* = #1(v7!, v0:rest)
+  return v8*
+}

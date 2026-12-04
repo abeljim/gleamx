@@ -1,0 +1,29 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: Int) {\n  fn(y: Int) {\n    let z = x\n    let x = y\n    z + x\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: Int) {
+  fn(y: Int) {
+    let z = x
+    let x = y
+    z + x
+  }
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.main$1"(v0*, v1:y!) {
+  let v2:x! = v0*.0 (closure/1)
+  let v3! = int_add(v2:x!, v1:y!)
+  return v3!
+}
+
+fn "my/mod.main"(v0:x!) {
+  let v1* = closure "my/mod.main$1"[v0:x!]
+  return v1*
+}

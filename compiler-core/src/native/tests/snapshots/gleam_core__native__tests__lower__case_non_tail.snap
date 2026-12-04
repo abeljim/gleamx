@@ -1,0 +1,39 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nfn f(x: Int) -> Int { x }\n\npub fn main(x: Bool) {\n  let y = case x {\n    True -> f(1)\n    False -> 2\n  }\n  f(y)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+fn f(x: Int) -> Int { x }
+
+pub fn main(x: Bool) {
+  let y = case x {
+    True -> f(1)
+    False -> 2
+  }
+  f(y)
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.f"(v0:x!) {
+  return v0:x!
+}
+
+fn "my/mod.main"(v0:x!) {
+  join j0(v1:y!) {
+    let v5! = call "my/mod.f"(v1:y!)
+    return v5!
+  }
+  if v0:x! {
+    let v2! = 1
+    let v3! = call "my/mod.f"(v2!)
+    jump j0(v3!)
+  } else {
+    let v4! = 2
+    jump j0(v4!)
+  }
+}

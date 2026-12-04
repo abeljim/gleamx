@@ -1,0 +1,50 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other\n\npub type Pair { Pair(Int, Int) }\n\npub fn main() {\n  let _ = Pair\n  let _ = Ok\n  let _ = other.T\n  let _ = other.U\n  Pair\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+pub type T { T(Int, Int) U }
+
+-- my/mod.gleam
+
+import other
+
+pub type Pair { Pair(Int, Int) }
+
+pub fn main() {
+  let _ = Pair
+  let _ = Ok
+  let _ = other.T
+  let _ = other.U
+  Pair
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.$my/mod.Pair"(v0, v1) {
+  let v2* = #0(v0, v1)
+  return v2*
+}
+
+private fn "my/mod.$gleam.Ok"(v0) {
+  let v1* = #0(v0)
+  return v1*
+}
+
+private fn "my/mod.$other.T"(v0, v1) {
+  let v2* = #0(v0, v1)
+  return v2*
+}
+
+fn "my/mod.main"() {
+  let v0* = fn "my/mod.$my/mod.Pair"/2
+  let v1* = fn "my/mod.$gleam.Ok"/1
+  let v2* = fn "my/mod.$other.T"/2
+  let v3! = #1
+  let v4* = fn "my/mod.$my/mod.Pair"/2
+  return v4*
+}

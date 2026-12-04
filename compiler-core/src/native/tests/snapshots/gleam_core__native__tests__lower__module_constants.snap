@@ -1,0 +1,65 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other\n\npub type Wrapper { Wrapper(value: Int) Nothing }\n\nconst int = 1\npub const float = 2.5\npub const string = \"a\" <> other.name\npub const tuple = #(int, \"b\", [1, 2])\npub const record = Wrapper(value: int)\npub const nothing = Nothing\npub const function = main\npub const constructor = other.T\npub const reference = tuple\npub const other_pair = other.pair\npub const empty = #()\n\npub fn main() {\n  #(int, float, string, tuple, record, nothing, other.name, other.pair)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+pub const name = "other"
+pub const pair = #(1, 2)
+pub type T { T(Int) }
+
+-- my/mod.gleam
+
+import other
+
+pub type Wrapper { Wrapper(value: Int) Nothing }
+
+const int = 1
+pub const float = 2.5
+pub const string = "a" <> other.name
+pub const tuple = #(int, "b", [1, 2])
+pub const record = Wrapper(value: int)
+pub const nothing = Nothing
+pub const function = main
+pub const constructor = other.T
+pub const reference = tuple
+pub const other_pair = other.pair
+pub const empty = #()
+
+pub fn main() {
+  #(int, float, string, tuple, record, nothing, other.name, other.pair)
+}
+
+
+----- NIR
+module my/mod
+private const "my/mod.int" = 1
+const "my/mod.float" = 2.5
+const "my/mod.string" = "aother"
+const "my/mod.tuple" = #0(1, "b", #1(1, #1(2, #0)))
+const "my/mod.record" = #0(1)
+const "my/mod.nothing" = #1
+const "my/mod.function" = fn "my/mod.main"/0
+const "my/mod.constructor" = fn "my/mod.$other.T"/1
+const "my/mod.reference" = #0(1, "b", #1(1, #1(2, #0)))
+const "my/mod.other_pair" = const "other.pair"
+const "my/mod.empty" = #0
+
+private fn "my/mod.$other.T"(v0) {
+  let v1* = #0(v0)
+  return v1*
+}
+
+fn "my/mod.main"() {
+  let v0! = 1
+  let v1* = 2.5
+  let v2* = "aother"
+  let v3* = const "my/mod.tuple"
+  let v4 = const "my/mod.record"
+  let v5! = #1
+  let v6* = "other"
+  let v7* = const "other.pair"
+  let v8* = #0(v0!, v1*, v2*, v3*, v4, v5!, v6*, v7*)
+  return v8*
+}

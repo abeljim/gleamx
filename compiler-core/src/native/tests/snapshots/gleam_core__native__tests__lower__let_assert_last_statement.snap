@@ -1,0 +1,23 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: Result(Int, Nil)) {\n  let assert Ok(_) = x\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: Result(Int, Nil)) {
+  let assert Ok(_) = x
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  switch tag v0:x* {
+    0 ->
+      return v0:x*
+    _ ->
+      let_assert in main line 3
+  }
+}

@@ -1,0 +1,73 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(i: Int, f: Float, s: String) {\n  let a = case i {\n    0 -> 10\n    1 | 2 -> 20\n    _ -> 30\n  }\n  let b = case f {\n    1.5 -> 1\n    _ -> 2\n  }\n  case s {\n    \"a\" -> a\n    \"b\" -> b\n    _ -> 0\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(i: Int, f: Float, s: String) {
+  let a = case i {
+    0 -> 10
+    1 | 2 -> 20
+    _ -> 30
+  }
+  let b = case f {
+    1.5 -> 1
+    _ -> 2
+  }
+  case s {
+    "a" -> a
+    "b" -> b
+    _ -> 0
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:i!, v1:f*, v2:s*) {
+  join j0(v3:a!) {
+    join j2(v7:b!) {
+      let v12* = "a"
+      let v13! = eq_string(v2:s*, v12*)
+      if v13! {
+        return v3:a!
+      } else {
+        let v14* = "b"
+        let v15! = eq_string(v2:s*, v14*)
+        if v15! {
+          return v7:b!
+        } else {
+          let v16! = 0
+          return v16!
+        }
+      }
+    }
+    let v8* = 1.5
+    let v9! = eq_float(v1:f*, v8*)
+    if v9! {
+      let v10! = 1
+      jump j2(v10!)
+    } else {
+      let v11! = 2
+      jump j2(v11!)
+    }
+  }
+  join j1() {
+    let v6! = 20
+    jump j0(v6!)
+  }
+  switch int v0:i! {
+    0 ->
+      let v4! = 10
+      jump j0(v4!)
+    1 ->
+      jump j1()
+    2 ->
+      jump j1()
+    _ ->
+      let v5! = 30
+      jump j0(v5!)
+  }
+}

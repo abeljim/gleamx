@@ -1,0 +1,46 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Shape {\n  Circle(radius: Float)\n  Square(side: Float, label: String)\n  Empty\n}\n\npub type Colour {\n  Red\n  Green\n}\n\npub type Box {\n  Box(Int)\n}\n\npub fn main() {\n  let _ = Circle(1.0)\n  let _ = Square(label: \"s\", side: 2.0)\n  let _ = Empty\n  let _ = Green\n  Box(1)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Shape {
+  Circle(radius: Float)
+  Square(side: Float, label: String)
+  Empty
+}
+
+pub type Colour {
+  Red
+  Green
+}
+
+pub type Box {
+  Box(Int)
+}
+
+pub fn main() {
+  let _ = Circle(1.0)
+  let _ = Square(label: "s", side: 2.0)
+  let _ = Empty
+  let _ = Green
+  Box(1)
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"() {
+  let v0* = 1.0
+  let v1* = #0(v0*)
+  let v2* = 2.0
+  let v3* = "s"
+  let v4* = #1(v2*, v3*)
+  let v5! = #2
+  let v6! = #1
+  let v7! = 1
+  let v8* = #0(v7!)
+  return v8*
+}

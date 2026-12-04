@@ -1,0 +1,58 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nfn f(x: Bool) -> Bool { x }\n\npub fn main(a: Bool, b: Bool) {\n  let c = a && f(b)\n  let d = a || f(b)\n  c && d || f(a)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+fn f(x: Bool) -> Bool { x }
+
+pub fn main(a: Bool, b: Bool) {
+  let c = a && f(b)
+  let d = a || f(b)
+  c && d || f(a)
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.f"(v0:x!) {
+  return v0:x!
+}
+
+fn "my/mod.main"(v0:a!, v1:b!) {
+  join j0(v2:c!) {
+    join j1(v5:d!) {
+      join j2(v8!) {
+        if v8! {
+          let v11! = #1
+          return v11!
+        } else {
+          let v10! = call "my/mod.f"(v0:a!)
+          return v10!
+        }
+      }
+      if v2:c! {
+        jump j2(v5:d!)
+      } else {
+        let v9! = #0
+        jump j2(v9!)
+      }
+    }
+    if v0:a! {
+      let v7! = #1
+      jump j1(v7!)
+    } else {
+      let v6! = call "my/mod.f"(v1:b!)
+      jump j1(v6!)
+    }
+  }
+  if v0:a! {
+    let v3! = call "my/mod.f"(v1:b!)
+    jump j0(v3!)
+  } else {
+    let v4! = #0
+    jump j0(v4!)
+  }
+}

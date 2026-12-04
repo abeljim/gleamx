@@ -1,0 +1,46 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn a() { panic }\npub fn b() { panic as \"oh no\" }\npub fn c() { todo }\npub fn d() { todo as \"later\" }\npub fn e(x: Int) -> Int {\n  let y = panic\n  x + y\n}\npub fn f() {}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn a() { panic }
+pub fn b() { panic as "oh no" }
+pub fn c() { todo }
+pub fn d() { todo as "later" }
+pub fn e(x: Int) -> Int {
+  let y = panic
+  x + y
+}
+pub fn f() {}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.a"() {
+  panic in a line 2
+}
+
+fn "my/mod.b"() {
+  let v0* = "oh no"
+  panic in b line 3 message v0*
+}
+
+fn "my/mod.c"() {
+  todo in c line 4
+}
+
+fn "my/mod.d"() {
+  let v0* = "later"
+  todo in d line 5 message v0*
+}
+
+fn "my/mod.e"(v0:x!) {
+  panic in e line 7
+}
+
+fn "my/mod.f"() {
+  todo in f line 10
+}

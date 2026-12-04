@@ -1,0 +1,33 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Colour { Red Green }\n\npub fn main(a: Int, x: Float, s: String, c: Colour, l: List(Int), n: Nil) {\n  #(a == a, x == x, s == s, c == c, l == l, n == n, a != a, s != s, l != l)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Colour { Red Green }
+
+pub fn main(a: Int, x: Float, s: String, c: Colour, l: List(Int), n: Nil) {
+  #(a == a, x == x, s == s, c == c, l == l, n == n, a != a, s != s, l != l)
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:a!, v1:x*, v2:s*, v3:c!, v4:l, v5:n!) {
+  let v6! = eq_immediate(v0:a!, v0:a!)
+  let v7! = eq_float(v1:x*, v1:x*)
+  let v8! = eq_string(v2:s*, v2:s*)
+  let v9! = eq_immediate(v3:c!, v3:c!)
+  let v10! = eq(v4:l, v4:l)
+  let v11! = eq_immediate(v5:n!, v5:n!)
+  let v12! = eq_immediate(v0:a!, v0:a!)
+  let v13! = bool_not(v12!)
+  let v14! = eq_string(v2:s*, v2:s*)
+  let v15! = bool_not(v14!)
+  let v16! = eq(v4:l, v4:l)
+  let v17! = bool_not(v16!)
+  let v18* = #0(v6!, v7!, v8!, v9!, v10!, v11!, v13!, v15!, v17!)
+  return v18*
+}

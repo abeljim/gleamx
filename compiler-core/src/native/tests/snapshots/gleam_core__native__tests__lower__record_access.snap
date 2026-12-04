@@ -1,0 +1,35 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other\n\npub type Person { Person(name: String, age: Int) }\n\npub type Shared {\n  One(x: Int, y: Int)\n  Two(x: Int)\n}\n\npub fn main(p: Person, r: other.R, s: Shared) {\n  #(p.age, r.b, s.x)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+pub type R { R(a: Int, b: String) }
+
+-- my/mod.gleam
+
+import other
+
+pub type Person { Person(name: String, age: Int) }
+
+pub type Shared {
+  One(x: Int, y: Int)
+  Two(x: Int)
+}
+
+pub fn main(p: Person, r: other.R, s: Shared) {
+  #(p.age, r.b, s.x)
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:p*, v1:r, v2:s*) {
+  let v3! = v0:p*.1 (fields/2)
+  let v4* = v1:r.1 (fields/2)
+  let v5! = v2:s*.0 (fields/1)
+  let v6* = #0(v3!, v4*, v5!)
+  return v6*
+}

@@ -1,0 +1,293 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Person { Person(name: String, age: Int) }\n\nconst limit = 10\n\npub fn main(x: #(Int, Float), p: Person, l: List(Int), outer: Int) {\n  case x, p, l {\n    #(a, _), _, _ if a > limit && a < 100 -> 1\n    #(_, f), _, _ if f >. 1.0 || f <=. 0.0 -> 2\n    _, Person(age:, ..), _ if age == outer -> 3\n    _, _, [h, ..] if h + 1 >= outer * 2 -> 4\n    _, _, _ if !{ outer < 0 } -> 5\n    _, person, _ if person.name != \"x\" -> 6\n    y, _, _ if y.1 == 2.0 -> 7\n    _, _, list if list == [1, 2] -> 8\n    _, _, _ if outer % 2 - 1 / 1 == 0 -> 9\n    _, _, _ if 1.0 +. 2.0 -. 3.0 *. 4.0 /. 5.0 <. 6.0 -> 10\n    _, _, _ if limit >= outer -> 11\n    _, _, _ if outer <= 2 -> 12\n    _, _, _ if 1.0 >=. 0.5 -> 13\n    _, _, _ -> 0\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Person { Person(name: String, age: Int) }
+
+const limit = 10
+
+pub fn main(x: #(Int, Float), p: Person, l: List(Int), outer: Int) {
+  case x, p, l {
+    #(a, _), _, _ if a > limit && a < 100 -> 1
+    #(_, f), _, _ if f >. 1.0 || f <=. 0.0 -> 2
+    _, Person(age:, ..), _ if age == outer -> 3
+    _, _, [h, ..] if h + 1 >= outer * 2 -> 4
+    _, _, _ if !{ outer < 0 } -> 5
+    _, person, _ if person.name != "x" -> 6
+    y, _, _ if y.1 == 2.0 -> 7
+    _, _, list if list == [1, 2] -> 8
+    _, _, _ if outer % 2 - 1 / 1 == 0 -> 9
+    _, _, _ if 1.0 +. 2.0 -. 3.0 *. 4.0 /. 5.0 <. 6.0 -> 10
+    _, _, _ if limit >= outer -> 11
+    _, _, _ if outer <= 2 -> 12
+    _, _, _ if 1.0 >=. 0.5 -> 13
+    _, _, _ -> 0
+  }
+}
+
+
+----- NIR
+module my/mod
+private const "my/mod.limit" = 10
+
+fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
+  join j0() {
+    let v126! = 5
+    return v126!
+  }
+  join j1(v4:person*) {
+    let v125! = 6
+    return v125!
+  }
+  join j2(v5:y*) {
+    let v124! = 7
+    return v124!
+  }
+  join j3(v6:list) {
+    let v123! = 8
+    return v123!
+  }
+  join j4() {
+    let v122! = 9
+    return v122!
+  }
+  join j5() {
+    let v121! = 10
+    return v121!
+  }
+  join j6() {
+    let v120! = 11
+    return v120!
+  }
+  join j7() {
+    let v119! = 12
+    return v119!
+  }
+  join j8() {
+    let v118! = 13
+    return v118!
+  }
+  join j9() {
+    let v117! = 0
+    return v117!
+  }
+  let v7:a! = v0:x*.0 (fields/2)
+  let v8! = 10
+  let v9! = int_gt(v7:a!, v8!)
+  join j10(v10!) {
+    if v10! {
+      let v14! = 1
+      return v14!
+    } else {
+      let v15:f* = v0:x*.1 (fields/2)
+      let v16* = 1.0
+      let v17! = float_gt(v15:f*, v16*)
+      join j11(v18!) {
+        if v18! {
+          let v22! = 2
+          return v22!
+        } else {
+          let v23:age! = v1:p*.1 (fields/2)
+          let v24! = eq_immediate(v23:age!, v3:outer!)
+          if v24! {
+            let v25! = 3
+            return v25!
+          } else {
+            switch tag v2:l {
+              0 ->
+                let v26! = 0
+                let v27! = int_lt(v3:outer!, v26!)
+                let v28! = bool_not(v27!)
+                if v28! {
+                  jump j0()
+                } else {
+                  let v29* = v1:p*.0 (fields/2)
+                  let v30* = "x"
+                  let v31! = eq_string(v29*, v30*)
+                  let v32! = bool_not(v31!)
+                  if v32! {
+                    jump j1(v1:p*)
+                  } else {
+                    let v33* = v0:x*.1 (fields/2)
+                    let v34* = 2.0
+                    let v35! = eq_float(v33*, v34*)
+                    if v35! {
+                      jump j2(v0:x*)
+                    } else {
+                      let v36! = 1
+                      let v37! = 2
+                      let v38! = #0
+                      let v39* = #1(v37!, v38!)
+                      let v40* = #1(v36!, v39*)
+                      let v41! = eq(v2:l, v40*)
+                      if v41! {
+                        jump j3(v2:l)
+                      } else {
+                        let v42! = 2
+                        let v43! = int_rem(v3:outer!, v42!)
+                        let v44! = 1
+                        let v45! = 1
+                        let v46! = int_div(v44!, v45!)
+                        let v47! = int_sub(v43!, v46!)
+                        let v48! = 0
+                        let v49! = eq_immediate(v47!, v48!)
+                        if v49! {
+                          jump j4()
+                        } else {
+                          let v50* = 1.0
+                          let v51* = 2.0
+                          let v52* = float_add(v50*, v51*)
+                          let v53* = 3.0
+                          let v54* = 4.0
+                          let v55* = float_mul(v53*, v54*)
+                          let v56* = 5.0
+                          let v57* = float_div(v55*, v56*)
+                          let v58* = float_sub(v52*, v57*)
+                          let v59* = 6.0
+                          let v60! = float_lt(v58*, v59*)
+                          if v60! {
+                            jump j5()
+                          } else {
+                            let v61! = 10
+                            let v62! = int_gt_eq(v61!, v3:outer!)
+                            if v62! {
+                              jump j6()
+                            } else {
+                              let v63! = 2
+                              let v64! = int_lt_eq(v3:outer!, v63!)
+                              if v64! {
+                                jump j7()
+                              } else {
+                                let v65* = 1.0
+                                let v66* = 0.5
+                                let v67! = float_gt_eq(v65*, v66*)
+                                if v67! {
+                                  jump j8()
+                                } else {
+                                  jump j9()
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              _ ->
+                let v68:h! = v2:l.0 (fields/2)
+                let v69! = 1
+                let v70! = int_add(v68:h!, v69!)
+                let v71! = 2
+                let v72! = int_mul(v3:outer!, v71!)
+                let v73! = int_gt_eq(v70!, v72!)
+                if v73! {
+                  let v74! = 4
+                  return v74!
+                } else {
+                  let v75! = 0
+                  let v76! = int_lt(v3:outer!, v75!)
+                  let v77! = bool_not(v76!)
+                  if v77! {
+                    jump j0()
+                  } else {
+                    let v78* = v1:p*.0 (fields/2)
+                    let v79* = "x"
+                    let v80! = eq_string(v78*, v79*)
+                    let v81! = bool_not(v80!)
+                    if v81! {
+                      jump j1(v1:p*)
+                    } else {
+                      let v82* = v0:x*.1 (fields/2)
+                      let v83* = 2.0
+                      let v84! = eq_float(v82*, v83*)
+                      if v84! {
+                        jump j2(v0:x*)
+                      } else {
+                        let v85! = 1
+                        let v86! = 2
+                        let v87! = #0
+                        let v88* = #1(v86!, v87!)
+                        let v89* = #1(v85!, v88*)
+                        let v90! = eq(v2:l, v89*)
+                        if v90! {
+                          jump j3(v2:l)
+                        } else {
+                          let v91! = 2
+                          let v92! = int_rem(v3:outer!, v91!)
+                          let v93! = 1
+                          let v94! = 1
+                          let v95! = int_div(v93!, v94!)
+                          let v96! = int_sub(v92!, v95!)
+                          let v97! = 0
+                          let v98! = eq_immediate(v96!, v97!)
+                          if v98! {
+                            jump j4()
+                          } else {
+                            let v99* = 1.0
+                            let v100* = 2.0
+                            let v101* = float_add(v99*, v100*)
+                            let v102* = 3.0
+                            let v103* = 4.0
+                            let v104* = float_mul(v102*, v103*)
+                            let v105* = 5.0
+                            let v106* = float_div(v104*, v105*)
+                            let v107* = float_sub(v101*, v106*)
+                            let v108* = 6.0
+                            let v109! = float_lt(v107*, v108*)
+                            if v109! {
+                              jump j5()
+                            } else {
+                              let v110! = 10
+                              let v111! = int_gt_eq(v110!, v3:outer!)
+                              if v111! {
+                                jump j6()
+                              } else {
+                                let v112! = 2
+                                let v113! = int_lt_eq(v3:outer!, v112!)
+                                if v113! {
+                                  jump j7()
+                                } else {
+                                  let v114* = 1.0
+                                  let v115* = 0.5
+                                  let v116! = float_gt_eq(v114*, v115*)
+                                  if v116! {
+                                    jump j8()
+                                  } else {
+                                    jump j9()
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+            }
+          }
+        }
+      }
+      if v17! {
+        let v21! = #1
+        jump j11(v21!)
+      } else {
+        let v19* = 0.0
+        let v20! = float_lt_eq(v15:f*, v19*)
+        jump j11(v20!)
+      }
+    }
+  }
+  if v9! {
+    let v11! = 100
+    let v12! = int_lt(v7:a!, v11!)
+    jump j10(v12!)
+  } else {
+    let v13! = #0
+    jump j10(v13!)
+  }
+}

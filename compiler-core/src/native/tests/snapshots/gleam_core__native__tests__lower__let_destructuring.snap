@@ -1,0 +1,30 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Point { Point(x: Int, y: Int) }\n\npub fn main(p: Point, t: #(Int, #(Int, Int))) {\n  let Point(x:, y:) = p\n  let #(a, #(b, _)) = t\n  x + y + a + b\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Point { Point(x: Int, y: Int) }
+
+pub fn main(p: Point, t: #(Int, #(Int, Int))) {
+  let Point(x:, y:) = p
+  let #(a, #(b, _)) = t
+  x + y + a + b
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:p*, v1:t*) {
+  let v2:x! = v0:p*.0 (fields/2)
+  let v3:y! = v0:p*.1 (fields/2)
+  let v4:a! = v1:t*.0 (fields/2)
+  let v5* = v1:t*.1 (fields/2)
+  let v6:b! = v5*.0 (fields/2)
+  let v7! = int_add(v2:x!, v3:y!)
+  let v8! = int_add(v7!, v4:a!)
+  let v9! = int_add(v8!, v6:b!)
+  return v9!
+}

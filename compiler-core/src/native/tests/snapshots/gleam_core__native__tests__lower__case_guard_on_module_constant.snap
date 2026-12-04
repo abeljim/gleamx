@@ -1,0 +1,45 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other\n\npub fn main(x: #(Int, Int)) {\n  case x {\n    _ if x == other.values -> 1\n    #(a, _) if a == other.one -> 2\n    _ -> 0\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+pub const values = #(1, 2)
+pub const one = 1
+
+-- my/mod.gleam
+
+import other
+
+pub fn main(x: #(Int, Int)) {
+  case x {
+    _ if x == other.values -> 1
+    #(a, _) if a == other.one -> 2
+    _ -> 0
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  let v1* = const "other.values"
+  let v2! = eq(v0:x*, v1*)
+  if v2! {
+    let v3! = 1
+    return v3!
+  } else {
+    let v4:a! = v0:x*.0 (fields/2)
+    let v5! = 1
+    let v6! = eq_immediate(v4:a!, v5!)
+    if v6! {
+      let v7! = 2
+      return v7!
+    } else {
+      let v8! = 0
+      return v8!
+    }
+  }
+}
