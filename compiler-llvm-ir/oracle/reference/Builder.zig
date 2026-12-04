@@ -69,6 +69,10 @@ globals: std.array_hash_map.Auto(StrtabString, Global),
 next_unnamed_global: StrtabString,
 next_replaced_global: StrtabString,
 next_unique_global_id: std.AutoHashMapUnmanaged(StrtabString, u32),
+/// gleamx fix: while `print` runs, the number it writes for each unnamed
+/// global, indexed by `Global.Index` (`maxInt(u32)` for a named global or one
+/// `print` skips); empty otherwise. See `numberUnnamedGlobals`.
+print_global_slots: []const u32 = &.{},
 aliases: std.ArrayList(Alias),
 variables: std.ArrayList(Variable),
 functions: std.ArrayList(Function),
@@ -3650,8 +3654,14 @@ pub const Global = struct {
             builder: *const Builder,
         };
         fn format(data: FormatData, w: *Writer) Writer.Error!void {
+            const global = data.global.unwrap(data.builder);
+            // gleamx fix: `print` numbers unnamed globals in print order, as
+            // LLVM does, instead of printing the id `addGlobal` assigned.
+            const slots = data.builder.print_global_slots;
+            if (@backingInt(global) < slots.len and slots[@backingInt(global)] != maxInt(u32))
+                return w.print("@{d}", .{slots[@backingInt(global)]});
             try w.print("@{f}", .{
-                data.global.unwrap(data.builder).name(data.builder).fmt(data.builder, .quote_unless_valid_identifier),
+                global.name(data.builder).fmt(data.builder, .quote_unless_valid_identifier),
             });
         }
         pub fn fmt(self: Index, builder: *const Builder) std.fmt.Alt(FormatData, format) {
@@ -5704,6 +5714,8 @@ pub const Function = struct {
             fptosi,
             fptoui,
             fptrunc,
+            // gleamx fix: `freeze`, which upstream lacks (`WipFunction.freeze`).
+            freeze,
             frem,
             @"frem fast",
             fsub,
@@ -6122,6 +6134,7 @@ pub const Function = struct {
                         .changeScalarAssumeCapacity(.i1, wip.builder),
                     .fneg,
                     .@"fneg fast",
+                    .freeze, // gleamx fix
                     => @as(Value, @fromBackingInt(instruction.data)).typeOfWip(wip),
                     .getelementptr,
                     .@"getelementptr inbounds",
@@ -6314,6 +6327,7 @@ pub const Function = struct {
                         .changeScalarAssumeCapacity(.i1, builder),
                     .fneg,
                     .@"fneg fast",
+                    .freeze, // gleamx fix
                     => @as(Value, @fromBackingInt(instruction.data)).typeOf(function_index, builder),
                     .getelementptr,
                     .@"getelementptr inbounds",
@@ -6937,6 +6951,14 @@ pub const WipFunction = struct {
         return instruction.toValue();
     }
 
+    /// gleamx fix: `freeze`, which upstream lacks: `val` with any undef or
+    /// poison replaced by an arbitrary fixed value of its type.
+    pub fn freeze(self: *WipFunction, val: Value, name: []const u8) Allocator.Error!Value {
+        try self.ensureUnusedExtraCapacity(1, NoExtra, 0);
+        const instruction = try self.addInst(name, .{ .tag = .freeze, .data = @backingInt(val) });
+        return instruction.toValue();
+    }
+
     pub fn not(self: *WipFunction, val: Value, name: []const u8) Allocator.Error!Value {
         const ty = val.typeOfWip(self);
         const all_ones = try self.builder.splatValue(
@@ -6961,6 +6983,9 @@ pub const WipFunction = struct {
             .add,
             .@"add nsw",
             .@"add nuw",
+            // gleamx fix: upstream rejected the `nuw nsw` tags, which `print`
+            // and `toBitcode` already handle.
+            .@"add nuw nsw",
             .@"and",
             .ashr,
             .@"ashr exact",
@@ -6979,16 +7004,19 @@ pub const WipFunction = struct {
             .mul,
             .@"mul nsw",
             .@"mul nuw",
+            .@"mul nuw nsw", // gleamx fix
             .@"or",
             .sdiv,
             .@"sdiv exact",
             .shl,
             .@"shl nsw",
             .@"shl nuw",
+            .@"shl nuw nsw", // gleamx fix
             .srem,
             .sub,
             .@"sub nsw",
             .@"sub nuw",
+            .@"sub nuw nsw", // gleamx fix
             .udiv,
             .@"udiv exact",
             .urem,
@@ -8371,6 +8399,7 @@ pub const WipFunction = struct {
                     },
                     .fneg,
                     .@"fneg fast",
+                    .freeze, // gleamx fix
                     .ret,
                     => instruction.data = @backingInt(instructions.map(@fromBackingInt(instruction.data))),
                     .getelementptr,
@@ -8779,6 +8808,9 @@ pub const WipFunction = struct {
 };
 
 pub const FloatCondition = enum(u4) {
+    // gleamx fix: upstream had no condition for `fcmp false` and `fcmp true`
+    // (predicates 0 and 15), so `fcmp` could not produce those tags.
+    @"false" = 0,
     oeq = 1,
     ogt = 2,
     oge = 3,
@@ -8793,6 +8825,8 @@ pub const FloatCondition = enum(u4) {
     ult = 12,
     ule = 13,
     une = 14,
+    // gleamx fix: see `@"false"`.
+    @"true" = 15,
 };
 
 pub const IntegerCondition = enum(u6) {
@@ -9106,10 +9140,43 @@ pub const Constant = enum(u32) {
         base: Constant,
         info: Info,
         //indices: [info.indices_len]Constant,
+        //inrange: if (info.has_inrange) [InRange.words_len]u32, // gleamx fix
 
         pub const Kind = enum { normal, inbounds };
-        pub const InRangeIndex = enum(u16) { none = maxInt(u16), _ };
-        pub const Info = packed struct(u32) { indices_len: u16, inrange: InRangeIndex };
+        /// gleamx fix: LLVM's `inrange(start, end)` (since LLVM 19): the result
+        /// may only be used to access the bytes from `start` (inclusive) to
+        /// `end` (exclusive), relative to the result. Upstream stored the index
+        /// of an operand instead (the pre-LLVM 19 `inrange` operand, which
+        /// LLVM 22 cannot express), and emitted nothing.
+        pub const InRange = struct {
+            start: i64,
+            end: i64,
+
+            pub const words_len = 4;
+
+            fn toWords(self: InRange) [words_len]u32 {
+                const start: u64 = @bitCast(self.start);
+                const end: u64 = @bitCast(self.end);
+                return .{ @truncate(start), @truncate(start >> 32), @truncate(end), @truncate(end >> 32) };
+            }
+
+            fn fromWords(words: []const u32) InRange {
+                return .{
+                    .start = @bitCast(@as(u64, words[0]) | @as(u64, words[1]) << 32),
+                    .end = @bitCast(@as(u64, words[2]) | @as(u64, words[3]) << 32),
+                };
+            }
+        };
+        // gleamx fix: `has_inrange` replaces upstream's `inrange: InRangeIndex`.
+        pub const Info = packed struct(u32) { indices_len: u16, has_inrange: bool, unused: u15 = 0 };
+
+        /// gleamx fix: the `inrange` of the constant at `data`, if any.
+        pub fn inRange(data: Constant.Item.ExtraIndex, builder: *const Builder) ?InRange {
+            var extra = builder.constantExtraDataTrail(GetElementPtr, data);
+            if (!extra.data.info.has_inrange) return null;
+            _ = extra.trail.next(extra.data.info.indices_len, Constant, builder);
+            return .fromWords(extra.trail.next(InRange.words_len, u32, builder));
+        }
     };
 
     pub const Binary = extern struct {
@@ -9534,8 +9601,11 @@ pub const Constant = enum(u32) {
                         var extra = data.builder.constantExtraDataTrail(GetElementPtr, item.data);
                         const indices =
                             extra.trail.next(extra.data.info.indices_len, Constant, data.builder);
-                        try w.print("{s} ({f}, {f}", .{
-                            @tagName(tag),
+                        try w.print("{s}", .{@tagName(tag)});
+                        // gleamx fix: LLVM 22 prints `inrange(start, end)` after the flags.
+                        if (GetElementPtr.inRange(item.data, data.builder)) |range|
+                            try w.print(" inrange({d}, {d})", .{ range.start, range.end });
+                        try w.print(" ({f}, {f}", .{
                             extra.data.type.fmt(data.builder, .percent),
                             extra.data.base.fmt(data.builder, .{ .percent = true }),
                         });
@@ -11422,11 +11492,13 @@ pub fn gepConst(
     comptime kind: Constant.GetElementPtr.Kind,
     ty: Type,
     base: Constant,
-    inrange: ?u16,
+    // gleamx fix: an LLVM 22 `inrange(start, end)` (upstream: `?u16`, an operand index).
+    inrange: ?Constant.GetElementPtr.InRange,
     indices: []const Constant,
 ) Allocator.Error!Constant {
     try self.ensureUnusedTypeCapacity(1, Type.Vector, 0);
-    try self.ensureUnusedConstantCapacity(1, Constant.GetElementPtr, indices.len);
+    try self.ensureUnusedConstantCapacity(1, Constant.GetElementPtr, indices.len +
+        Constant.GetElementPtr.InRange.words_len);
     return self.gepConstAssumeCapacity(kind, ty, base, inrange, indices);
 }
 
@@ -11435,7 +11507,8 @@ pub fn gepValue(
     comptime kind: Constant.GetElementPtr.Kind,
     ty: Type,
     base: Constant,
-    inrange: ?u16,
+    // gleamx fix: see `gepConst`.
+    inrange: ?Constant.GetElementPtr.InRange,
     indices: []const Constant,
 ) Allocator.Error!Value {
     return (try self.gepConst(kind, ty, base, inrange, indices)).toValue();
@@ -11511,6 +11584,12 @@ pub fn printToFile(b: *Builder, io: Io, file: Io.File, buffer: []u8) !void {
 }
 
 pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void {
+    // gleamx fix: unnamed globals print with the numbers LLVM gives them.
+    const global_slots = try self.numberUnnamedGlobals();
+    defer self.gpa.free(global_slots);
+    self.print_global_slots = global_slots;
+    defer self.print_global_slots = &.{};
+
     var need_newline = false;
     var metadata_formatter: Metadata.Formatter = .{ .builder = self, .need_comma = undefined };
     defer metadata_formatter.map.deinit(self.gpa);
@@ -11590,6 +11669,10 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
             if (variable.section != .none) {
                 try w.print(", section {f}", .{variable.section.fmtQ(self)});
             }
+            // gleamx fix: upstream never printed the partition.
+            if (global.partition != .none) {
+                try w.print(", partition {f}", .{global.partition.fmtQ(self)});
+            }
             try self.printComdat(variable.comdat, variable.global, ", ", w);
             try w.print(
                 \\{f}{f}
@@ -11613,8 +11696,7 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
             metadata_formatter.need_comma = true;
             defer metadata_formatter.need_comma = undefined;
             try w.print(
-                \\{f} ={f}{f}{f}{f}{f}{f} alias {f}, {f}{f}
-                \\
+                \\{f} ={f}{f}{f}{f}{f}{f} alias {f}, {f}
             , .{
                 alias.global.fmt(self),
                 global.linkage,
@@ -11625,8 +11707,15 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                 global.unnamed_addr,
                 global.type.fmt(self, .percent),
                 alias.aliasee.fmt(self, .{ .percent = true }),
-                try metadata_formatter.fmt("!dbg ", global.dbg, null),
             });
+            // gleamx fix: upstream never printed the partition.
+            if (global.partition != .none) {
+                try w.print(", partition {f}", .{global.partition.fmtQ(self)});
+            }
+            try w.print(
+                \\{f}
+                \\
+            , .{try metadata_formatter.fmt("!dbg ", global.dbg, null)});
         }
     }
 
@@ -11690,6 +11779,10 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
             defer metadata_formatter.need_comma = undefined;
             if (function.section != .none) {
                 try w.print(" section {f}", .{function.section.fmtQ(self)});
+            }
+            // gleamx fix: upstream never printed the partition.
+            if (global.partition != .none) {
+                try w.print(" partition {f}", .{global.partition.fmtQ(self)});
             }
             try self.printComdat(function.comdat, function.global, " ", w);
             try w.print("{f}{f}", .{
@@ -12003,6 +12096,7 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                     },
                     .fneg,
                     .@"fneg fast",
+                    .freeze, // gleamx fix: `%r = freeze <ty> <val>`
                     => |tag| {
                         const val: Value = @fromBackingInt(instruction.data);
                         try w.print("  %{f} = {s} {f}", .{
@@ -12339,10 +12433,10 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                 },
                 .lexical_block => {
                     const extra = self.metadataExtraData(Metadata.LexicalBlock, metadata_item.data);
-                    // gleamx fix: `debugLexicalBlock` interns the node (equal
-                    // arguments give the same node) and the bitcode records
-                    // it as uniqued, so the text must not say `distinct`.
-                    try metadata_formatter.specialized(.@"!", .DILexicalBlock, .{
+                    // gleamx fix: `debugLexicalBlock` creates distinct nodes,
+                    // as LLVM's DIBuilder does, and the bitcode records them
+                    // as distinct.
+                    try metadata_formatter.specialized(.@"distinct !", .DILexicalBlock, .{
                         .scope = extra.scope,
                         .file = extra.file,
                         .line = extra.line,
@@ -12620,6 +12714,50 @@ fn isValidIdentifier(id: []const u8) bool {
         else => return false,
     };
     return true;
+}
+
+/// gleamx fix: the numbers `print` writes for unnamed globals, indexed by
+/// `Global.Index` (`maxInt(u32)` for the other globals). LLVM's parser requires
+/// numbered globals to appear in increasing order, and LLVM's printer numbers
+/// them in module order (`SlotTracker::processModule`): variables, then
+/// aliases, then functions, the order `print` writes them in. The ids
+/// `addGlobal` assigns follow creation order instead, and `takeName`, `rename`
+/// and `delete` leave them out of print order or with gaps.
+fn numberUnnamedGlobals(self: *const Builder) Allocator.Error![]u32 {
+    const slots = try self.gpa.alloc(u32, self.globals.count());
+    @memset(slots, maxInt(u32));
+    var next_slot: u32 = 0;
+    for (self.variables.items, 0..) |variable, variable_i| {
+        switch (variable.global.ptrConst(self).kind) {
+            .variable => |v| if (@backingInt(v) != variable_i) continue,
+            else => continue,
+        }
+        numberUnnamedGlobal(variable.global, slots, &next_slot, self);
+    }
+    for (self.aliases.items, 0..) |alias, alias_i| {
+        switch (alias.global.ptrConst(self).kind) {
+            .alias => |a| if (@backingInt(a) != alias_i) continue,
+            else => continue,
+        }
+        numberUnnamedGlobal(alias.global, slots, &next_slot, self);
+    }
+    for (self.functions.items, 0..) |function, function_i| {
+        switch (function.global.ptrConst(self).kind) {
+            .function => |f| if (@backingInt(f) != function_i) continue,
+            else => continue,
+        }
+        numberUnnamedGlobal(function.global, slots, &next_slot, self);
+    }
+    return slots;
+}
+
+/// gleamx fix: gives `global` the next number if it is unnamed (see
+/// `numberUnnamedGlobals`).
+fn numberUnnamedGlobal(global: Global.Index, slots: []u32, next_slot: *u32, builder: *const Builder) void {
+    const unwrapped = global.unwrap(builder);
+    if (!unwrapped.name(builder).isAnon()) return;
+    slots[@backingInt(unwrapped)] = next_slot.*;
+    next_slot.* += 1;
 }
 
 fn printComdat(self: *const Builder, comdat: Comdat.Index, global: Global.Index, prefix: []const u8, w: *Writer) Writer.Error!void {
@@ -13633,7 +13771,8 @@ fn gepConstAssumeCapacity(
     comptime kind: Constant.GetElementPtr.Kind,
     ty: Type,
     base: Constant,
-    inrange: ?u16,
+    // gleamx fix: see `gepConst`.
+    inrange: ?Constant.GetElementPtr.InRange,
     indices: []const Constant,
 ) Constant {
     const tag: Constant.Tag = switch (kind) {
@@ -13669,11 +13808,23 @@ fn gepConstAssumeCapacity(
     if (!base_is_vector) if (vector_info) |info| switch (info.kind) {
         inline else => |vector_kind| _ = self.vectorTypeAssumeCapacity(vector_kind, info.len, base_ty),
     };
+    // gleamx fix: LLVM's parser requires `start < end`, both in the index type of
+    // the base's address space.
+    if (inrange) |range| {
+        assert(range.start < range.end);
+        const index_bits = self.data_layout.getPointerSpec(base_ty.scalarType(self).pointerAddrSpace(self))
+            .index_bit_width;
+        if (index_bits < 64) {
+            const min = -(@as(i64, 1) << @intCast(index_bits - 1));
+            assert(range.start >= min and range.end <= -1 - min);
+        }
+    }
 
     const Key = struct {
         type: Type,
         base: Constant,
-        inrange: Constant.GetElementPtr.InRangeIndex,
+        // gleamx fix: an `inrange` range (upstream: `InRangeIndex`).
+        inrange: ?Constant.GetElementPtr.InRange,
         indices: []const Constant,
     };
     const Adapter = struct {
@@ -13682,7 +13833,8 @@ fn gepConstAssumeCapacity(
             var hasher = std.hash.Wyhash.init(comptime std.hash.int(@backingInt(tag)));
             hasher.update(std.mem.asBytes(&key.type));
             hasher.update(std.mem.asBytes(&key.base));
-            hasher.update(std.mem.asBytes(&key.inrange));
+            // gleamx fix: hash the range's words (an optional has padding).
+            if (key.inrange) |range| hasher.update(std.mem.asBytes(&range.toWords()));
             hasher.update(std.mem.sliceAsBytes(key.indices));
             return @truncate(hasher.final());
         }
@@ -13693,14 +13845,14 @@ fn gepConstAssumeCapacity(
             const rhs_indices =
                 rhs_extra.trail.next(rhs_extra.data.info.indices_len, Constant, ctx.builder);
             return lhs_key.type == rhs_extra.data.type and lhs_key.base == rhs_extra.data.base and
-                lhs_key.inrange == rhs_extra.data.info.inrange and
+                std.meta.eql(lhs_key.inrange, Constant.GetElementPtr.inRange(rhs_data, ctx.builder)) and
                 std.mem.eql(Constant, lhs_key.indices, rhs_indices);
         }
     };
     const data: Key = .{
         .type = ty,
         .base = base,
-        .inrange = if (inrange) |index| @fromBackingInt(index) else .none,
+        .inrange = inrange,
         .indices = indices,
     };
     const gop = self.constant_map.getOrPutAssumeCapacityAdapted(data, Adapter{ .builder = self });
@@ -13712,10 +13864,12 @@ fn gepConstAssumeCapacity(
             .data = self.addConstantExtraAssumeCapacity(Constant.GetElementPtr{
                 .type = ty,
                 .base = base,
-                .info = .{ .indices_len = @intCast(indices.len), .inrange = data.inrange },
+                .info = .{ .indices_len = @intCast(indices.len), .has_inrange = inrange != null },
             }),
         });
         self.constant_extra.appendSliceAssumeCapacity(@ptrCast(indices));
+        // gleamx fix: the `inrange` range follows the indices.
+        if (inrange) |range| self.constant_extra.appendSliceAssumeCapacity(&range.toWords());
     }
     return @fromBackingInt(@intCast(gop.index));
 }
@@ -14650,7 +14804,10 @@ fn debugLexicalBlockAssumeCapacity(
     column: u32,
 ) Metadata {
     assert(!self.strip);
-    return self.metadataSimpleAssumeCapacity(.lexical_block, Metadata.LexicalBlock{
+    // gleamx fix: distinct, as LLVM's `DIBuilder::createLexicalBlock` makes
+    // them, so two blocks with the same scope, file, line and column stay two
+    // scopes instead of being merged into one.
+    return self.metadataDistinctAssumeCapacity(.lexical_block, Metadata.LexicalBlock{
         .scope = .wrap(scope),
         .file = .wrap(file),
         .line = line,
@@ -15268,6 +15425,40 @@ fn appendConstantRange(self: *Builder, record: *std.ArrayList(u64), range: [2]Co
         if (bits % 64 != 0) bound_words[words_len - 1] &= (@as(u64, 1) << @intCast(bits % 64)) - 1;
     }
 
+    try self.appendConstantRangeWords(record, bits, .{ bounds[0], bounds[1] });
+}
+
+/// gleamx fix: an `inrange` range of a GEP constant: LLVM's emitConstantRange
+/// with the bit width, `bits` being the index width. The bounds are
+/// sign-extended to `bits`.
+fn appendInRange(
+    self: *Builder,
+    record: *std.ArrayList(u64),
+    bits: u32,
+    range: Constant.GetElementPtr.InRange,
+) Allocator.Error!void {
+    const words_len = std.math.divCeil(u32, bits, 64) catch unreachable;
+    const words = try self.gpa.alloc(u64, 2 * words_len);
+    defer self.gpa.free(words);
+    const bounds = [2][]u64{ words[0..words_len], words[words_len..] };
+    for (bounds, [2]i64{ range.start, range.end }) |bound_words, bound| {
+        @memset(bound_words, if (bound < 0) maxInt(u64) else 0);
+        bound_words[0] = @bitCast(bound);
+        if (bits % 64 != 0) bound_words[words_len - 1] &= (@as(u64, 1) << @intCast(bits % 64)) - 1;
+    }
+    try self.appendConstantRangeWords(record, bits, .{ bounds[0], bounds[1] });
+}
+
+/// gleamx fix: the part of LLVM's emitConstantRange shared by `appendConstantRange`
+/// and `appendInRange`: the bit width and the two bounds, given as the words of
+/// `bits`-bit integers.
+fn appendConstantRangeWords(
+    self: *Builder,
+    record: *std.ArrayList(u64),
+    bits: u32,
+    bounds: [2][]const u64,
+) Allocator.Error!void {
+    const words_len = bounds[0].len;
     try record.append(self.gpa, bits);
     if (bits <= 64) {
         const shift: u6 = @intCast(64 - bits);
@@ -15286,6 +15477,41 @@ fn appendConstantRange(self: *Builder, record: *std.ArrayList(u64), range: [2]Co
             for (bound_words[0..bound_active]) |word| try record.append(self.gpa, emitSignedInt64(word));
         }
     }
+}
+
+/// gleamx fix: the strtab offset and size of a global's partition name, which
+/// LLVM 22 writes into the string table (`addToStrtab(GV.getPartition())`).
+fn partitionStrtab(self: *Builder, partition: String) Allocator.Error![2]u64 {
+    const index = (try self.strtabString(partition.slice(self).?)).toIndex().?;
+    const start = self.strtab_string_indices.items[index];
+    return .{ start, self.strtab_string_indices.items[index + 1] - start };
+}
+
+/// gleamx fix: the operands of the record `params` (without its code, but with
+/// the values of its literal operands), to write it unabbreviated with
+/// operands its abbreviation lacks appended.
+fn abbrevOperands(comptime Abbrev: type, params: Abbrev) [Abbrev.ops.len - 1]u64 {
+    const field_names = @typeInfo(Abbrev).@"struct".field_names;
+    var operands: [Abbrev.ops.len - 1]u64 = undefined;
+    comptime var field_index: usize = 0;
+    inline for (Abbrev.ops[1..], 0..) |op, i| {
+        switch (op) {
+            .literal => |value| operands[i] = value,
+            .fixed, .fixed_runtime, .vbr => {
+                const param = @field(params, field_names[field_index]);
+                field_index += 1;
+                operands[i] = switch (@typeInfo(@TypeOf(param))) {
+                    .int => param,
+                    .@"enum" => @backingInt(param),
+                    .bool => @intFromBool(param),
+                    .@"struct" => @as(@Int(.unsigned, @bitSizeOf(@TypeOf(param))), @bitCast(param)),
+                    else => comptime unreachable,
+                };
+            },
+            else => comptime unreachable,
+        }
+    }
+    return operands;
 }
 
 pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitcode_writer.Error![]const u32 {
@@ -15866,7 +16092,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                 const strtab = variable.global.strtab(self);
 
                 const global = variable.global.ptrConst(self);
-                try module_block.writeAbbrev(ModuleBlock.Variable{
+                const abbrev: ModuleBlock.Variable = .{
                     .strtab_offset = strtab.offset,
                     .strtab_size = strtab.size,
                     .type_index = global.type,
@@ -15888,7 +16114,17 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     .dllstorageclass = global.dll_storage_class,
                     .comdat = comdatId(variable.comdat),
                     .preemption = global.preemption,
-                });
+                };
+                // gleamx fix: upstream never wrote the partition. LLVM 22 writes
+                // its strtab offset and size after DSO_Local; the abbreviation
+                // has no such operands, so the record is unabbreviated.
+                if (global.partition == .none) try module_block.writeAbbrev(abbrev) else {
+                    const partition = try self.partitionStrtab(global.partition);
+                    try module_block.writeUnabbrev(
+                        @backingInt(ir.ModuleBlock.Code.GLOBALVAR),
+                        &(abbrevOperands(ModuleBlock.Variable, abbrev) ++ partition),
+                    );
+                }
             }
 
             for (self.functions.items, 0..) |func, func_i| {
@@ -15918,7 +16154,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                 const strtab = func.global.strtab(self);
 
                 const global = func.global.ptrConst(self);
-                try module_block.writeAbbrev(ModuleBlock.Function{
+                const abbrev: ModuleBlock.Function = .{
                     .strtab_offset = strtab.offset,
                     .strtab_size = strtab.size,
                     .type_index = global.type,
@@ -15934,7 +16170,15 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     .comdat = comdatId(func.comdat),
                     .preemption = global.preemption,
                     .addr_space = global.addr_space,
-                });
+                };
+                // gleamx fix: the partition, after the address space (see variables).
+                if (global.partition == .none) try module_block.writeAbbrev(abbrev) else {
+                    const partition = try self.partitionStrtab(global.partition);
+                    try module_block.writeUnabbrev(
+                        @backingInt(ir.ModuleBlock.Code.FUNCTION),
+                        &(abbrevOperands(ModuleBlock.Function, abbrev) ++ partition),
+                    );
+                }
             }
 
             for (self.aliases.items, 0..) |alias, alias_i| {
@@ -15950,7 +16194,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                 // LLVM requires the types to match
                 assert(global.addr_space == alias.aliasee.typeOf(self).pointerAddrSpace(self));
 
-                try module_block.writeAbbrev(ModuleBlock.Alias{
+                const abbrev: ModuleBlock.Alias = .{
                     .strtab_offset = strtab.offset,
                     .strtab_size = strtab.size,
                     .type_index = global.type,
@@ -15962,7 +16206,15 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     .unnamed_addr = global.unnamed_addr,
                     .dllstorageclass = global.dll_storage_class,
                     .preemption = global.preemption,
-                });
+                };
+                // gleamx fix: the partition, after DSO_Local (see variables).
+                if (global.partition == .none) try module_block.writeAbbrev(abbrev) else {
+                    const partition = try self.partitionStrtab(global.partition);
+                    try module_block.writeUnabbrev(
+                        @backingInt(ir.ModuleBlock.Code.ALIAS),
+                        &(abbrevOperands(ModuleBlock.Alias, abbrev) ++ partition),
+                    );
+                }
             }
         }
 
@@ -16156,6 +16408,25 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
 
                         record.appendAssumeCapacity(@backingInt(extra.data.type));
 
+                        // gleamx fix: a GEP with `inrange` is a CE_GEP_WITH_INRANGE
+                        // record, `[ty, flags, bitwidth, start, end, n x (ty, val)]`,
+                        // as LLVM 22 writes it (flags: GEP_INBOUNDS and GEP_NUSW,
+                        // which `inbounds` implies). The range is a constant range
+                        // in the index type of the base's address space.
+                        const inrange = Constant.GetElementPtr.inRange(data, self);
+                        if (inrange) |range| {
+                            try record.append(self.gpa, switch (tag) {
+                                .getelementptr => 0,
+                                .@"getelementptr inbounds" => 1 << 0 | 1 << 1,
+                                else => unreachable,
+                            });
+                            const base_ty = extra.data.base.typeOf(self);
+                            try self.appendInRange(&record, self.data_layout.getPointerSpec(
+                                base_ty.scalarType(self).pointerAddrSpace(self),
+                            ).index_bit_width, range);
+                            try record.ensureUnusedCapacity(self.gpa, 2 + 2 * indices.len);
+                        }
+
                         record.appendAssumeCapacity(@backingInt(extra.data.base.typeOf(self)));
                         record.appendAssumeCapacity(constant_adapter.getConstantIndex(extra.data.base));
 
@@ -16164,7 +16435,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             record.appendAssumeCapacity(constant_adapter.getConstantIndex(i));
                         }
 
-                        try constants_block.writeUnabbrev(switch (tag) {
+                        try constants_block.writeUnabbrev(if (inrange != null) 31 else switch (tag) {
                             .getelementptr => 12,
                             .@"getelementptr inbounds" => 20,
                             else => unreachable,
@@ -17078,6 +17349,23 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 .pred = kind.toCmpPredicate(),
                                 .fast_math = FastMath.fast,
                             });
+                        },
+                        // gleamx fix: FUNC_CODE_INST_FREEZE, `[opty, opval]`: LLVM 22's
+                        // pushValueAndType, the relative operand id and, for a forward
+                        // reference only, its type.
+                        .freeze => {
+                            const val: Value = @fromBackingInt(data);
+                            const val_index = adapter.getValueIndex(val);
+                            if (val_index < adapter.offset())
+                                try function_block.writeUnabbrev(
+                                    @backingInt(FunctionBlock.Code.INST_FREEZE),
+                                    &.{adapter.getOffsetValueIndex(val)},
+                                )
+                            else
+                                try function_block.writeUnabbrev(
+                                    @backingInt(FunctionBlock.Code.INST_FREEZE),
+                                    &.{ adapter.getOffsetValueIndex(val), @backingInt(val.typeOf(@fromBackingInt(@intCast(func_index)), self)) },
+                                );
                         },
                         .fneg => try function_block.writeAbbrev(FunctionBlock.FNeg{
                             .val = adapter.getOffsetValueIndex(@fromBackingInt(data)),

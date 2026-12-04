@@ -88,10 +88,15 @@ pub struct Builder {
     pub next_unnamed_global: StrtabString,
     pub next_replaced_global: StrtabString,
     pub next_unique_global_id: HashMap<StrtabString, u32>,
+    /// gleamx fix: while `print` runs, the number it writes for each unnamed
+    /// global, indexed by `GlobalIndex` (`u32::MAX` for a named global or one
+    /// `print` skips); empty otherwise. See `number_unnamed_globals`.
+    // zig: reference/Builder.zig:75 print_global_slots (gleamx fix)
+    pub print_global_slots: Vec<u32>,
     pub aliases: Vec<Alias>,
     pub variables: Vec<Variable>,
     pub functions: Vec<Function>,
-    // zig: reference/Builder.zig:75 comdats (Roc addition)
+    // zig: reference/Builder.zig:79 comdats (Roc addition)
     pub comdats: Vec<Comdat>,
 
     pub strtab_string_map: InternMap,
@@ -133,7 +138,7 @@ impl Builder {
     pub fn init(options: Options<'_>) -> Builder {
         let mut self_ = Builder {
             strip: options.strip,
-            // zig: reference/Builder.zig:10455 init (Roc addition)
+            // zig: reference/Builder.zig:10525 init (Roc addition)
             dwarf_source_language: options.dwarf_source_language,
 
             source_filename: String::NONE,
@@ -172,10 +177,12 @@ impl Builder {
             next_unnamed_global: StrtabString(0),
             next_replaced_global: StrtabString::NONE,
             next_unique_global_id: HashMap::new(),
+            // gleamx fix: Zig default `&.{}`.
+            print_global_slots: Vec::new(),
             aliases: Vec::new(),
             variables: Vec::new(),
             functions: Vec::new(),
-            // zig: reference/Builder.zig:10496 init (Roc addition)
+            // zig: reference/Builder.zig:10566 init (Roc addition)
             comdats: Vec::new(),
 
             strtab_string_map: InternMap::new(),
@@ -205,7 +212,7 @@ impl Builder {
 
         let llvm_triple = Builder::triple_for_target(options.target);
         self_.target_triple = self_.string(&llvm_triple);
-        // zig: reference/Builder.zig:10527 init (Roc addition)
+        // zig: reference/Builder.zig:10597 init (Roc addition)
         let data_layout = if !options.data_layout.is_empty() {
             options.data_layout
         } else {
@@ -221,7 +228,7 @@ impl Builder {
             self_.source_filename = self_.string(options.name);
         }
 
-        // zig: reference/Builder.zig:10538 init (Roc addition)
+        // zig: reference/Builder.zig:10608 init (Roc addition)
         if !options.triple.is_empty() {
             self_.target_triple = self_.string(options.triple);
         }
@@ -307,7 +314,7 @@ impl Builder {
             function.deinit();
         }
         clear_and_free_vec(&mut self.functions);
-        // zig: reference/Builder.zig:10608 clearAndFree (Roc addition)
+        // zig: reference/Builder.zig:10678 clearAndFree (Roc addition)
         clear_and_free_vec(&mut self.comdats);
 
         self.strtab_string_map.clear_and_free();
@@ -348,7 +355,7 @@ impl Builder {
     /// module assembly).
     // zig: Builder.zig:10174 finishModuleAsm
     pub fn finish_module_asm(&mut self, aw: Vec<u8>) {
-        // zig: reference/Builder.zig:10689 finishModuleAsm (Roc addition)
+        // zig: reference/Builder.zig:10759 finishModuleAsm (Roc addition)
         if self.module_asm.is_empty() {
             self.module_asm = aw;
         } else {

@@ -301,7 +301,7 @@ fn rotate_signed(val: i64) -> u64 {
 }
 
 /// gleamx fix: LLVM's emitSignedInt64, the sign-rotated form of a 64-bit word.
-// zig: reference/Builder.zig:15249 emitSignedInt64 (gleamx fix)
+// zig: reference/Builder.zig:15406 emitSignedInt64 (gleamx fix)
 fn emit_signed_int64(word: u64) -> u64 {
     rotate_signed(word as i64)
 }
@@ -419,12 +419,48 @@ const fn array_fixed_width(ops: &[AbbrevOp], index: usize) -> u16 {
     }
 }
 
+/// gleamx fix: the operands of the record `params` (without its code, but with
+/// the values of its literal operands), to write it unabbreviated with
+/// operands its abbreviation lacks appended.
+// zig: reference/Builder.zig:15493 abbrevOperands (gleamx fix)
+fn abbrev_operands<A: crate::bitcode_writer::Abbrev>(params: &A) -> Vec<u64> {
+    let mut field_index = 0;
+    A::OPS[1..]
+        .iter()
+        .map(|op| match *op {
+            AbbrevOp::Literal(value) => value as u64,
+            AbbrevOp::Fixed(_) | AbbrevOp::FixedRuntime(_) | AbbrevOp::Vbr(_) => {
+                let value = params
+                    .field(field_index)
+                    .scalar(&crate::bitcode_writer::IdentityAdapter);
+                field_index += 1;
+                value
+            }
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
 impl Builder {
+    /// gleamx fix: the strtab offset and size of a global's partition name,
+    /// which LLVM 22 writes into the string table
+    /// (`addToStrtab(GV.getPartition())`).
+    // zig: reference/Builder.zig:15484 partitionStrtab (gleamx fix)
+    fn partition_strtab(&mut self, partition: String) -> [u64; 2] {
+        let bytes = partition.slice(self).unwrap().to_vec();
+        let index = self.strtab_string(&bytes).to_index().unwrap();
+        let start = self.strtab_string_indices[index];
+        [
+            start as u64,
+            (self.strtab_string_indices[index + 1] - start) as u64,
+        ]
+    }
+
     /// gleamx fix: LLVM's emitConstantRange with the bit width, for a `range`
     /// attribute. Up to 64 bits, the bounds are sign-extended and
     /// sign-rotated. Wider bounds are written as their words up to the last
     /// non-zero one ("active words"), after a word holding both counts.
-    // zig: reference/Builder.zig:15257 appendConstantRange (gleamx fix)
+    // zig: reference/Builder.zig:15414 appendConstantRange (gleamx fix)
     fn append_constant_range(&self, record: &mut Vec<u64>, range: [Constant; 2]) {
         let bits = Attribute::range_bound(range[0], self)
             .type_
@@ -444,15 +480,46 @@ impl Builder {
             }
         }
 
+        self.append_constant_range_words(record, bits, [&bounds[0], &bounds[1]]);
+    }
+
+    /// gleamx fix: an `inrange` range of a GEP constant: LLVM's
+    /// emitConstantRange with the bit width, `bits` being the index width. The
+    /// bounds are sign-extended to `bits`.
+    // zig: reference/Builder.zig:15434 appendInRange (gleamx fix)
+    fn append_in_range(
+        &self,
+        record: &mut Vec<u64>,
+        bits: u32,
+        range: ConstantGetElementPtrInRange,
+    ) {
+        let words_len = bits.div_ceil(64) as usize;
+        let mut bounds = [vec![0u64; words_len], vec![0u64; words_len]];
+        for (bound_words, bound) in bounds.iter_mut().zip([range.start, range.end]) {
+            bound_words.fill(if bound < 0 { u64::MAX } else { 0 });
+            bound_words[0] = bound as u64;
+            if !bits.is_multiple_of(64) {
+                bound_words[words_len - 1] &= (1u64 << (bits % 64)) - 1;
+            }
+        }
+        self.append_constant_range_words(record, bits, [&bounds[0], &bounds[1]]);
+    }
+
+    /// gleamx fix: the part of LLVM's emitConstantRange shared by
+    /// `append_constant_range` and `append_in_range`: the bit width and the two
+    /// bounds, given as the words of `bits`-bit integers.
+    // zig: reference/Builder.zig:15455 appendConstantRangeWords (gleamx fix)
+    fn append_constant_range_words(&self, record: &mut Vec<u64>, bits: u32, bounds: [&[u64]; 2]) {
+        let words_len = bounds[0].len();
         record.push(bits as u64);
         if bits <= 64 {
             let shift = 64 - bits;
-            for bound_words in &bounds {
+            for bound_words in bounds {
                 let value = ((bound_words[0] << shift) as i64) >> shift;
                 record.push(emit_signed_int64(value as u64));
             }
         } else {
-            let active = bounds.each_ref().map(|bound_words| {
+            let active = bounds.map(|bound_words| {
                 let mut active = words_len;
                 while active > 1 && bound_words[active - 1] == 0 {
                     active -= 1;
@@ -460,7 +527,7 @@ impl Builder {
                 active
             });
             record.push(active[0] as u64 | (active[1] as u64) << 32);
-            for (bound_words, active) in bounds.iter().zip(active) {
+            for (bound_words, active) in bounds.into_iter().zip(active) {
                 for &word in &bound_words[..active] {
                     record.push(emit_signed_int64(word));
                 }
@@ -469,7 +536,7 @@ impl Builder {
     }
 
     /// A global's bitcode COMDAT field: the group's 1-based id, or 0 for none.
-    // zig: reference/Builder.zig:15244 comdatId (Roc addition)
+    // zig: reference/Builder.zig:15401 comdatId (Roc addition)
     pub(crate) fn comdat_id(comdat: ComdatIndex) -> u32 {
         if comdat == ComdatIndex::NONE {
             0
@@ -1023,7 +1090,7 @@ impl Builder {
                 globals.insert(alias.global);
             }
 
-            // zig: reference/Builder.zig:15825 toBitcode (Roc addition)
+            // zig: reference/Builder.zig:16051 toBitcode (Roc addition)
             // Comdats
             for comdat in &self.comdats {
                 let name_index = comdat.name.to_index().unwrap();
@@ -1041,7 +1108,9 @@ impl Builder {
                 let mut section_map: IndexSet<String> = IndexSet::new();
                 section_map.reserve(globals.len());
 
-                for (variable_i, variable) in self.variables.iter().enumerate() {
+                // Indexed loops: the partition interns a strtab string.
+                for variable_i in 0..self.variables.len() {
+                    let variable = self.variables[variable_i];
                     // Skip the variable if its global has been repurposed for something else.
                     match variable.global.ptr_const(self).kind {
                         GlobalKind::Variable(v) => {
@@ -1078,8 +1147,8 @@ impl Builder {
 
                     let strtab = variable.global.strtab(self);
 
-                    let global = variable.global.ptr_const(self);
-                    module_block.write_abbrev(&ModuleBlockVariable {
+                    let global = *variable.global.ptr_const(self);
+                    let abbrev = ModuleBlockVariable {
                         strtab_offset: strtab.offset as usize,
                         strtab_size: strtab.size as usize,
                         type_index: global.type_,
@@ -1100,13 +1169,26 @@ impl Builder {
                         unnamed_addr: global.unnamed_addr,
                         externally_initialized: global.externally_initialized,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:15889 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:16115 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(variable.comdat),
                         preemption: global.preemption,
-                    });
+                    };
+                    // gleamx fix: upstream never wrote the partition. LLVM 22 writes
+                    // its strtab offset and size after DSO_Local; the abbreviation
+                    // has no such operands, so the record is unabbreviated.
+                    if global.partition == String::NONE {
+                        module_block.write_abbrev(&abbrev);
+                    } else {
+                        let partition = self.partition_strtab(global.partition);
+                        let mut operands = abbrev_operands(&abbrev);
+                        operands.extend(partition);
+                        module_block
+                            .write_unabbrev(ir::ModuleBlockCode::Globalvar as u32, &operands);
+                    }
                 }
 
-                for (func_i, func) in self.functions.iter().enumerate() {
+                for func_i in 0..self.functions.len() {
+                    let func = &self.functions[func_i];
                     // Skip the function if its global has been repurposed for something else.
                     match func.global.ptr_const(self).kind {
                         GlobalKind::Function(f) => {
@@ -1139,8 +1221,8 @@ impl Builder {
 
                     let strtab = func.global.strtab(self);
 
-                    let global = func.global.ptr_const(self);
-                    module_block.write_abbrev(&ModuleBlockFunction {
+                    let global = *func.global.ptr_const(self);
+                    let abbrev = ModuleBlockFunction {
                         strtab_offset: strtab.offset as usize,
                         strtab_size: strtab.size as usize,
                         type_index: global.type_,
@@ -1153,11 +1235,21 @@ impl Builder {
                         visibility: global.visibility,
                         unnamed_addr: global.unnamed_addr,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:15934 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:16170 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(func.comdat),
                         preemption: global.preemption,
                         addr_space: global.addr_space,
-                    });
+                    };
+                    // gleamx fix: the partition, after the address space (see variables).
+                    if global.partition == String::NONE {
+                        module_block.write_abbrev(&abbrev);
+                    } else {
+                        let partition = self.partition_strtab(global.partition);
+                        let mut operands = abbrev_operands(&abbrev);
+                        operands.extend(partition);
+                        module_block
+                            .write_unabbrev(ir::ModuleBlockCode::Function as u32, &operands);
+                    }
                 }
 
                 for alias_i in 0..self.aliases.len() {
@@ -1183,7 +1275,7 @@ impl Builder {
                         builder: self,
                         globals: &globals,
                     };
-                    module_block.write_abbrev(&ModuleBlockAlias {
+                    let abbrev = ModuleBlockAlias {
                         strtab_offset: strtab.offset as usize,
                         strtab_size: strtab.size as usize,
                         type_index: global.type_,
@@ -1195,7 +1287,17 @@ impl Builder {
                         unnamed_addr: global.unnamed_addr,
                         dllstorageclass: global.dll_storage_class,
                         preemption: global.preemption,
-                    });
+                    };
+                    // gleamx fix: the partition, after DSO_Local (see variables).
+                    let partition_name = global.partition;
+                    if partition_name == String::NONE {
+                        module_block.write_abbrev(&abbrev);
+                    } else {
+                        let partition = self.partition_strtab(partition_name);
+                        let mut operands = abbrev_operands(&abbrev);
+                        operands.extend(partition);
+                        module_block.write_unabbrev(ir::ModuleBlockCode::Alias as u32, &operands);
+                    }
                 }
             }
 
@@ -1429,6 +1531,29 @@ impl Builder {
 
                             record.push(extra.data.type_.0 as u64);
 
+                            // gleamx fix: a GEP with `inrange` is a CE_GEP_WITH_INRANGE
+                            // record, `[ty, flags, bitwidth, start, end, n x (ty, val)]`,
+                            // as LLVM 22 writes it (flags: GEP_INBOUNDS and GEP_NUSW,
+                            // which `inbounds` implies). The range is a constant range
+                            // in the index type of the base's address space.
+                            let inrange = ConstantGetElementPtr::in_range(data, self);
+                            if let Some(range) = inrange {
+                                record.push(match tag {
+                                    ConstantTag::Getelementptr => 0,
+                                    ConstantTag::GetelementptrInbounds => 1 << 0 | 1 << 1,
+                                    _ => unreachable!(),
+                                });
+                                let base_ty = extra.data.base.type_of(self);
+                                let bits = self
+                                    .data_layout
+                                    .get_pointer_spec(
+                                        base_ty.scalar_type(self).pointer_addr_space(self),
+                                    )
+                                    .index_bit_width;
+                                self.append_in_range(&mut record, bits, range);
+                                record.reserve(2 + 2 * indices.len());
+                            }
+
                             let base_type = extra.data.base.type_of(self);
                             record.push(base_type.0 as u64);
                             record.push(
@@ -1454,10 +1579,14 @@ impl Builder {
                             }
 
                             constants_block.write_unabbrev(
-                                match tag {
-                                    ConstantTag::Getelementptr => 12,
-                                    ConstantTag::GetelementptrInbounds => 20,
-                                    _ => unreachable!(),
+                                if inrange.is_some() {
+                                    31
+                                } else {
+                                    match tag {
+                                        ConstantTag::Getelementptr => 12,
+                                        ConstantTag::GetelementptrInbounds => 20,
+                                        _ => unreachable!(),
+                                    }
                                 },
                                 &record,
                             );
@@ -1676,7 +1805,7 @@ impl Builder {
                             let extra = self.metadata_extra_data::<MetadataCompileUnit>(data);
                             metadata_block.write_abbrev_adapted(
                                 &ModuleBlockMetadataBlockCompileUnit {
-                                    // zig: reference/Builder.zig:16367 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:16638 toBitcode (Roc addition)
                                     source_language: self.dwarf_source_language,
                                     file: extra.file,
                                     producer: extra.producer,
@@ -2189,6 +2318,10 @@ impl Builder {
                                 let extra = func.extra_data::<FunctionInstructionVaArg>(data);
                                 extra.list.type_of(function_index, self)
                             }
+                            // gleamx fix: the type a forward-referenced freeze operand needs.
+                            FunctionInstructionTag::Freeze => {
+                                Value(data).type_of(function_index, self)
+                            }
                             _ => Type::NONE,
                         };
 
@@ -2492,6 +2625,27 @@ impl Builder {
                                     fast_math: FastMath::FAST,
                                 });
                             }
+                            // gleamx fix: FUNC_CODE_INST_FREEZE, `[opty, opval]`: LLVM 22's
+                            // pushValueAndType, the relative operand id and, for a forward
+                            // reference only, its type.
+                            T::Freeze => {
+                                let val = Value(data);
+                                let val_index = adapter.get_value_index(val);
+                                if val_index < adapter.offset() {
+                                    function_block.write_unabbrev(
+                                        ir::ModuleBlockFunctionBlockCode::InstFreeze as u32,
+                                        &[adapter.get_offset_value_index(val) as u64],
+                                    );
+                                } else {
+                                    function_block.write_unabbrev(
+                                        ir::ModuleBlockFunctionBlockCode::InstFreeze as u32,
+                                        &[
+                                            adapter.get_offset_value_index(val) as u64,
+                                            operand_type.0 as u64,
+                                        ],
+                                    );
+                                }
+                            }
                             T::Fneg => function_block.write_abbrev(&ModuleBlockFunctionBlockFNeg {
                                 val: adapter.get_offset_value_index(Value(data)),
                             }),
@@ -2725,7 +2879,7 @@ impl Builder {
                                 for (&val, &block) in vals.iter().zip(&blocks) {
                                     let offset_value = adapter.get_offset_value_signed_index(val);
                                     let abs_value = offset_value.unsigned_abs();
-                                    // zig: reference/Builder.zig:17278 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:17566 toBitcode (Roc addition)
                                     // A phi naming itself has offset zero, which sign rotation encodes
                                     // as 0: the encoding 1 means the most negative value.
                                     let signed_vbr = if offset_value >= 0 {

@@ -46,3 +46,26 @@ test "gleamx fix: takeName leaves the donor unnamed and keeps unnamed ids dense"
     try std.testing.expectEqual(@as(?u32, 0), anonId(x, &b));
     try std.testing.expectEqual(@as(u32, 3), @backingInt(b.next_unnamed_global));
 }
+
+// Mirrors `print_numbers_unnamed_globals_in_print_order` in `src/builder/global.rs`.
+test "gleamx fix: print numbers unnamed globals in print order without renaming them" {
+    var b = try Builder.init(.{ .allocator = std.testing.allocator, .strip = true });
+    defer b.deinit();
+
+    const f = try b.addFunction(try b.fnType(.void, &.{}, .normal), .empty, .default);
+    const late = try b.addVariable(.empty, .i32, .default);
+    const named = try b.addVariable(try b.strtabString("named"), .ptr, .default);
+    try named.setInitializer(f.toConst(&b), &b);
+    try std.testing.expectEqual(@as(?u32, 1), anonId(late, &b));
+
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try b.print(&aw.writer);
+    // The variable prints first, so it is `@0` and the function `@1`.
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "@0 = external global i32\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "@named = global ptr @1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "declare void @1()") != null);
+    // The ids `addGlobal` assigned are unchanged, and the numbering is gone.
+    try std.testing.expectEqual(@as(?u32, 1), anonId(late, &b));
+    try std.testing.expectEqual(@as(usize, 0), b.print_global_slots.len);
+}

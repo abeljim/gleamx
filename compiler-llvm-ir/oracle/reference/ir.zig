@@ -1770,7 +1770,8 @@ pub const ModuleBlock = struct {
         pub const LexicalBlock = struct {
             pub const ops = [_]AbbrevOp{
                 .{ .literal = @backingInt(ModuleBlock.MetadataBlock.Code.LEXICAL_BLOCK) },
-                .{ .literal = 0 }, // is distinct
+                // gleamx fix: lexical blocks are distinct (`debugLexicalBlock`).
+                .{ .literal = 1 }, // is distinct
                 MetadataAbbrev, // scope
                 MetadataAbbrev, // file
                 LineAbbrev, // line

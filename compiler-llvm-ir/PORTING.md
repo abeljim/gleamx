@@ -183,6 +183,9 @@ entry allocas and open phis in `wip.rs`, ...).
   `gleamx fix:` comment at every changed spot in both languages; a fn only the
   fixed reference has is marked
   `// zig: reference/<File>.zig:<line> <zigName> (gleamx fix)`.
+- Line citations in `UPSTREAM.md` (`` `<File>.zig:<line> <anchor>` ``) are
+  checked against the reference by `scripts/check_reference_citations.py`,
+  which also moves them along after a reference edit (`--old <dir>`).
 - `PORT_INVENTORY.md` is generated from these by
   `scripts/port_inventory.py ../../tools/upstream oracle/reference > PORT_INVENTORY.md`
   (it fails on a missing, duplicated or misnamed marker, and on a reference
@@ -405,6 +408,10 @@ Phase 2, textual IR output (`print.rs` and the `format` fns):
 - `printToFile` renders the whole module into a `String`, then writes and
   flushes it (upstream streams through a 4000-byte buffer). `dump` writes to
   the locked stderr and ignores errors.
+- `print` sets `print_global_slots` (a gleamx fix: the numbers of unnamed
+  globals), calls the private `print_module`, which holds the rest of
+  upstream's `print`, and then resets the field: the `defer` of the reference,
+  which the `?` returns of a single fn could skip.
 Phase 2, `bitcode.rs` (`toBitcode`):
 
 - The local `ConstantAdapter`, `MetadataAdapter` and `FunctionAdapter` are
@@ -419,6 +426,9 @@ Phase 2, `bitcode.rs` (`toBitcode`):
   builder, and each defined function is cloned before its block is written
   (upstream iterates over copies of the `Function` structs). Output is
   unchanged.
+- The loops over variables and functions that write GLOBALVAR and FUNCTION
+  records iterate by index: a global's partition (a gleamx fix) interns a
+  strtab string, which needs `&mut Builder` inside the loop.
 - `std.math.big.int.Const.toInt` and `writeTwosComplement` (with its
   `fitsInTwosComp` assertion) are reimplemented over the `u64` limbs; the
   `std.dwarf.ATE`/`TAG` values are inlined.

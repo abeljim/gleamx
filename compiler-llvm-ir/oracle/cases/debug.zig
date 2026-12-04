@@ -522,9 +522,9 @@ pub fn debug_types_file_line(gpa: Allocator) !Builder {
 }
 
 /// A lexical block as a debug-location scope and as the scope of an
-/// inlined call site. The block is uniqued, like the node `debugLexicalBlock`
-/// interns. (gleamx fix: upstream printed `distinct !DILexicalBlock` while the
-/// bitcode records it as uniqued.)
+/// inlined call site. The block is distinct, as LLVM's DIBuilder makes it.
+/// (gleamx fix: upstream printed `distinct !DILexicalBlock` while the bitcode
+/// recorded it as uniqued; both now say distinct.)
 pub fn debug_lexical_block(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "debug_lexical_block");
     errdefer b.deinit();
@@ -548,6 +548,39 @@ pub fn debug_lexical_block(gpa: Allocator) !Builder {
     const a = try wip.bin(.add, wip.arg(0), wip.arg(0), "a");
     wip.debug_location = .{ .location = .{ .line = 3, .column = 6, .scope = inner.toOptional(), .inlined_at = .none } };
     _ = try wip.ret(a);
+    try wip.finish();
+    return b;
+}
+
+/// Two lexical blocks with the same scope, file, line and column, each the
+/// scope of its own debug location. gleamx fix: they stay two distinct
+/// nodes (two scopes), as with LLVM's DIBuilder; an interned lexical block
+/// merged them into one.
+pub fn debug_lexical_block_same_position(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "debug_lexical_block_same_position");
+    errdefer b.deinit();
+    const file = try b.debugFile(try b.metadataString("blocks.gleam"), try b.metadataString("/src"));
+    const cu = try b.debugCompileUnit(file, try b.metadataString("gleam"), null, null, .{ .optimized = false });
+    try b.addNamedMetadata(try b.string("llvm.dbg.cu"), &.{cu});
+    try addDebugModuleFlags(&b);
+    const fn_ty = try b.debugSubroutineType(try b.metadataTuple(&.{}));
+    const f = try b.addFunction(try b.fnType(.i32, &.{.i32}, .normal), try b.strtabString("two_blocks"), .default);
+    const sp = try b.debugSubprogram(file, try b.metadataString("two_blocks"), null, 1, 1, fn_ty, .{
+        .di_flags = .{},
+        .sp_flags = .{ .Definition = true },
+    }, cu);
+    f.setSubprogram(sp, &b);
+    const first = try b.debugLexicalBlock(sp, file, 2, 3);
+    const second = try b.debugLexicalBlock(sp, file, 2, 3);
+    std.debug.assert(first != second);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    wip.debug_location = .{ .location = .{ .line = 2, .column = 4, .scope = first.toOptional(), .inlined_at = .none } };
+    const a = try wip.bin(.add, wip.arg(0), wip.arg(0), "a");
+    wip.debug_location = .{ .location = .{ .line = 2, .column = 4, .scope = second.toOptional(), .inlined_at = .none } };
+    const c = try wip.bin(.mul, a, a, "c");
+    _ = try wip.ret(c);
     try wip.finish();
     return b;
 }

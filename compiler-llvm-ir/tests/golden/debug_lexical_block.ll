@@ -20,6 +20,6 @@ entry:
 !5 = !{i32 7, !"Dwarf Version", i32 4}
 !6 = !DIFile(filename: "block.gleam", directory: "/src")
 !7 = !DISubroutineType(types: !10)
-!8 = !DILexicalBlock(scope: !0, file: !6, line: 2, column: 3)
-!9 = !DILexicalBlock(scope: !8, file: !6, line: 3, column: 5)
+!8 = distinct !DILexicalBlock(scope: !0, file: !6, line: 2, column: 3)
+!9 = distinct !DILexicalBlock(scope: !8, file: !6, line: 3, column: 5)
 !10 = !{}

@@ -44,6 +44,8 @@ globals_names
 globals_delete
 globals_manipulation
 globals_take_name
+globals_unnamed_out_of_order
+globals_take_name_unnamed
 types_simple
 types_x86_amx
 types_x86_mmx
@@ -92,6 +94,7 @@ constants_aggregate
 constants_function_refs
 constants_cast
 constants_gep
+constants_gep_inrange
 constants_binary
 constants_binary_flags
 constants_binary_shl
@@ -104,10 +107,13 @@ inst_switch
 inst_switch_unpredictable
 inst_indirectbr
 inst_binary_int
+inst_binary_nuw_nsw
 inst_binary_float
 inst_unary
 inst_icmp
 inst_fcmp
+inst_fcmp_false_true
+inst_freeze
 inst_cast
 inst_conv
 inst_alloca
@@ -150,6 +156,7 @@ debug_file_no_directory
 debug_subroutine_type_null
 debug_types_file_line
 debug_lexical_block
+debug_lexical_block_same_position
 debug_tuple_none_entries
 debug_required_fields_none
 combined_program

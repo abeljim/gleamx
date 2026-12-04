@@ -1,5 +1,5 @@
 //! Globals: linkage and friends, `Global`, `Alias`, `Variable` (Builder.zig 2822-3272, 3381-3730, 10340-10465, 12025),
-//! and Roc's `Comdat` (reference/Builder.zig 3771-3792, 10810).
+//! and Roc's `Comdat` and `addComdat` (`oracle/reference/Builder.zig`; see `UPSTREAM.md`).
 //!
 //! Ported from the Zig compiler's `lib/std/zig/llvm/Builder.zig` (Zig 0.17.1),
 //! https://codeberg.org/ziglang/zig, MIT licensed. See `UPSTREAM.md`.
@@ -934,10 +934,18 @@ impl GlobalIndex {
 
     // zig: Builder.zig:3487 format
     pub(crate) fn format(data: GlobalIndexFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
+        let global = data.global.unwrap(data.builder);
+        // gleamx fix: `print` numbers unnamed globals in print order, as LLVM
+        // does, instead of printing the id `addGlobal` assigned.
+        if let Some(&slot) = data.builder.print_global_slots.get(global.0 as usize)
+            && slot != u32::MAX
+        {
+            return write!(w, "@{slot}");
+        }
         write!(
             w,
             "@{}",
-            data.global.unwrap(data.builder).name(data.builder).fmt(
+            global.name(data.builder).fmt(
                 data.builder,
                 Some(QuoteBehavior::QuoteUnlessValidIdentifier)
             )
@@ -1099,7 +1107,7 @@ impl GlobalIndex {
 
     /// gleamx fix: gives a named global the next unnamed id, as `addGlobal`
     /// does for `.empty`. Unnamed globals keep their id.
-    // zig: reference/Builder.zig:3768 makeAnonAssumeCapacity (gleamx fix)
+    // zig: reference/Builder.zig:3778 makeAnonAssumeCapacity (gleamx fix)
     pub(crate) fn make_anon_assume_capacity(self, builder: &mut Builder) {
         if self.name(builder).is_anon() {
             return;
@@ -1200,7 +1208,7 @@ pub struct Variable {
     pub mutability: Mutability,
     pub init: Constant,
     pub section: String,
-    // zig: reference/Builder.zig:3840 Variable.comdat (Roc addition)
+    // zig: reference/Builder.zig:3850 Variable.comdat (Roc addition)
     pub comdat: ComdatIndex,
     pub alignment: Alignment,
 }
@@ -1299,7 +1307,7 @@ impl VariableIndex {
         self.ptr_const(builder).global.get_debug_metadata(builder)
     }
 
-    // zig: reference/Builder.zig:3917 setComdat (Roc addition)
+    // zig: reference/Builder.zig:3927 setComdat (Roc addition)
     pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
         self.ptr(builder).comdat = comdat;
     }
@@ -1307,7 +1315,7 @@ impl VariableIndex {
 
 /// A COMDAT group: the linker keeps one group per name across all objects and
 /// discards the sections of every other group with that name.
-// zig: reference/Builder.zig:3925 Comdat (Roc addition)
+// zig: reference/Builder.zig:3935 Comdat (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Comdat {
     pub name: StrtabString,
@@ -1316,7 +1324,7 @@ pub struct Comdat {
 
 crate::zig_enum! {
     /// `Comdat.SelectionKind`.
-    // zig: reference/Builder.zig:3929 Comdat.SelectionKind (Roc addition)
+    // zig: reference/Builder.zig:3939 Comdat.SelectionKind (Roc addition)
     pub enum ComdatSelectionKind: u8, bits = 3 {
         Any = 1 => "any",
         Exactmatch = 2 => "exactmatch",
@@ -1327,7 +1335,7 @@ crate::zig_enum! {
 }
 
 /// `Comdat.Index`: an index into `Builder.comdats`.
-// zig: reference/Builder.zig:3937 Comdat.Index (Roc addition)
+// zig: reference/Builder.zig:3947 Comdat.Index (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(transparent)]
 pub struct ComdatIndex(pub u32);
@@ -1335,7 +1343,7 @@ pub struct ComdatIndex(pub u32);
 impl ComdatIndex {
     pub const NONE: ComdatIndex = ComdatIndex(u32::MAX);
 
-    // zig: reference/Builder.zig:3941 ptrConst (Roc addition)
+    // zig: reference/Builder.zig:3951 ptrConst (Roc addition)
     pub fn ptr_const(self, builder: &Builder) -> &Comdat {
         &builder.comdats[self.0 as usize]
     }
@@ -1534,7 +1542,7 @@ impl Builder {
     }
 
     /// Adds a COMDAT group to the module.
-    // zig: reference/Builder.zig:11030 addComdat (Roc addition)
+    // zig: reference/Builder.zig:11100 addComdat (Roc addition)
     pub fn add_comdat(
         &mut self,
         name: StrtabString,
@@ -1770,6 +1778,34 @@ mod tests {
         anon.ptr_const(b).global.take_name(x_global, b);
         assert_eq!(names(b, &[a, anon, taker, x]), "anon1 \"x\" anon2 anon0 ");
         assert_eq!(b.next_unnamed_global, StrtabString(3));
+    }
+
+    /// gleamx fix: `print` numbers unnamed globals in print order without
+    /// changing the ids `addGlobal` assigned. Mirrors the test in
+    /// `oracle/reference/gleamx_test.zig`.
+    #[test]
+    fn print_numbers_unnamed_globals_in_print_order() {
+        let mut b = builder();
+        let b = &mut b;
+        let ty = b.fn_type(Type::VOID, &[], TypeFunctionKind::Normal);
+        let f = b.add_function(ty, StrtabString::EMPTY, AddrSpace::DEFAULT);
+        let late = b.add_variable(StrtabString::EMPTY, Type::I32, AddrSpace::DEFAULT);
+        let named_name = b.strtab_string(b"named");
+        let named = b.add_variable(named_name, Type::PTR, AddrSpace::DEFAULT);
+        let init = f.to_const(b);
+        named.set_initializer(init, b);
+        let late_global = late.ptr_const(b).global;
+        assert_eq!(late_global.name(b), StrtabString(1));
+
+        let mut text = std::string::String::new();
+        b.print(&mut text).unwrap();
+        // The variable prints first, so it is `@0` and the function `@1`.
+        assert!(text.contains("@0 = external global i32\n"), "{text}");
+        assert!(text.contains("@named = global ptr @1\n"), "{text}");
+        assert!(text.contains("declare void @1()"), "{text}");
+        // The ids `addGlobal` assigned are unchanged, and the numbering is gone.
+        assert_eq!(late_global.name(b), StrtabString(1));
+        assert!(b.print_global_slots.is_empty());
     }
 
     /// The probe's `globals` section: name uniquification, anonymous names,

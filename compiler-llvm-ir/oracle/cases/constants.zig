@@ -348,7 +348,11 @@ pub fn constants_cast(gpa: Allocator) !Builder {
 }
 
 /// `getelementptr` constant expressions: plain, inbounds, struct and array
-/// indexing, and an `inrange` index (stored but not emitted).
+/// indexing, and an `inrange` range (`constants_gep_inrange` has more).
+/// gleamx fix: upstream's `inrange` was an operand index (`1` here, the
+/// array field), stored but never emitted; `inrange(0, 32)` is the same
+/// constraint in LLVM 22's form, the bytes of that field relative to the
+/// result.
 pub fn constants_gep(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "constants_gep");
     errdefer b.deinit();
@@ -363,11 +367,41 @@ pub fn constants_gep(gpa: Allocator) !Builder {
         try b.intConst(.i64, 2),
     }));
     try global(&b, "g_negative", try b.gepConst(.normal, .i32, base_ptr, null, &.{try b.intConst(.i64, -1)}));
-    try global(&b, "g_inrange", try b.gepConst(.inbounds, s_ty, base_ptr, 1, &.{
+    try global(&b, "g_inrange", try b.gepConst(.inbounds, s_ty, base_ptr, .{ .start = 0, .end = 32 }, &.{
         try b.intConst(.i64, 0),
         try b.intConst(.i32, 1),
     }));
     try global(&b, "g_no_indices", try b.gepConst(.normal, .i8, base_ptr, null, &.{}));
+    return b;
+}
+
+/// `getelementptr` constant expressions with LLVM 22's `inrange(start, end)`:
+/// a vtable slot (a negative start), a plain (not inbounds) GEP, and a base
+/// in address space 270, whose index type is 32 bits wide (the range is
+/// encoded with that bit width). gleamx fix: upstream stored an operand index
+/// and emitted nothing.
+pub fn constants_gep_inrange(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "constants_gep_inrange");
+    errdefer b.deinit();
+    const slots_ty = try b.arrayType(4, .ptr);
+    const vt_ty = try b.structType(.normal, &.{ slots_ty, slots_ty });
+    const vt = try b.addVariable(try b.strtabString("vtable"), vt_ty, .default);
+    try vt.setInitializer(try b.zeroInitConst(vt_ty), &b);
+    vt.setMutability(.constant, &b);
+    try global(&b, "vtable_slot", try b.gepConst(.inbounds, vt_ty, vt.toConst(&b), .{ .start = -16, .end = 16 }, &.{
+        try b.intConst(.i64, 0),
+        try b.intConst(.i32, 1),
+        try b.intConst(.i64, 2),
+    }));
+    try global(&b, "plain_inrange", try b.gepConst(.normal, .i8, vt.toConst(&b), .{ .start = 0, .end = 8 }, &.{
+        try b.intConst(.i64, 8),
+    }));
+    const as270: Builder.AddrSpace = @fromBackingInt(270);
+    const narrow = try b.addVariable(try b.strtabString("narrow"), slots_ty, as270);
+    try narrow.setInitializer(try b.zeroInitConst(slots_ty), &b);
+    try global(&b, "narrow_inrange", try b.gepConst(.inbounds, .i32, narrow.toConst(&b), .{ .start = -4, .end = 4 }, &.{
+        try b.intConst(.i32, 1),
+    }));
     return b;
 }
 

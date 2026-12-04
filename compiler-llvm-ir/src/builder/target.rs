@@ -22,16 +22,16 @@ pub struct Options<'a> {
     pub target: &'a Target,
     /// Overrides the target triple derived from `target` when non-empty.
     /// Zig default: empty.
-    // zig: reference/Builder.zig:115 Options.triple (Roc addition)
+    // zig: reference/Builder.zig:119 Options.triple (Roc addition)
     pub triple: &'a [u8],
     /// Overrides the data layout derived from `target` when non-empty.
     /// Zig default: empty.
-    // zig: reference/Builder.zig:117 Options.data_layout (Roc addition)
+    // zig: reference/Builder.zig:121 Options.data_layout (Roc addition)
     pub data_layout: &'a [u8],
     /// DWARF source language code for compile units. Upstream hardcodes C99;
     /// Roc uses 0x49 (DW_LANG_Roc).
     /// Zig default: `std.dwarf.LANG.C99` ([`DW_LANG_C99`]).
-    // zig: reference/Builder.zig:120 Options.dwarf_source_language (Roc addition)
+    // zig: reference/Builder.zig:124 Options.dwarf_source_language (Roc addition)
     pub dwarf_source_language: u16,
 }
 

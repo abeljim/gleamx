@@ -2145,7 +2145,10 @@ impl Builder {
         column: u32,
     ) -> Metadata {
         assert!(!self.strip);
-        self.metadata_simple_assume_capacity(
+        // gleamx fix: distinct, as LLVM's `DIBuilder::createLexicalBlock` makes
+        // them, so two blocks with the same scope, file, line and column stay
+        // two scopes instead of being merged into one.
+        self.metadata_distinct_assume_capacity(
             MetadataTag::LexicalBlock,
             MetadataLexicalBlock {
                 scope: MetadataOptional::wrap(scope),

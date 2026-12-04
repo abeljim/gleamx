@@ -1881,7 +1881,8 @@ crate::abbrev! {
     }
     ops = [
         AbbrevOp::Literal(ModuleBlockMetadataBlockCode::LexicalBlock as u32),
-        AbbrevOp::Literal(0), // is distinct
+        // gleamx fix: lexical blocks are distinct (`debugLexicalBlock`).
+        AbbrevOp::Literal(1), // is distinct
         METADATA_ABBREV, // scope
         METADATA_ABBREV, // file
         LINE_ABBREV, // line

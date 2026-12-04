@@ -266,6 +266,28 @@ crate::extra_data! {
         pub base: Constant,
         pub info: ConstantGetElementPtrInfo,
         //indices: [info.indices_len]Constant,
+        //inrange: if (info.has_inrange) [InRange.words_len]u32, // gleamx fix
+    }
+}
+
+impl ConstantGetElementPtr {
+    /// gleamx fix: the `inrange` of the constant at `data`, if any.
+    // zig: reference/Builder.zig:9174 inRange (gleamx fix)
+    pub fn in_range(
+        data: ConstantItemExtraIndex,
+        builder: &Builder,
+    ) -> Option<ConstantGetElementPtrInRange> {
+        let mut extra = builder.constant_extra_data_trail::<ConstantGetElementPtr>(data);
+        if !extra.data.info.has_inrange {
+            return None;
+        }
+        let _: Vec<Constant> = extra
+            .trail
+            .next(extra.data.info.indices_len as u32, builder);
+        let words: Vec<u32> = extra
+            .trail
+            .next(ConstantGetElementPtrInRange::WORDS_LEN as u32, builder);
+        Some(ConstantGetElementPtrInRange::from_words(&words))
     }
 }
 
@@ -277,22 +299,53 @@ crate::zig_enum! {
     }
 }
 
-/// `Constant.GetElementPtr.InRangeIndex`: `enum(u16) { none = maxInt(u16), _ }`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[repr(transparent)]
-pub struct ConstantGetElementPtrInRangeIndex(pub u16);
-
-impl ConstantGetElementPtrInRangeIndex {
-    pub const NONE: ConstantGetElementPtrInRangeIndex = ConstantGetElementPtrInRangeIndex(u16::MAX);
+/// gleamx fix: `Constant.GetElementPtr.InRange`, LLVM's `inrange(start, end)`
+/// (since LLVM 19): the result may only be used to access the bytes from
+/// `start` (inclusive) to `end` (exclusive), relative to the result. Upstream
+/// stored the index of an operand instead (`InRangeIndex`, the pre-LLVM 19
+/// `inrange` operand, which LLVM 22 cannot express), and emitted nothing.
+/// The fixed reference has no `InRangeIndex`; this type replaces it.
+// zig: Builder.zig:8635 InRangeIndex
+// zig: reference/Builder.zig:9151 InRange (gleamx fix)
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ConstantGetElementPtrInRange {
+    pub start: i64,
+    pub end: i64,
 }
 
-crate::impl_packed_newtype!(ConstantGetElementPtrInRangeIndex => 16);
+impl ConstantGetElementPtrInRange {
+    /// `words_len`.
+    pub const WORDS_LEN: usize = 4;
+
+    // zig: reference/Builder.zig:9157 toWords (gleamx fix)
+    pub(crate) fn to_words(self) -> [u32; Self::WORDS_LEN] {
+        let start = self.start as u64;
+        let end = self.end as u64;
+        [
+            start as u32,
+            (start >> 32) as u32,
+            end as u32,
+            (end >> 32) as u32,
+        ]
+    }
+
+    // zig: reference/Builder.zig:9163 fromWords (gleamx fix)
+    pub(crate) fn from_words(words: &[u32]) -> Self {
+        ConstantGetElementPtrInRange {
+            start: (words[0] as u64 | (words[1] as u64) << 32) as i64,
+            end: (words[2] as u64 | (words[3] as u64) << 32) as i64,
+        }
+    }
+}
 
 crate::packed_struct! {
-    /// `Constant.GetElementPtr.Info`.
+    /// `Constant.GetElementPtr.Info`. gleamx fix: `has_inrange` replaces
+    /// upstream's `inrange: InRangeIndex`.
     pub struct ConstantGetElementPtrInfo: u32 {
         pub indices_len: u16,
-        pub inrange: ConstantGetElementPtrInRangeIndex,
+        pub has_inrange: bool,
+        /// Zig default: `0`.
+        pub unused: u16 => 15,
     }
 }
 
@@ -739,10 +792,14 @@ impl Constant {
                         let indices: Vec<Constant> = extra
                             .trail
                             .next(extra.data.info.indices_len as u32, builder);
+                        w.write_str(tag.name())?;
+                        // gleamx fix: LLVM 22 prints `inrange(start, end)` after the flags.
+                        if let Some(range) = ConstantGetElementPtr::in_range(item.data, builder) {
+                            write!(w, " inrange({}, {})", range.start, range.end)?;
+                        }
                         write!(
                             w,
-                            "{} ({}, ",
-                            tag.name(),
+                            " ({}, ",
                             extra.data.type_.fmt(builder, TypeFormatDataMode::Percent)
                         )?;
                         write!(w, "{}", extra.data.base.fmt(builder, percent))?;
@@ -1228,7 +1285,7 @@ impl Builder {
             Type::DOUBLE => self.double_const(f64::from_bits(0x7ff8_0000_0000_0000)),
             Type::FP128 => self.fp128_const(0x7fff_8000_0000_0000_0000_0000_0000_0000),
             Type::X86_FP80 => self.x86_fp80_const(0x7fff_c000_0000_0000_0000),
-            // zig: reference/Builder.zig:11192 nanConst (Roc addition: both halves NaN)
+            // zig: reference/Builder.zig:11262 nanConst (Roc addition: both halves NaN)
             Type::PPC_FP128 => self.ppc_fp128_const([f64::from_bits(0x7ff8_0000_0000_0000); 2]),
             _ => unreachable!(),
         }
@@ -1515,11 +1572,15 @@ impl Builder {
         kind: ConstantGetElementPtrKind,
         ty: Type,
         base: Constant,
-        inrange: Option<u16>,
+        // gleamx fix: an LLVM 22 `inrange(start, end)` (upstream: `?u16`, an operand index).
+        inrange: Option<ConstantGetElementPtrInRange>,
         indices: &[Constant],
     ) -> Constant {
         self.ensure_unused_type_capacity::<TypeVector>(1, 0);
-        self.ensure_unused_constant_capacity::<ConstantGetElementPtr>(1, indices.len());
+        self.ensure_unused_constant_capacity::<ConstantGetElementPtr>(
+            1,
+            indices.len() + ConstantGetElementPtrInRange::WORDS_LEN,
+        );
         self.gep_const_assume_capacity(kind, ty, base, inrange, indices)
     }
 
@@ -1529,7 +1590,8 @@ impl Builder {
         kind: ConstantGetElementPtrKind,
         ty: Type,
         base: Constant,
-        inrange: Option<u16>,
+        // gleamx fix: see `gep_const`.
+        inrange: Option<ConstantGetElementPtrInRange>,
         indices: &[Constant],
     ) -> Value {
         self.gep_const(kind, ty, base, inrange, indices).to_value()
@@ -2199,7 +2261,8 @@ impl Builder {
         kind: ConstantGetElementPtrKind,
         ty: Type,
         base: Constant,
-        inrange: Option<u16>,
+        // gleamx fix: see `gep_const`.
+        inrange: Option<ConstantGetElementPtrInRange>,
         indices: &[Constant],
     ) -> Constant {
         let tag = match kind {
@@ -2231,15 +2294,25 @@ impl Builder {
         if !base_is_vector && let Some(info) = vector_info {
             let _ = self.vector_type_assume_capacity(info.kind, info.len, base_ty);
         }
+        // gleamx fix: LLVM's parser requires `start < end`, both in the index type of
+        // the base's address space.
+        if let Some(range) = inrange {
+            assert!(range.start < range.end);
+            let index_bits = self
+                .data_layout
+                .get_pointer_spec(base_ty.scalar_type(self).pointer_addr_space(self))
+                .index_bit_width;
+            if index_bits < 64 {
+                let min = -(1i64 << (index_bits - 1));
+                assert!(range.start >= min && range.end <= -1 - min);
+            }
+        }
 
-        let data_inrange = match inrange {
-            Some(index) => ConstantGetElementPtrInRangeIndex(index),
-            None => ConstantGetElementPtrInRangeIndex::NONE,
-        };
         let constant_items = &self.constant_items;
         let constant_extra = &self.constant_extra;
         let gop = self.constant_map.get_or_put_assume_capacity_adapted(
-            hash_of(&(tag, ty, base, data_inrange, indices)),
+            // gleamx fix: an `inrange` range (upstream: `InRangeIndex`).
+            hash_of(&(tag, ty, base, inrange, indices)),
             |rhs_index| {
                 if constant_items[rhs_index].tag != tag {
                     return false;
@@ -2250,9 +2323,19 @@ impl Builder {
                 let rhs_indices: Vec<Constant> = rhs_extra
                     .trail
                     .next(rhs_extra.data.info.indices_len as u32, constant_extra);
+                // gleamx fix: `Constant.GetElementPtr.inRange` of the candidate.
+                let rhs_inrange = if rhs_extra.data.info.has_inrange {
+                    let words: Vec<u32> = rhs_extra.trail.next(
+                        ConstantGetElementPtrInRange::WORDS_LEN as u32,
+                        constant_extra,
+                    );
+                    Some(ConstantGetElementPtrInRange::from_words(&words))
+                } else {
+                    None
+                };
                 ty == rhs_extra.data.type_
                     && base == rhs_extra.data.base
-                    && data_inrange == rhs_extra.data.info.inrange
+                    && inrange == rhs_inrange
                     && indices == rhs_indices.as_slice()
             },
         );
@@ -2262,12 +2345,17 @@ impl Builder {
                 base,
                 info: ConstantGetElementPtrInfo {
                     indices_len: u16::try_from(indices.len()).unwrap(),
-                    inrange: data_inrange,
+                    has_inrange: inrange.is_some(),
+                    unused: 0,
                 },
             });
             self.constant_items.push(ConstantItem { tag, data });
             self.constant_extra
                 .extend(indices.iter().map(|index| index.to_word()));
+            // gleamx fix: the `inrange` range follows the indices.
+            if let Some(range) = inrange {
+                self.constant_extra.extend(range.to_words());
+            }
         }
         Constant(u32::try_from(gop.index).unwrap())
     }
@@ -2471,12 +2559,13 @@ mod tests {
     fn constant_get_element_ptr_info_layout() {
         let info = ConstantGetElementPtrInfo {
             indices_len: 0x1234,
-            inrange: ConstantGetElementPtrInRangeIndex(0xabcd),
+            has_inrange: true,
+            unused: 0,
         };
         assert_eq!(ConstantGetElementPtrInfo::BITS, 32);
-        assert_eq!(info.to_bits(), 0xabcd_1234);
-        assert_eq!(ConstantGetElementPtrInfo::from_bits(0xabcd_1234), info);
-        assert_eq!(info.to_word(), 0xabcd_1234);
+        assert_eq!(info.to_bits(), 0x0001_1234);
+        assert_eq!(ConstantGetElementPtrInfo::from_bits(0x0001_1234), info);
+        assert_eq!(info.to_word(), 0x0001_1234);
     }
 
     #[test]
@@ -2524,7 +2613,8 @@ mod tests {
             base: Constant(2),
             info: ConstantGetElementPtrInfo {
                 indices_len: 3,
-                inrange: ConstantGetElementPtrInRangeIndex::NONE,
+                has_inrange: false,
+                unused: 0,
             },
         }
         .to_extra(&mut extra);
@@ -2533,7 +2623,7 @@ mod tests {
             type_: Type(5),
         }
         .to_extra(&mut extra);
-        assert_eq!(extra, [1, 2, 0xffff_0003, 4, 5]);
+        assert_eq!(extra, [1, 2, 0x0000_0003, 4, 5]);
         assert_eq!(ConstantFp128::LEN, 4);
         assert_eq!(ConstantAssembly::LEN, 3);
     }
@@ -3000,11 +3090,12 @@ mod tests {
         show_const(o, b, "gep-again", c);
         let c = b.gep_const(Inbounds, Type::I8, gc, None, &[i64_1]);
         show_const(o, b, "gep-inbounds", c);
-        let c = b.gep_const(Normal, Type::I8, gc, Some(1), &[i64_1]);
+        let in_range = |start, end| Some(ConstantGetElementPtrInRange { start, end });
+        let c = b.gep_const(Normal, Type::I8, gc, in_range(-1, 1), &[i64_1]);
         show_const(o, b, "gep-inrange", c);
-        let c = b.gep_const(Normal, Type::I8, gc, Some(1), &[i64_1]);
+        let c = b.gep_const(Normal, Type::I8, gc, in_range(-1, 1), &[i64_1]);
         show_const(o, b, "gep-inrange-again", c);
-        let c = b.gep_const(Inbounds, s_ty, gc, Some(0), &[i64_1, i32_1]);
+        let c = b.gep_const(Inbounds, s_ty, gc, in_range(0, 4), &[i64_1, i32_1]);
         show_const(o, b, "gep-two", c);
         let c = b.gep_const(Normal, Type::I8, g4c, None, &[i64_1]);
         show_const(o, b, "gep-as4", c);
@@ -3110,7 +3201,10 @@ mod tests {
             ConstantGetElementPtrKind::Inbounds,
             Type::I8,
             g,
-            Some(7),
+            Some(ConstantGetElementPtrInRange {
+                start: -8,
+                end: 1 << 40,
+            }),
             &[i64_1, Constant::ONE],
         );
         let item = b.constant_items[c.0 as usize];
@@ -3122,21 +3216,41 @@ mod tests {
             extra.data.info,
             ConstantGetElementPtrInfo {
                 indices_len: 2,
-                inrange: ConstantGetElementPtrInRangeIndex(7),
+                has_inrange: true,
+                unused: 0,
             }
         );
         let indices: Vec<Constant> = extra.trail.next(2, &b);
         assert_eq!(indices, [i64_1, Constant::ONE]);
-        // `inrange` of `maxInt(u16)` is the same key as no inrange.
-        let none = b.gep_const(ConstantGetElementPtrKind::Normal, Type::I8, g, None, &[]);
-        let max = b.gep_const(
-            ConstantGetElementPtrKind::Normal,
-            Type::I8,
-            g,
-            Some(u16::MAX),
-            &[],
+        // gleamx fix: the range follows the indices, start then end, low word first.
+        let words: Vec<u32> = extra.trail.next(4, &b);
+        assert_eq!(words, [-8i32 as u32, u32::MAX, 0, 1 << 8]);
+        assert_eq!(
+            ConstantGetElementPtr::in_range(item.data, &b),
+            Some(ConstantGetElementPtrInRange {
+                start: -8,
+                end: 1 << 40,
+            })
         );
-        assert_eq!(none, max);
+        // The range is part of the key.
+        let none = b.gep_const(ConstantGetElementPtrKind::Normal, Type::I8, g, None, &[]);
+        let ranged = |b: &mut Builder, end| {
+            b.gep_const(
+                ConstantGetElementPtrKind::Normal,
+                Type::I8,
+                g,
+                Some(ConstantGetElementPtrInRange { start: 0, end }),
+                &[],
+            )
+        };
+        let r1 = ranged(&mut b, 1);
+        assert_ne!(none, r1);
+        assert_eq!(ranged(&mut b, 1), r1);
+        assert_ne!(ranged(&mut b, 2), r1);
+        assert_eq!(
+            ConstantGetElementPtr::in_range(b.constant_items[none.0 as usize].data, &b),
+            None
+        );
     }
 
     #[test]

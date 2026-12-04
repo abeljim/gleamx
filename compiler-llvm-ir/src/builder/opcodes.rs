@@ -78,6 +78,9 @@ crate::zig_enum! {
 crate::zig_enum! {
     /// `FloatCondition`.
     pub enum FloatCondition: u8, bits = 4 {
+        // gleamx fix: upstream had no condition for `fcmp false` and `fcmp true`
+        // (predicates 0 and 15), so `fcmp` could not produce those tags.
+        False = 0 => "false",
         Oeq = 1 => "oeq",
         Ogt = 2 => "ogt",
         Oge = 3 => "oge",
@@ -92,6 +95,8 @@ crate::zig_enum! {
         Ult = 12 => "ult",
         Ule = 13 => "ule",
         Une = 14 => "une",
+        // gleamx fix: see `False`.
+        True = 15 => "true",
     }
 }
 
@@ -436,6 +441,10 @@ mod tests {
         assert_eq!(CastOpcode::Addrspacecast as u8, 12);
         assert_eq!(CmpPredicate::IcmpSle as u8, 41);
         assert_eq!(FloatCondition::from_raw(14), FloatCondition::Une);
+        // gleamx fix: predicates 0 and 15.
+        assert_eq!(FloatCondition::from_raw(0), FloatCondition::False);
+        assert_eq!(FloatCondition::from_raw(15), FloatCondition::True);
+        assert_eq!(FloatCondition::True.name(), "true");
         assert_eq!(IntegerCondition::Eq as u8, 32);
         assert_eq!(
             FastMathKind::Fast.to_call_kind(),

@@ -63,6 +63,17 @@ impl Builder {
     /// `print`: writes the module as textual LLVM IR.
     // zig: Builder.zig:10937 print
     pub fn print(&mut self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        // gleamx fix: unnamed globals print with the numbers LLVM gives them.
+        // The `defer` that resets `print_global_slots` is the reset after
+        // `print_module`, which holds the rest of `print`.
+        self.print_global_slots = self.number_unnamed_globals();
+        let result = self.print_module(w);
+        self.print_global_slots = Vec::new();
+        result
+    }
+
+    /// The body of `print` after the gleamx fix that numbers unnamed globals.
+    fn print_module(&mut self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
         use FunctionInstructionTag as T;
 
         let mut need_newline = false;
@@ -125,7 +136,7 @@ impl Builder {
             }
         }
 
-        // zig: reference/Builder.zig:11553 print (Roc addition)
+        // zig: reference/Builder.zig:11632 print (Roc addition)
         if !self.comdats.is_empty() {
             separate_section(&mut need_newline, w)?;
             for comdat in &self.comdats {
@@ -191,7 +202,11 @@ impl Builder {
                 if variable.section != String::NONE {
                     write!(w, ", section {}", variable.section.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11593 print (Roc addition)
+                // gleamx fix: upstream never printed the partition.
+                if global.partition != String::NONE {
+                    write!(w, ", partition {}", global.partition.fmt_q(self))?;
+                }
+                // zig: reference/Builder.zig:11676 print (Roc addition)
                 self.print_comdat(variable.comdat, variable.global, b", ", w)?;
                 write!(w, "{}", variable.alignment.fmt(b", "))?;
                 writeln!(
@@ -235,6 +250,10 @@ impl Builder {
                     global.type_.fmt(self, TypeFormatDataMode::Percent),
                 )?;
                 write!(w, "{}", alias.aliasee.fmt(self, percent))?;
+                // gleamx fix: upstream never printed the partition.
+                if global.partition != String::NONE {
+                    write!(w, ", partition {}", global.partition.fmt_q(self))?;
+                }
                 writeln!(
                     w,
                     "{}",
@@ -349,7 +368,11 @@ impl Builder {
                 if function.section != String::NONE {
                     write!(w, " section {}", function.section.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11694 print (Roc addition)
+                // gleamx fix: upstream never printed the partition.
+                if global.partition != String::NONE {
+                    write!(w, " partition {}", global.partition.fmt_q(self))?;
+                }
+                // zig: reference/Builder.zig:11787 print (Roc addition)
                 self.print_comdat(function.comdat, function.global, b" ", w)?;
                 write!(w, "{}", function.alignment.fmt(b" "))?;
                 write!(
@@ -750,7 +773,8 @@ impl Builder {
                                 info.success_ordering.fmt(b" "),
                             )?;
                         }
-                        T::Fneg | T::FnegFast => {
+                        // gleamx fix: `freeze` prints like `fneg`: `%r = freeze <ty> <val>`.
+                        T::Fneg | T::FnegFast | T::Freeze => {
                             let val = Value(instruction.data);
                             write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
                             write!(w, "{}", val.fmt(function_index, self, percent))?;
@@ -1107,7 +1131,7 @@ impl Builder {
             }
             kind @ (MetadataTag::CompileUnit | MetadataTag::CompileUnitOptimized) => {
                 let extra = self.metadata_extra_data::<MetadataCompileUnit>(metadata_item.data);
-                // zig: reference/Builder.zig:12272 print (Roc addition)
+                // zig: reference/Builder.zig:12366 print (Roc addition)
                 // Upstream prints `DW_LANG_C99`; any other language code is
                 // printed as a decimal integer, which LLVM also accepts.
                 let language_buf;
@@ -1196,12 +1220,12 @@ impl Builder {
             }
             MetadataTag::LexicalBlock => {
                 let extra = self.metadata_extra_data::<MetadataLexicalBlock>(metadata_item.data);
-                // gleamx fix: `debugLexicalBlock` interns the node (equal
-                // arguments give the same node) and the bitcode records it as
-                // uniqued, so the text must not say `distinct`.
+                // gleamx fix: `debugLexicalBlock` creates distinct nodes, as
+                // LLVM's DIBuilder does, and the bitcode records them as
+                // distinct.
                 metadata_formatter.specialized(
                     self,
-                    Bang,
+                    DistinctBang,
                     S::DILexicalBlock,
                     &[
                         ("scope", N::MetadataOptional(extra.scope)),
@@ -1561,7 +1585,59 @@ impl Builder {
         true
     }
 
-    // zig: reference/Builder.zig:12625 printComdat (Roc addition)
+    /// gleamx fix: the numbers `print` writes for unnamed globals, indexed by
+    /// `GlobalIndex` (`u32::MAX` for the other globals). LLVM's parser requires
+    /// numbered globals to appear in increasing order, and LLVM's printer
+    /// numbers them in module order (`SlotTracker::processModule`): variables,
+    /// then aliases, then functions, the order `print` writes them in. The ids
+    /// `addGlobal` assigns follow creation order instead, and `takeName`,
+    /// `rename` and `delete` leave them out of print order or with gaps.
+    // zig: reference/Builder.zig:12726 numberUnnamedGlobals (gleamx fix)
+    fn number_unnamed_globals(&self) -> Vec<u32> {
+        let mut slots = vec![u32::MAX; self.globals.len()];
+        let mut next_slot: u32 = 0;
+        for (variable_i, variable) in self.variables.iter().enumerate() {
+            match variable.global.ptr_const(self).kind {
+                GlobalKind::Variable(v) if v.0 as usize == variable_i => {}
+                _ => continue,
+            }
+            Self::number_unnamed_global(variable.global, &mut slots, &mut next_slot, self);
+        }
+        for (alias_i, alias) in self.aliases.iter().enumerate() {
+            match alias.global.ptr_const(self).kind {
+                GlobalKind::Alias(a) if a.0 as usize == alias_i => {}
+                _ => continue,
+            }
+            Self::number_unnamed_global(alias.global, &mut slots, &mut next_slot, self);
+        }
+        for (function_i, function) in self.functions.iter().enumerate() {
+            match function.global.ptr_const(self).kind {
+                GlobalKind::Function(f) if f.0 as usize == function_i => {}
+                _ => continue,
+            }
+            Self::number_unnamed_global(function.global, &mut slots, &mut next_slot, self);
+        }
+        slots
+    }
+
+    /// gleamx fix: gives `global` the next number if it is unnamed (see
+    /// `number_unnamed_globals`).
+    // zig: reference/Builder.zig:12756 numberUnnamedGlobal (gleamx fix)
+    fn number_unnamed_global(
+        global: GlobalIndex,
+        slots: &mut [u32],
+        next_slot: &mut u32,
+        builder: &Builder,
+    ) {
+        let unwrapped = global.unwrap(builder);
+        if !unwrapped.name(builder).is_anon() {
+            return;
+        }
+        slots[unwrapped.0 as usize] = *next_slot;
+        *next_slot += 1;
+    }
+
+    // zig: reference/Builder.zig:12763 printComdat (Roc addition)
     pub(crate) fn print_comdat(
         &self,
         comdat: ComdatIndex,
@@ -1617,7 +1693,7 @@ impl Builder {
     /// digits after the first byte) as is, every other byte as `\XX`. The
     /// LLVM lexer unescapes `\XX` in `!name` tokens; a quoted name is not
     /// valid syntax.
-    // zig: reference/Builder.zig:12653 printMetadataIdentifier (gleamx fix)
+    // zig: reference/Builder.zig:12791 printMetadataIdentifier (gleamx fix)
     pub fn print_metadata_identifier(
         slice: &[u8],
         w: &mut dyn std::fmt::Write,
@@ -1806,7 +1882,7 @@ mod tests {
              !3 = !DISubrange()\n\
              !4 = !{!7}\n\
              !5 = !{!8, !9}\n\
-             !6 = !DILexicalBlock(scope: !10, file: !10, line: 2, column: 3)\n\
+             !6 = distinct !DILexicalBlock(scope: !10, file: !10, line: 2, column: 3)\n\
              !7 = !DIFile(filename: \"b.gleam\", directory: \"\")\n\
              !8 = !DIBasicType(name: \"Int\", size: 64, encoding: DW_ATE_signed)\n\
              !9 = !DIBasicType(size: 8, encoding: DW_ATE_unsigned)\n\

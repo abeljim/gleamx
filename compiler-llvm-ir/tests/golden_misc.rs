@@ -770,6 +770,65 @@ fn globals_take_name() {
     check("globals_take_name", b);
 }
 
+#[test]
+fn globals_unnamed_out_of_order() {
+    let mut b = init("globals_unnamed_out_of_order");
+    let ty = b.fn_type(Type::PTR, &[], TypeFunctionKind::Normal);
+    let f = b.add_function(ty, StrtabString::EMPTY, AddrSpace::DEFAULT);
+    f.set_linkage(Linkage::Internal, &mut b);
+    let aliasee = f.to_const(&b);
+    let a = b.add_alias(StrtabString::EMPTY, Type::PTR, AddrSpace::DEFAULT, aliasee);
+    a.ptr_const(&b).global.set_linkage(Linkage::Private, &mut b);
+
+    let dead = b.add_variable(StrtabString::EMPTY, Type::I32, AddrSpace::DEFAULT);
+    set_int_init(&mut b, dead, Type::I32, 0);
+    global_of(&b, dead).set_linkage(Linkage::Private, &mut b);
+    global_of(&b, dead).delete(&mut b);
+
+    let v = b.add_variable(StrtabString::EMPTY, Type::PTR, AddrSpace::DEFAULT);
+    let init = a.to_const(&b);
+    v.set_initializer(init, &mut b);
+    global_of(&b, v).set_linkage(Linkage::Private, &mut b);
+    let named = add_var(&mut b, "named", Type::PTR);
+    let init = v.to_const(&b);
+    named.set_initializer(init, &mut b);
+    let w = b.add_variable(StrtabString::EMPTY, Type::PTR, AddrSpace::DEFAULT);
+    let init = named.to_const(&b);
+    w.set_initializer(init, &mut b);
+    global_of(&b, w).set_linkage(Linkage::Internal, &mut b);
+
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let ptr = w.to_value(wip.builder);
+    let loaded = wip.load(
+        MemoryAccessKind::Normal,
+        Type::PTR,
+        ptr,
+        Alignment::DEFAULT,
+        b"loaded",
+    );
+    wip.ret(loaded);
+    wip.finish();
+    wip.deinit();
+    check("globals_unnamed_out_of_order", b);
+}
+
+#[test]
+fn globals_take_name_unnamed() {
+    let mut b = init("globals_take_name_unnamed");
+    let receiver = b.add_variable(StrtabString::EMPTY, Type::I32, AddrSpace::DEFAULT);
+    set_int_init(&mut b, receiver, Type::I32, 1);
+    let other = b.add_variable(StrtabString::EMPTY, Type::I32, AddrSpace::DEFAULT);
+    set_int_init(&mut b, other, Type::I32, 2);
+    global_of(&b, other).set_linkage(Linkage::Private, &mut b);
+    let x = add_var(&mut b, "x", Type::I32);
+    set_int_init(&mut b, x, Type::I32, 3);
+    global_of(&b, x).set_linkage(Linkage::Private, &mut b);
+    let x_global = global_of(&b, x);
+    global_of(&b, receiver).take_name(x_global, &mut b);
+    check("globals_take_name_unnamed", b);
+}
+
 // types.zig
 
 #[test]
@@ -1508,11 +1567,67 @@ fn constants_gep() {
     let c = b.gep_const(normal, Type::I32, base_ptr, None, &indices);
     global(&mut b, "g_negative", c);
     let indices = [b.int_const(Type::I64, 0), b.int_const(Type::I32, 1)];
-    let c = b.gep_const(inbounds, s_ty, base_ptr, Some(1), &indices);
+    let inrange = ConstantGetElementPtrInRange { start: 0, end: 32 };
+    let c = b.gep_const(inbounds, s_ty, base_ptr, Some(inrange), &indices);
     global(&mut b, "g_inrange", c);
     let c = b.gep_const(normal, Type::I8, base_ptr, None, &[]);
     global(&mut b, "g_no_indices", c);
     check("constants_gep", b);
+}
+
+#[test]
+fn constants_gep_inrange() {
+    let mut b = init("constants_gep_inrange");
+    let slots_ty = b.array_type(4, Type::PTR);
+    let vt_ty = b.struct_type(TypeStructureKind::Normal, &[slots_ty, slots_ty]);
+    let vt = add_var(&mut b, "vtable", vt_ty);
+    let zero = b.zero_init_const(vt_ty);
+    vt.set_initializer(zero, &mut b);
+    vt.set_mutability(Mutability::Constant, &mut b);
+    let vt_ptr = vt.to_const(&b);
+    let indices = [
+        b.int_const(Type::I64, 0),
+        b.int_const(Type::I32, 1),
+        b.int_const(Type::I64, 2),
+    ];
+    let inrange = ConstantGetElementPtrInRange {
+        start: -16,
+        end: 16,
+    };
+    let c = b.gep_const(
+        ConstantGetElementPtrKind::Inbounds,
+        vt_ty,
+        vt_ptr,
+        Some(inrange),
+        &indices,
+    );
+    global(&mut b, "vtable_slot", c);
+    let indices = [b.int_const(Type::I64, 8)];
+    let inrange = ConstantGetElementPtrInRange { start: 0, end: 8 };
+    let c = b.gep_const(
+        ConstantGetElementPtrKind::Normal,
+        Type::I8,
+        vt_ptr,
+        Some(inrange),
+        &indices,
+    );
+    global(&mut b, "plain_inrange", c);
+    let name = s(&mut b, "narrow");
+    let narrow = b.add_variable(name, slots_ty, AddrSpace(270));
+    let zero = b.zero_init_const(slots_ty);
+    narrow.set_initializer(zero, &mut b);
+    let narrow_ptr = narrow.to_const(&b);
+    let indices = [b.int_const(Type::I32, 1)];
+    let inrange = ConstantGetElementPtrInRange { start: -4, end: 4 };
+    let c = b.gep_const(
+        ConstantGetElementPtrKind::Inbounds,
+        Type::I32,
+        narrow_ptr,
+        Some(inrange),
+        &indices,
+    );
+    global(&mut b, "narrow_inrange", c);
+    check("constants_gep_inrange", b);
 }
 
 /// `@name = global i8 0`, as a constant.
@@ -2490,6 +2605,42 @@ fn debug_lexical_block() {
     wip.finish();
     wip.deinit();
     check("debug_lexical_block", b);
+}
+
+#[test]
+fn debug_lexical_block_same_position() {
+    let mut b = init("debug_lexical_block_same_position");
+    let (file, cu) = debug_preamble(&mut b, "blocks.gleam");
+    let types = b.metadata_tuple(&[]);
+    let fn_ty = b.debug_subroutine_type(Some(types));
+    let ty = b.fn_type(Type::I32, &[Type::I32], TypeFunctionKind::Normal);
+    let f = add_fn(&mut b, ty, "two_blocks");
+    let name = ms(&mut b, "two_blocks");
+    let sp = b.debug_subprogram(
+        Some(file),
+        Some(name),
+        None,
+        1,
+        1,
+        Some(fn_ty),
+        sp_options(MetadataDIFlags::default(), definition()),
+        Some(cu),
+    );
+    f.set_subprogram(sp, &mut b);
+    let first = b.debug_lexical_block(Some(sp), Some(file), 2, 3);
+    let second = b.debug_lexical_block(Some(sp), Some(file), 2, 3);
+    assert_ne!(first, second);
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    wip.debug_location = loc(2, 4, first, MetadataOptional::NONE);
+    let arg = wip.arg(0);
+    let a = wip.bin(FunctionInstructionTag::Add, arg, arg, b"a");
+    wip.debug_location = loc(2, 4, second, MetadataOptional::NONE);
+    let c = wip.bin(FunctionInstructionTag::Mul, a, a, b"c");
+    wip.ret(c);
+    wip.finish();
+    wip.deinit();
+    check("debug_lexical_block_same_position", b);
 }
 
 #[test]

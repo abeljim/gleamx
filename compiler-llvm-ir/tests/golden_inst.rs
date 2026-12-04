@@ -348,7 +348,7 @@ fn inst_binary_int() {
     let x = wip.arg(0);
     let y = wip.arg(1);
     let out = wip.arg(4);
-    // `bin` does not accept the `nuw nsw` tags (`add nuw nsw` etc.).
+    // The `nuw nsw` tags: `inst_binary_nuw_nsw`.
     for tag in [
         T::Add,
         T::AddNsw,
@@ -386,6 +386,32 @@ fn inst_binary_int() {
     wip.ret_void();
     finish(wip);
     check("inst_binary_int", b);
+}
+
+#[test]
+fn inst_binary_nuw_nsw() {
+    use FunctionInstructionTag as T;
+    let mut b = init("inst_binary_nuw_nsw");
+    let v4 = b.vector_type(TypeVectorKind::Normal, 4, Type::I32);
+    let f = add_normal_fn(
+        &mut b,
+        Type::VOID,
+        &[Type::I32, Type::I32, v4, Type::PTR],
+        "nuw_nsw_ops",
+    );
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let out = wip.arg(3);
+    let (a0, a1, a2) = (wip.arg(0), wip.arg(1), wip.arg(2));
+    for tag in [T::AddNuwNsw, T::SubNuwNsw, T::MulNuwNsw, T::ShlNuwNsw] {
+        let r = wip.bin(tag, a0, a1, b"r");
+        store(&mut wip, r, out);
+    }
+    let vr = wip.bin(T::AddNuwNsw, a2, a2, b"vr");
+    store(&mut wip, vr, out);
+    wip.ret_void();
+    finish(wip);
+    check("inst_binary_nuw_nsw", b);
 }
 
 #[test]
@@ -538,6 +564,74 @@ fn inst_fcmp() {
     wip.ret_void();
     finish(wip);
     check("inst_fcmp", b);
+}
+
+#[test]
+fn inst_fcmp_false_true() {
+    let mut b = init("inst_fcmp_false_true");
+    let v2 = b.vector_type(TypeVectorKind::Normal, 2, Type::FLOAT);
+    let f = add_normal_fn(
+        &mut b,
+        Type::VOID,
+        &[Type::DOUBLE, Type::DOUBLE, v2, Type::PTR],
+        "fcmp_constant",
+    );
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let out = wip.arg(3);
+    let (a0, a1, a2) = (wip.arg(0), wip.arg(1), wip.arg(2));
+    for cond in [FloatCondition::False, FloatCondition::True] {
+        let c = wip.fcmp(FastMathKind::Normal, cond, a0, a1, b"c");
+        store(&mut wip, c, out);
+        let c = wip.fcmp(FastMathKind::Fast, cond, a0, a1, b"cf");
+        store(&mut wip, c, out);
+        let c = wip.fcmp(FastMathKind::Normal, cond, a2, a2, b"vc");
+        store(&mut wip, c, out);
+    }
+    wip.ret_void();
+    finish(wip);
+    check("inst_fcmp_false_true", b);
+}
+
+#[test]
+fn inst_freeze() {
+    let mut b = init("inst_freeze");
+    let v4 = b.vector_type(TypeVectorKind::Normal, 4, Type::I32);
+    let s_ty = b.struct_type(TypeStructureKind::Normal, &[Type::I32, Type::DOUBLE]);
+    let f = add_normal_fn(
+        &mut b,
+        Type::I32,
+        &[Type::I32, Type::DOUBLE, Type::PTR, v4, s_ty],
+        "freezes",
+    );
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let out = wip.arg(2);
+    let a0 = wip.arg(0);
+    let i = wip.freeze(a0, b"i");
+    for (arg, name) in [(1, "d"), (2, "p"), (3, "v"), (4, "s")] {
+        let val = wip.arg(arg);
+        let frozen = wip.freeze(val, name.as_bytes());
+        store(&mut wip, frozen, out);
+    }
+    let undef = wip.builder.undef_value(Type::I32);
+    let u = wip.freeze(undef, b"u");
+    let sum = wip.bin(FunctionInstructionTag::Add, i, u, b"sum");
+    wip.ret(sum);
+
+    // Unreachable: `uses` (laid out first) freezes `later`'s value.
+    let uses = wip.block(1, b"uses");
+    let later = wip.block(1, b"later");
+    wip.cursor = at(later);
+    let one = wip.builder.int_value(Type::I32, 1);
+    let y = wip.bin(FunctionInstructionTag::Add, a0, one, b"y");
+    wip.br(uses);
+    wip.cursor = at(uses);
+    let fy = wip.freeze(y, b"fy");
+    store(&mut wip, fy, out);
+    wip.br(later);
+    finish(wip);
+    check("inst_freeze", b);
 }
 
 #[test]

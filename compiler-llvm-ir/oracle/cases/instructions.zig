@@ -1,7 +1,6 @@
 //! Every `WipFunction` instruction and flag variant.
 //!
-//! Not covered: `freeze`, `fcmp false`/`fcmp true` (no `FloatCondition`
-//! reaches them), `invoke`/`landingpad`/`callbr` and the other instructions
+//! Not covered: `invoke`/`landingpad`/`callbr` and the other instructions
 //! the builder has no constructor for.
 
 const std = @import("std");
@@ -201,7 +200,7 @@ pub fn inst_binary_int(gpa: Allocator) !Builder {
     const x = wip.arg(0);
     const y = wip.arg(1);
     const out = wip.arg(4);
-    // `bin` does not accept the `nuw nsw` tags (`add nuw nsw` etc.).
+    // The `nuw nsw` tags: `inst_binary_nuw_nsw`.
     const tags = [_]Builder.Function.Instruction.Tag{
         .add,         .@"add nsw",   .@"add nuw",
         .sub,         .@"sub nsw",   .@"sub nuw",
@@ -220,6 +219,28 @@ pub fn inst_binary_int(gpa: Allocator) !Builder {
     const vr = try wip.bin(.@"add nsw", wip.arg(2), wip.arg(3), "vr");
     const vs = try wip.bin(.xor, vr, wip.arg(3), "vs");
     _ = try wip.store(.normal, vs, out, .default);
+    _ = try wip.retVoid();
+    try wip.finish();
+    return b;
+}
+
+/// The `nuw nsw` tags of `add`, `sub`, `mul` and `shl`, on scalars and
+/// vectors. gleamx fix: upstream's `bin` rejected them.
+pub fn inst_binary_nuw_nsw(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_binary_nuw_nsw");
+    errdefer b.deinit();
+    const v4 = try b.vectorType(.normal, 4, .i32);
+    const f = try b.addFunction(try b.fnType(.void, &.{ .i32, .i32, v4, .ptr }, .normal), try b.strtabString("nuw_nsw_ops"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    const out = wip.arg(3);
+    const tags = [_]Builder.Function.Instruction.Tag{ .@"add nuw nsw", .@"sub nuw nsw", .@"mul nuw nsw", .@"shl nuw nsw" };
+    for (tags) |tag| {
+        _ = try wip.store(.normal, try wip.bin(tag, wip.arg(0), wip.arg(1), "r"), out, .default);
+    }
+    const vr = try wip.bin(.@"add nuw nsw", wip.arg(2), wip.arg(2), "vr");
+    _ = try wip.store(.normal, vr, out, .default);
     _ = try wip.retVoid();
     try wip.finish();
     return b;
@@ -311,6 +332,63 @@ pub fn inst_fcmp(gpa: Allocator) !Builder {
     }
     _ = try wip.store(.normal, try wip.fcmp(.normal, .olt, wip.arg(2), wip.arg(2), "vc"), out, .default);
     _ = try wip.retVoid();
+    try wip.finish();
+    return b;
+}
+
+/// `fcmp false` and `fcmp true` (predicates 0 and 15), plain and `fast`, on
+/// scalars and vectors. gleamx fix: no upstream `FloatCondition` reached them.
+pub fn inst_fcmp_false_true(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_fcmp_false_true");
+    errdefer b.deinit();
+    const v2 = try b.vectorType(.normal, 2, .float);
+    const f = try b.addFunction(try b.fnType(.void, &.{ .double, .double, v2, .ptr }, .normal), try b.strtabString("fcmp_constant"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    const out = wip.arg(3);
+    for ([_]Builder.FloatCondition{ .@"false", .@"true" }) |cond| {
+        _ = try wip.store(.normal, try wip.fcmp(.normal, cond, wip.arg(0), wip.arg(1), "c"), out, .default);
+        _ = try wip.store(.normal, try wip.fcmp(.fast, cond, wip.arg(0), wip.arg(1), "cf"), out, .default);
+        _ = try wip.store(.normal, try wip.fcmp(.normal, cond, wip.arg(2), wip.arg(2), "vc"), out, .default);
+    }
+    _ = try wip.retVoid();
+    try wip.finish();
+    return b;
+}
+
+/// `freeze` on an integer, a float, a pointer, a vector, an aggregate and a
+/// constant, and on a value defined later in layout order (in unreachable
+/// blocks), whose bitcode record then also holds the operand type.
+/// gleamx fix: upstream had no `freeze`.
+pub fn inst_freeze(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_freeze");
+    errdefer b.deinit();
+    const v4 = try b.vectorType(.normal, 4, .i32);
+    const s_ty = try b.structType(.normal, &.{ .i32, .double });
+    const f = try b.addFunction(try b.fnType(.i32, &.{ .i32, .double, .ptr, v4, s_ty }, .normal), try b.strtabString("freezes"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    const out = wip.arg(2);
+    const i = try wip.freeze(wip.arg(0), "i");
+    _ = try wip.store(.normal, try wip.freeze(wip.arg(1), "d"), out, .default);
+    _ = try wip.store(.normal, try wip.freeze(wip.arg(2), "p"), out, .default);
+    _ = try wip.store(.normal, try wip.freeze(wip.arg(3), "v"), out, .default);
+    _ = try wip.store(.normal, try wip.freeze(wip.arg(4), "s"), out, .default);
+    const u = try wip.freeze(try b.undefValue(.i32), "u");
+    _ = try wip.ret(try wip.bin(.add, i, u, "sum"));
+
+    // Unreachable: `uses` (laid out first) freezes `later`'s value.
+    const uses = try wip.block(1, "uses");
+    const later = try wip.block(1, "later");
+    wip.cursor = .{ .block = later };
+    const y = try wip.bin(.add, wip.arg(0), try b.intValue(.i32, 1), "y");
+    _ = try wip.br(uses);
+    wip.cursor = .{ .block = uses };
+    const fy = try wip.freeze(y, "fy");
+    _ = try wip.store(.normal, fy, out, .default);
+    _ = try wip.br(later);
     try wip.finish();
     return b;
 }

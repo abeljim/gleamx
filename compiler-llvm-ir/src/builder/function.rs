@@ -20,7 +20,7 @@ pub struct Function {
     /// Zig default: `.none`.
     pub section: String,
     /// Zig default: `.none`.
-    // zig: reference/Builder.zig:5541 Function.comdat (Roc addition)
+    // zig: reference/Builder.zig:5551 Function.comdat (Roc addition)
     pub comdat: ComdatIndex,
     /// Zig default: `.default`.
     pub alignment: Alignment,
@@ -123,7 +123,7 @@ impl FunctionIndex {
         self.ptr(builder).call_conv = call_conv;
     }
 
-    // zig: reference/Builder.zig:5596 setComdat (Roc addition)
+    // zig: reference/Builder.zig:5606 setComdat (Roc addition)
     pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
         self.ptr(builder).comdat = comdat;
     }
@@ -250,77 +250,79 @@ crate::zig_enum! {
         Fptosi = 64 => "fptosi",
         Fptoui = 65 => "fptoui",
         Fptrunc = 66 => "fptrunc",
-        Frem = 67 => "frem",
-        FremFast = 68 => "frem fast",
-        Fsub = 69 => "fsub",
-        FsubFast = 70 => "fsub fast",
-        Getelementptr = 71 => "getelementptr",
-        GetelementptrInbounds = 72 => "getelementptr inbounds",
-        IcmpEq = 73 => "icmp eq",
-        IcmpNe = 74 => "icmp ne",
-        IcmpSge = 75 => "icmp sge",
-        IcmpSgt = 76 => "icmp sgt",
-        IcmpSle = 77 => "icmp sle",
-        IcmpSlt = 78 => "icmp slt",
-        IcmpUge = 79 => "icmp uge",
-        IcmpUgt = 80 => "icmp ugt",
-        IcmpUle = 81 => "icmp ule",
-        IcmpUlt = 82 => "icmp ult",
-        Indirectbr = 83 => "indirectbr",
-        Insertelement = 84 => "insertelement",
-        Insertvalue = 85 => "insertvalue",
-        Inttoptr = 86 => "inttoptr",
-        Load = 87 => "load",
-        LoadAtomic = 88 => "load atomic",
-        Lshr = 89 => "lshr",
-        LshrExact = 90 => "lshr exact",
-        Mul = 91 => "mul",
-        MulNsw = 92 => "mul nsw",
-        MulNuw = 93 => "mul nuw",
-        MulNuwNsw = 94 => "mul nuw nsw",
-        MusttailCall = 95 => "musttail call",
-        MusttailCallFast = 96 => "musttail call fast",
-        NotailCall = 97 => "notail call",
-        NotailCallFast = 98 => "notail call fast",
-        Or = 99 => "or",
-        Phi = 100 => "phi",
-        PhiFast = 101 => "phi fast",
-        Ptrtoint = 102 => "ptrtoint",
-        Ret = 103 => "ret",
-        RetVoid = 104 => "ret void",
-        Sdiv = 105 => "sdiv",
-        SdivExact = 106 => "sdiv exact",
-        Select = 107 => "select",
-        SelectFast = 108 => "select fast",
-        Sext = 109 => "sext",
-        Shl = 110 => "shl",
-        ShlNsw = 111 => "shl nsw",
-        ShlNuw = 112 => "shl nuw",
-        ShlNuwNsw = 113 => "shl nuw nsw",
-        Shufflevector = 114 => "shufflevector",
-        Sitofp = 115 => "sitofp",
-        Srem = 116 => "srem",
-        Store = 117 => "store",
-        StoreAtomic = 118 => "store atomic",
-        Sub = 119 => "sub",
-        SubNsw = 120 => "sub nsw",
-        SubNuw = 121 => "sub nuw",
-        SubNuwNsw = 122 => "sub nuw nsw",
-        Switch = 123 => "switch",
-        TailCall = 124 => "tail call",
-        TailCallFast = 125 => "tail call fast",
-        Trunc = 126 => "trunc",
-        TruncNuw = 127 => "trunc nuw",
-        TruncNsw = 128 => "trunc nsw",
-        TruncNuwNsw = 129 => "trunc nuw nsw",
-        Udiv = 130 => "udiv",
-        UdivExact = 131 => "udiv exact",
-        Urem = 132 => "urem",
-        Uitofp = 133 => "uitofp",
-        Unreachable = 134 => "unreachable",
-        VaArg = 135 => "va_arg",
-        Xor = 136 => "xor",
-        Zext = 137 => "zext",
+        // gleamx fix: `freeze`, which upstream lacks (`WipFunction::freeze`).
+        Freeze = 67 => "freeze",
+        Frem = 68 => "frem",
+        FremFast = 69 => "frem fast",
+        Fsub = 70 => "fsub",
+        FsubFast = 71 => "fsub fast",
+        Getelementptr = 72 => "getelementptr",
+        GetelementptrInbounds = 73 => "getelementptr inbounds",
+        IcmpEq = 74 => "icmp eq",
+        IcmpNe = 75 => "icmp ne",
+        IcmpSge = 76 => "icmp sge",
+        IcmpSgt = 77 => "icmp sgt",
+        IcmpSle = 78 => "icmp sle",
+        IcmpSlt = 79 => "icmp slt",
+        IcmpUge = 80 => "icmp uge",
+        IcmpUgt = 81 => "icmp ugt",
+        IcmpUle = 82 => "icmp ule",
+        IcmpUlt = 83 => "icmp ult",
+        Indirectbr = 84 => "indirectbr",
+        Insertelement = 85 => "insertelement",
+        Insertvalue = 86 => "insertvalue",
+        Inttoptr = 87 => "inttoptr",
+        Load = 88 => "load",
+        LoadAtomic = 89 => "load atomic",
+        Lshr = 90 => "lshr",
+        LshrExact = 91 => "lshr exact",
+        Mul = 92 => "mul",
+        MulNsw = 93 => "mul nsw",
+        MulNuw = 94 => "mul nuw",
+        MulNuwNsw = 95 => "mul nuw nsw",
+        MusttailCall = 96 => "musttail call",
+        MusttailCallFast = 97 => "musttail call fast",
+        NotailCall = 98 => "notail call",
+        NotailCallFast = 99 => "notail call fast",
+        Or = 100 => "or",
+        Phi = 101 => "phi",
+        PhiFast = 102 => "phi fast",
+        Ptrtoint = 103 => "ptrtoint",
+        Ret = 104 => "ret",
+        RetVoid = 105 => "ret void",
+        Sdiv = 106 => "sdiv",
+        SdivExact = 107 => "sdiv exact",
+        Select = 108 => "select",
+        SelectFast = 109 => "select fast",
+        Sext = 110 => "sext",
+        Shl = 111 => "shl",
+        ShlNsw = 112 => "shl nsw",
+        ShlNuw = 113 => "shl nuw",
+        ShlNuwNsw = 114 => "shl nuw nsw",
+        Shufflevector = 115 => "shufflevector",
+        Sitofp = 116 => "sitofp",
+        Srem = 117 => "srem",
+        Store = 118 => "store",
+        StoreAtomic = 119 => "store atomic",
+        Sub = 120 => "sub",
+        SubNsw = 121 => "sub nsw",
+        SubNuw = 122 => "sub nuw",
+        SubNuwNsw = 123 => "sub nuw nsw",
+        Switch = 124 => "switch",
+        TailCall = 125 => "tail call",
+        TailCallFast = 126 => "tail call fast",
+        Trunc = 127 => "trunc",
+        TruncNuw = 128 => "trunc nuw",
+        TruncNsw = 129 => "trunc nsw",
+        TruncNuwNsw = 130 => "trunc nuw nsw",
+        Udiv = 131 => "udiv",
+        UdivExact = 132 => "udiv exact",
+        Urem = 133 => "urem",
+        Uitofp = 134 => "uitofp",
+        Unreachable = 135 => "unreachable",
+        VaArg = 136 => "va_arg",
+        Xor = 137 => "xor",
+        Zext = 138 => "zext",
     }
 }
 
@@ -647,7 +649,8 @@ impl FunctionInstructionIndex {
                 .lhs
                 .type_of_wip(wip)
                 .change_scalar_assume_capacity(Type::I1, wip.builder),
-            T::Fneg | T::FnegFast => Value(instruction.data).type_of_wip(wip),
+            // gleamx fix: `freeze` has its operand's type.
+            T::Fneg | T::FnegFast | T::Freeze => Value(instruction.data).type_of_wip(wip),
             T::Getelementptr | T::GetelementptrInbounds => {
                 let mut extra =
                     wip.extra_data_trail::<FunctionInstructionGetElementPtr>(instruction.data);
@@ -870,7 +873,10 @@ impl FunctionInstructionIndex {
                 .lhs
                 .type_of(function_index, builder)
                 .change_scalar_assume_capacity(Type::I1, builder),
-            T::Fneg | T::FnegFast => Value(instruction.data).type_of(function_index, builder),
+            // gleamx fix: `freeze` has its operand's type.
+            T::Fneg | T::FnegFast | T::Freeze => {
+                Value(instruction.data).type_of(function_index, builder)
+            }
             T::Getelementptr | T::GetelementptrInbounds => {
                 let mut extra =
                     function.extra_data_trail::<FunctionInstructionGetElementPtr>(instruction.data);
@@ -1425,11 +1431,14 @@ mod tests {
 
     #[test]
     fn tag_names_and_values() {
-        assert_eq!(FunctionInstructionTag::ALL.len(), 138);
+        // gleamx fix: `freeze` (after `fptrunc`) makes 139 tags.
+        assert_eq!(FunctionInstructionTag::ALL.len(), 139);
+        assert_eq!(FunctionInstructionTag::Freeze as u8, 67);
+        assert_eq!(FunctionInstructionTag::Freeze.name(), "freeze");
         assert_eq!(FunctionInstructionTag::Add as u8, 0);
         assert_eq!(FunctionInstructionTag::CallFast.name(), "call fast");
         assert_eq!(FunctionInstructionTag::FcmpFastOeq.name(), "fcmp fast oeq");
-        assert_eq!(FunctionInstructionTag::Zext as u8, 137);
+        assert_eq!(FunctionInstructionTag::Zext as u8, 138);
         assert_eq!(FunctionInstructionAtomicRmwOperation::None as u8, 31);
     }
 

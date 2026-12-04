@@ -219,13 +219,41 @@ pub fn globals_section(gpa: Allocator) !Builder {
     return b;
 }
 
-/// `Global.partition`, which the reference stores but never emits.
+/// `Global.partition` on variables, a function declaration and definition
+/// and an alias, with other properties set, and a partition name that needs
+/// escaping. gleamx fix: upstream stored the partition but never emitted it;
+/// it is now printed (`partition "..."`) and written in the GLOBALVAR,
+/// FUNCTION and ALIAS records, with the name in the string table.
 pub fn globals_partition(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "globals_partition");
     errdefer b.deinit();
     const v = try b.addVariable(try b.strtabString("partitioned"), .i32, .default);
     try v.setInitializer(try b.intConst(.i32, 1), &b);
     v.ptrConst(&b).global.ptr(&b).partition = try b.string("part1");
+
+    const w = try b.addVariable(try b.strtabString("partitioned_tls"), .i64, .default);
+    try w.setInitializer(try b.intConst(.i64, 2), &b);
+    w.setThreadLocal(.initialexec, &b);
+    w.setSection(try b.string(".tdata.p"), &b);
+    w.setAlignment(.fromByteUnits(16), &b);
+    w.ptrConst(&b).global.setVisibility(.hidden, &b);
+    w.ptrConst(&b).global.ptr(&b).partition = try b.string("part \"two\"");
+
+    const decl = try b.addFunction(try b.fnType(.void, &.{}, .normal), try b.strtabString("partitioned_decl"), .default);
+    decl.ptrConst(&b).global.ptr(&b).partition = try b.string("part1");
+
+    const def = try b.addFunction(try b.fnType(.i32, &.{}, .normal), try b.strtabString("partitioned_def"), .default);
+    def.setSection(try b.string(".text.p"), &b);
+    def.setAlignment(.fromByteUnits(16), &b);
+    def.ptrConst(&b).global.ptr(&b).partition = try b.string("part1");
+    var wip = try Builder.WipFunction.init(&b, .{ .function = def, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.ret(try wip.load(.normal, .i32, v.toValue(&b), .default, "loaded"));
+    try wip.finish();
+
+    const a = try b.addAlias(try b.strtabString("partitioned_alias"), .ptr, .default, v.toConst(&b));
+    a.ptrConst(&b).global.ptr(&b).partition = try b.string("partitioned");
     return b;
 }
 
@@ -527,5 +555,61 @@ pub fn globals_take_name(gpa: Allocator) !Builder {
     const taker = try b.addVariable(try b.strtabString("taker"), .i32, .default);
     try taker.setInitializer(try b.intConst(.i32, 3), &b);
     try taker.ptrConst(&b).global.takeName(donor.ptrConst(&b).global, &b);
+    return b;
+}
+
+/// Unnamed globals created out of print order: a function, an alias, a
+/// deleted variable, then variables. gleamx fix: `print` wrote the id
+/// `addGlobal` assigned to each (`@3`, `@4`, `@1`, `@0`), which LLVM rejects
+/// ("global expected to be numbered '@5' or greater"); they are now numbered
+/// in print order (variables, aliases, functions), as LLVM numbers them.
+pub fn globals_unnamed_out_of_order(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "globals_unnamed_out_of_order");
+    errdefer b.deinit();
+    const f = try b.addFunction(try b.fnType(.ptr, &.{}, .normal), .empty, .default);
+    f.setLinkage(.internal, &b);
+    const a = try b.addAlias(.empty, .ptr, .default, f.toConst(&b));
+    a.ptrConst(&b).global.setLinkage(.private, &b);
+
+    const dead = try b.addVariable(.empty, .i32, .default);
+    try dead.setInitializer(try b.intConst(.i32, 0), &b);
+    dead.ptrConst(&b).global.setLinkage(.private, &b);
+    dead.ptrConst(&b).global.delete(&b);
+
+    const v = try b.addVariable(.empty, .ptr, .default);
+    try v.setInitializer(a.toConst(&b), &b);
+    v.ptrConst(&b).global.setLinkage(.private, &b);
+    const named = try b.addVariable(try b.strtabString("named"), .ptr, .default);
+    try named.setInitializer(v.toConst(&b), &b);
+    const w = try b.addVariable(.empty, .ptr, .default);
+    try w.setInitializer(named.toConst(&b), &b);
+    w.ptrConst(&b).global.setLinkage(.internal, &b);
+
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.ret(try wip.load(.normal, .ptr, w.toValue(&b), .default, "loaded"));
+    try wip.finish();
+    return b;
+}
+
+/// `takeName` with an unnamed receiver (the case `gleamx_test.zig` pins):
+/// `receiver` takes `x`'s name, and `x` takes the unnamed id `receiver`
+/// released, which is lower than `other`'s although `x` prints after it.
+/// gleamx fix: that printed `@1` before `@0` ("global expected to be
+/// numbered '@2' or greater"); unnamed globals are now numbered in print
+/// order.
+pub fn globals_take_name_unnamed(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "globals_take_name_unnamed");
+    errdefer b.deinit();
+    const receiver = try b.addVariable(.empty, .i32, .default);
+    try receiver.setInitializer(try b.intConst(.i32, 1), &b);
+    const other = try b.addVariable(.empty, .i32, .default);
+    try other.setInitializer(try b.intConst(.i32, 2), &b);
+    other.ptrConst(&b).global.setLinkage(.private, &b);
+    const x = try b.addVariable(try b.strtabString("x"), .i32, .default);
+    try x.setInitializer(try b.intConst(.i32, 3), &b);
+    x.ptrConst(&b).global.setLinkage(.private, &b);
+    try receiver.ptrConst(&b).global.takeName(x.ptrConst(&b).global, &b);
     return b;
 }

@@ -10,7 +10,9 @@ Usage (from compiler-llvm-ir/):
 Each marker's line is mapped from the old copy of the file to the new one
 through the unchanged lines between them (difflib). A marker on a line that
 changed is reported and left alone; fix it by hand. Files missing from the old
-directory are skipped. Run `scripts/port_inventory.py` afterwards.
+directory are skipped. Run `scripts/port_inventory.py` afterwards, and
+`scripts/check_reference_citations.py --old /tmp/old` for the line citations
+in UPSTREAM.md.
 """
 
 import difflib

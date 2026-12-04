@@ -367,9 +367,9 @@ fn constants(gpa: std.mem.Allocator, target: *const std.Target) !void {
     try showConst(&b, "gep", gep);
     try showConst(&b, "gep-again", try b.gepConst(.normal, .i8, gc, null, &.{i64_1}));
     try showConst(&b, "gep-inbounds", try b.gepConst(.inbounds, .i8, gc, null, &.{i64_1}));
-    try showConst(&b, "gep-inrange", try b.gepConst(.normal, .i8, gc, 1, &.{i64_1}));
-    try showConst(&b, "gep-inrange-again", try b.gepConst(.normal, .i8, gc, 1, &.{i64_1}));
-    try showConst(&b, "gep-two", try b.gepConst(.inbounds, s_ty, gc, 0, &.{ i64_1, i32_1 }));
+    try showConst(&b, "gep-inrange", try b.gepConst(.normal, .i8, gc, .{ .start = -1, .end = 1 }, &.{i64_1}));
+    try showConst(&b, "gep-inrange-again", try b.gepConst(.normal, .i8, gc, .{ .start = -1, .end = 1 }, &.{i64_1}));
+    try showConst(&b, "gep-two", try b.gepConst(.inbounds, s_ty, gc, .{ .start = 0, .end = 4 }, &.{ i64_1, i32_1 }));
     try showConst(&b, "gep-as4", try b.gepConst(.normal, .i8, g4c, null, &.{i64_1}));
     const v2i64_ty = try b.vectorType(.normal, 2, .i64);
     const v2i64 = try b.vectorConst(v2i64_ty, &.{ i64_1, i64_2 });

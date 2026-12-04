@@ -455,6 +455,59 @@ fn globals_partition() {
     let v = var_init(&mut b, "partitioned", Type::I32, one);
     let part = b.string(b"part1");
     global_of(&mut b, v).ptr(&mut b).partition = part;
+
+    let two = b.int_const(Type::I64, 2);
+    let w = var_init(&mut b, "partitioned_tls", Type::I64, two);
+    w.set_thread_local(ThreadLocal::Initialexec, &mut b);
+    let section = b.string(b".tdata.p");
+    w.set_section(section, &mut b);
+    w.set_alignment(Alignment::from_byte_units(16), &mut b);
+    global_of(&mut b, w).set_visibility(Visibility::Hidden, &mut b);
+    let part = b.string(b"part \"two\"");
+    global_of(&mut b, w).ptr(&mut b).partition = part;
+
+    let ty = void_fn(&mut b);
+    let name = s(&mut b, "partitioned_decl");
+    let decl = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let part = b.string(b"part1");
+    decl.ptr_const(&b).global.ptr(&mut b).partition = part;
+
+    let ty = b.fn_type(Type::I32, &[], TypeFunctionKind::Normal);
+    let name = s(&mut b, "partitioned_def");
+    let def = b.add_function(ty, name, AddrSpace::DEFAULT);
+    let section = b.string(b".text.p");
+    def.set_section(section, &mut b);
+    def.set_alignment(Alignment::from_byte_units(16), &mut b);
+    def.ptr_const(&b).global.ptr(&mut b).partition = part;
+    let mut wip = WipFunction::init(
+        &mut b,
+        WipFunctionInitOptions {
+            function: def,
+            strip: false,
+        },
+    );
+    let entry = wip.block(0, b"entry");
+    wip.cursor = WipFunctionCursor {
+        block: entry,
+        instruction: 0,
+    };
+    let ptr = v.to_value(wip.builder);
+    let loaded = wip.load(
+        MemoryAccessKind::Normal,
+        Type::I32,
+        ptr,
+        Alignment::DEFAULT,
+        b"loaded",
+    );
+    wip.ret(loaded);
+    wip.finish();
+    wip.deinit();
+
+    let name = s(&mut b, "partitioned_alias");
+    let aliasee = v.to_const(&b);
+    let a = b.add_alias(name, Type::PTR, AddrSpace::DEFAULT, aliasee);
+    let part = b.string(b"partitioned");
+    a.ptr_const(&b).global.ptr(&mut b).partition = part;
     check("globals_partition", b);
 }
 
