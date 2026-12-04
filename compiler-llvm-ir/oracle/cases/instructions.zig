@@ -991,6 +991,45 @@ pub fn inst_phi_fast(gpa: Allocator) !Builder {
     return b;
 }
 
+/// A `phi` and an `openPhi` of `{ { i8 }, { i8 } }`, a struct that contains
+/// the same struct type twice. gleamx fix: `Type.isSized` never removed a
+/// struct from its `visited` set, so it called the second `{ i8 }` (and the
+/// pair) unsized, and `phi` and `openPhi` asserted on this valid type.
+pub fn inst_phi_repeated_struct(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_phi_repeated_struct");
+    errdefer b.deinit();
+    const inner = try b.structType(.normal, &.{.i8});
+    const pair = try b.structType(.normal, &.{ inner, inner });
+    const f = try b.addFunction(try b.fnType(pair, &.{ .i1, pair }, .normal), try b.strtabString("pick_pair"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    const entry = try wip.block(0, "entry");
+    const swap = try wip.block(1, "swap");
+    const join = try wip.block(2, "join");
+    const loop = try wip.block(1, "loop");
+    const exit = try wip.block(1, "exit");
+    wip.cursor = .{ .block = entry };
+    _ = try wip.brCond(wip.arg(0), swap, join, .none);
+    wip.cursor = .{ .block = swap };
+    const first = try wip.extractValue(wip.arg(1), &.{0}, "first");
+    const second = try wip.extractValue(wip.arg(1), &.{1}, "second");
+    const half = try wip.insertValue(wip.arg(1), second, &.{0}, "half");
+    const swapped = try wip.insertValue(half, first, &.{1}, "swapped");
+    _ = try wip.br(join);
+    wip.cursor = .{ .block = join };
+    const merged = try wip.phi(pair, "merged");
+    merged.finish(&.{ wip.arg(1), swapped }, &.{ entry, swap }, &wip);
+    _ = try wip.br(loop);
+    wip.cursor = .{ .block = loop };
+    const current = try wip.openPhi(pair, "current");
+    _ = try wip.brCond(wip.arg(0), loop, exit, .none);
+    try current.finishOpen(&.{ merged.toValue(), current.toValue() }, &.{ join, loop }, &wip);
+    wip.cursor = .{ .block = exit };
+    _ = try wip.ret(current.toValue());
+    try wip.finish();
+    return b;
+}
+
 /// Roc's open phis: `openPhi` in a block whose predecessors are not all
 /// known yet, completed with `WipPhi.finishOpen` (including a self edge).
 pub fn inst_open_phi(gpa: Allocator) !Builder {

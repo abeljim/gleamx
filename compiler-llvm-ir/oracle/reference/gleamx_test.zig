@@ -69,3 +69,23 @@ test "gleamx fix: print numbers unnamed globals in print order without renaming 
     try std.testing.expectEqual(@as(?u32, 1), anonId(late, &b));
     try std.testing.expectEqual(@as(usize, 0), b.print_global_slots.len);
 }
+
+// Mirrors `is_sized_visited_only_reports_recursion_as_unsized` in `src/builder/types.rs`.
+test "gleamx fix: isSized only reports a struct that contains itself as unsized" {
+    var b = try Builder.init(.{ .allocator = std.testing.allocator, .strip = true });
+    defer b.deinit();
+
+    const s = try b.structType(.normal, &.{.i8});
+    const pair = try b.structType(.normal, &.{ s, s });
+    try std.testing.expect(try pair.isSized(&b));
+    const named_pair = try b.opaqueType(try b.string("Pair"));
+    b.namedTypeSetBody(named_pair, pair);
+    try std.testing.expect(try (try b.structType(.@"packed", &.{ named_pair, s, pair })).isSized(&b));
+    try std.testing.expect(try (try b.arrayType(3, pair)).isSized(&b));
+
+    // A struct that contains itself is still unsized.
+    const recursive = try b.opaqueType(try b.string("Recursive"));
+    b.namedTypeSetBody(recursive, try b.structType(.normal, &.{ .i8, recursive }));
+    try std.testing.expect(!try recursive.isSized(&b));
+    try std.testing.expect(!try (try b.structType(.normal, &.{ s, recursive })).isSized(&b));
+}

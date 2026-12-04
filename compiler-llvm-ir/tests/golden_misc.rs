@@ -866,6 +866,289 @@ fn types_function() {
     check("types_function", b);
 }
 
+#[test]
+fn types_named_struct_later_fields() {
+    use ConstantGetElementPtrKind::{Inbounds, Normal};
+    use FunctionInstructionTag as T;
+    let mut b = init("types_named_struct_later_fields");
+    let normal = TypeStructureKind::Normal;
+    let name = b.string(b"Record");
+    let record = b.opaque_type(name);
+    let name = b.string(b"Later");
+    let later = b.opaque_type(name);
+    // Types interned between `%Record` and its last fields.
+    let int40 = b.int_type(40);
+    let shorts = b.array_type(4, Type::I16);
+    let floats = b.vector_type(TypeVectorKind::Normal, 2, Type::FLOAT);
+    let asm_ty = b.fn_type(Type::VOID, &[int40], TypeFunctionKind::Normal);
+    let sink_ty = b.fn_type(Type::VOID, &[Type::I32], TypeFunctionKind::Vararg);
+    let take_ty = b.fn_type(Type::VOID, &[Type::PTR], TypeFunctionKind::Normal);
+    let uses_ty = b.fn_type(
+        int40,
+        &[int40, Type::PTR, Type::I1],
+        TypeFunctionKind::Normal,
+    );
+    // The last fields.
+    let int48 = b.int_type(48);
+    let longs = b.array_type(3, Type::I64);
+    let inner = b.struct_type(normal, &[Type::I8, longs]);
+    let laters = b.array_type(2, later);
+    let body = b.struct_type(normal, &[int48, shorts, floats, inner, laters]);
+    b.named_type_set_body(record, body);
+    let int24 = b.int_type(24);
+    let body = b.struct_type(TypeStructureKind::Packed, &[int24, Type::I8]);
+    b.named_type_set_body(later, body);
+
+    let a_record = add_var(&mut b, "a_record", record);
+    let zero = b.zero_init_const(record);
+    a_record.set_initializer(zero, &mut b);
+    let part = b.string(b"records");
+    global_of(&b, a_record).ptr(&mut b).partition = part;
+    let elem = add_var(&mut b, "later_elem", Type::PTR);
+    let base = a_record.to_const(&b);
+    let indices = [
+        b.int_const(Type::I64, 0),
+        b.int_const(Type::I32, 4),
+        b.int_const(Type::I64, 1),
+    ];
+    let c = b.gep_const(Inbounds, record, base, None, &indices);
+    elem.set_initializer(c, &mut b);
+
+    let sink = add_fn(&mut b, sink_ty, "sink");
+    let take = add_fn(&mut b, take_ty, "take_record");
+    let byval_attrs = fn_attrs(&mut b, &[&[], &[], &[Attribute::Byval(record)]]);
+    take.set_attributes(byval_attrs, &mut b);
+
+    let f = add_fn(&mut b, uses_ty, "uses_record");
+    let mut wip = wip_init(&mut b, f);
+    let entry = wip.block(0, b"entry");
+    let one = wip.block(1, b"one");
+    let join = wip.block(2, b"join");
+    wip.cursor = at(entry);
+    let slot = wip.alloca(
+        FunctionInstructionAllocaKind::Normal,
+        record,
+        Value::NONE,
+        Alignment::from_byte_units(8),
+        AddrSpace::DEFAULT,
+        b"slot",
+    );
+    let indices = [
+        wip.builder.int_value(Type::I64, 0),
+        wip.builder.int_value(Type::I32, 1),
+    ];
+    let field = wip.gep(Inbounds, record, slot, &indices, b"field");
+    let arr = wip.load(
+        MemoryAccessKind::Normal,
+        shorts,
+        field,
+        Alignment::from_byte_units(2),
+        b"arr",
+    );
+    let wide = wip.load(
+        MemoryAccessKind::Normal,
+        int48,
+        slot,
+        Alignment::from_byte_units(8),
+        b"wide",
+    );
+    let narrow = wip.cast(T::Trunc, wide, int40, b"narrow");
+    let take_value = take.to_value(wip.builder);
+    wip.call(
+        FunctionInstructionCallKind::Normal,
+        CallConv::CCC,
+        byval_attrs,
+        take_ty,
+        take_value,
+        &[slot],
+        b"",
+    );
+    let assembly = wip.builder.string(b"");
+    let constraints = wip.builder.string(b"r");
+    let asm_value = wip.builder.asm_value(
+        asm_ty,
+        ConstantAssemblyInfo {
+            sideeffect: true,
+            alignstack: false,
+            inteldialect: false,
+            unwind: false,
+        },
+        assembly,
+        constraints,
+    );
+    let a0 = wip.arg(0);
+    wip.call(
+        FunctionInstructionCallKind::Normal,
+        CallConv::CCC,
+        FunctionAttributes::NONE,
+        asm_ty,
+        asm_value,
+        &[a0],
+        b"",
+    );
+    let mut sw = wip.switch(wide, join, 1, FunctionInstructionBrCondWeights::NONE);
+    let c = wip.builder.int_const(int48, 1);
+    sw.add_case(c, one, &mut wip);
+    sw.finish(&mut wip);
+    wip.cursor = at(one);
+    let seven = wip.builder.int_value(Type::I16, 7);
+    let changed = wip.insert_value(arr, seven, &[1], b"changed");
+    wip.br(join);
+    wip.cursor = at(join);
+    let merged = wip.phi(shorts, b"merged");
+    merged.finish(&[arr, changed], &[entry, one], &mut wip);
+    wip.extract_value(merged.to_value(), &[2], b"third");
+    wip.ret(narrow);
+    // Forward references: `uses` is laid out before `defs`.
+    let uses = wip.block(0, b"uses");
+    let defs = wip.block(0, b"defs");
+    wip.cursor = at(defs);
+    let eight = wip.builder.int_value(Type::I64, 8);
+    let a1 = wip.arg(1);
+    let late_ptr = wip.gep(Normal, Type::I8, a1, &[eight], b"late_ptr");
+    let late_wide = wip.load(
+        MemoryAccessKind::Normal,
+        int48,
+        late_ptr,
+        Alignment::from_byte_units(8),
+        b"late_wide",
+    );
+    let late_narrow = wip.cast(T::Trunc, late_wide, int40, b"late_narrow");
+    let late_arr = wip.load(
+        MemoryAccessKind::Normal,
+        shorts,
+        late_ptr,
+        Alignment::from_byte_units(2),
+        b"late_arr",
+    );
+    wip.unreachable();
+    wip.cursor = at(uses);
+    let indices = [
+        wip.builder.int_value(Type::I64, 0),
+        wip.builder.int_value(Type::I32, 2),
+    ];
+    wip.gep(Inbounds, record, late_ptr, &indices, b"fwd_field");
+    let int64 = wip.builder.int_type(64);
+    wip.cast(T::Zext, late_wide, int64, b"fwd_zext");
+    wip.extract_value(late_arr, &[0], b"fwd_first");
+    let zero = wip.builder.int_value(Type::I32, 0);
+    let sink_value = sink.to_value(wip.builder);
+    wip.call(
+        FunctionInstructionCallKind::Normal,
+        CallConv::CCC,
+        FunctionAttributes::NONE,
+        sink_ty,
+        sink_value,
+        &[zero, late_narrow],
+        b"",
+    );
+    wip.unreachable();
+    wip.finish();
+    wip.deinit();
+    check("types_named_struct_later_fields", b);
+}
+
+#[test]
+fn types_named_struct_self_referential() {
+    let mut b = init("types_named_struct_self_referential");
+    let name = b.string(b"Node");
+    let node = b.opaque_type(name);
+    let children = b.array_type(2, Type::PTR);
+    let parent = b.struct_type(TypeStructureKind::Normal, &[Type::PTR, Type::I32]);
+    let body = b.struct_type(
+        TypeStructureKind::Normal,
+        &[Type::I64, Type::PTR, children, parent],
+    );
+    b.named_type_set_body(node, body);
+    add_var(&mut b, "head", node);
+    let ty = b.fn_type(Type::I64, &[Type::PTR], TypeFunctionKind::Normal);
+    let f = add_fn(&mut b, ty, "next_value");
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let inbounds = ConstantGetElementPtrKind::Inbounds;
+    let indices = [
+        wip.builder.int_value(Type::I64, 0),
+        wip.builder.int_value(Type::I32, 1),
+    ];
+    let a0 = wip.arg(0);
+    let next_field = wip.gep(inbounds, node, a0, &indices, b"next_field");
+    let next = wip.load(
+        MemoryAccessKind::Normal,
+        Type::PTR,
+        next_field,
+        Alignment::from_byte_units(8),
+        b"next",
+    );
+    let indices = [
+        wip.builder.int_value(Type::I64, 0),
+        wip.builder.int_value(Type::I32, 0),
+    ];
+    let value_field = wip.gep(inbounds, node, next, &indices, b"value_field");
+    let value = wip.load(
+        MemoryAccessKind::Normal,
+        Type::I64,
+        value_field,
+        Alignment::from_byte_units(8),
+        b"value",
+    );
+    wip.ret(value);
+    wip.finish();
+    wip.deinit();
+    check("types_named_struct_self_referential", b);
+}
+
+#[test]
+fn types_named_struct_mutually_recursive() {
+    let mut b = init("types_named_struct_mutually_recursive");
+    let normal = TypeStructureKind::Normal;
+    let name = b.string(b"Tree");
+    let tree = b.opaque_type(name);
+    let name = b.string(b"Forest");
+    let forest = b.opaque_type(name);
+    let forests = b.array_type(2, forest);
+    let body = b.struct_type(normal, &[Type::I64, forest, forests]);
+    b.named_type_set_body(tree, body);
+    let more = b.array_type(4, Type::PTR);
+    let body = b.struct_type(normal, &[Type::PTR, more, Type::I32]);
+    b.named_type_set_body(forest, body);
+    add_var(&mut b, "root", tree);
+    let ty = b.fn_type(Type::I64, &[Type::PTR], TypeFunctionKind::Normal);
+    let f = add_fn(&mut b, ty, "first_child_value");
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let indices = [
+        wip.builder.int_value(Type::I64, 0),
+        wip.builder.int_value(Type::I32, 1),
+        wip.builder.int_value(Type::I32, 0),
+    ];
+    let a0 = wip.arg(0);
+    let first_field = wip.gep(
+        ConstantGetElementPtrKind::Inbounds,
+        tree,
+        a0,
+        &indices,
+        b"first_field",
+    );
+    let first = wip.load(
+        MemoryAccessKind::Normal,
+        Type::PTR,
+        first_field,
+        Alignment::from_byte_units(8),
+        b"first",
+    );
+    let value = wip.load(
+        MemoryAccessKind::Normal,
+        Type::I64,
+        first,
+        Alignment::from_byte_units(8),
+        b"value",
+    );
+    wip.ret(value);
+    wip.finish();
+    wip.deinit();
+    check("types_named_struct_mutually_recursive", b);
+}
+
 /// The size and alignment query results `layoutGlobal` records:
 /// `{ bits, bits scalable, storeSize, allocSize, abi align, pref align, isSized }`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

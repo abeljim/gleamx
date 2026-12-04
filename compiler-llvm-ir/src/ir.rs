@@ -2541,7 +2541,6 @@ crate::abbrev! {
 }
 
 crate::impl_abbrev_value_identity!(
-    Type,
     Linkage,
     CallConv,
     AddrSpace,

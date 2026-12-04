@@ -1461,6 +1461,45 @@ fn inst_phi_fast() {
 }
 
 #[test]
+fn inst_phi_repeated_struct() {
+    let mut b = init("inst_phi_repeated_struct");
+    let inner = b.struct_type(TypeStructureKind::Normal, &[Type::I8]);
+    let pair = b.struct_type(TypeStructureKind::Normal, &[inner, inner]);
+    let f = add_normal_fn(&mut b, pair, &[Type::I1, pair], "pick_pair");
+    let mut wip = wip_init(&mut b, f);
+    let entry = wip.block(0, b"entry");
+    let swap = wip.block(1, b"swap");
+    let join = wip.block(2, b"join");
+    let loop_ = wip.block(1, b"loop");
+    let exit = wip.block(1, b"exit");
+    wip.cursor = at(entry);
+    let (a0, a1) = (wip.arg(0), wip.arg(1));
+    wip.br_cond(a0, swap, join, WipFunctionBrCondWeights::None);
+    wip.cursor = at(swap);
+    let first = wip.extract_value(a1, &[0], b"first");
+    let second = wip.extract_value(a1, &[1], b"second");
+    let half = wip.insert_value(a1, second, &[0], b"half");
+    let swapped = wip.insert_value(half, first, &[1], b"swapped");
+    wip.br(join);
+    wip.cursor = at(join);
+    let merged = wip.phi(pair, b"merged");
+    merged.finish(&[a1, swapped], &[entry, swap], &mut wip);
+    wip.br(loop_);
+    wip.cursor = at(loop_);
+    let current = wip.open_phi(pair, b"current");
+    wip.br_cond(a0, loop_, exit, WipFunctionBrCondWeights::None);
+    current.finish_open(
+        &[merged.to_value(), current.to_value()],
+        &[join, loop_],
+        &mut wip,
+    );
+    wip.cursor = at(exit);
+    wip.ret(current.to_value());
+    finish(wip);
+    check("inst_phi_repeated_struct", b);
+}
+
+#[test]
 fn inst_select() {
     use FastMathKind::{Fast, Normal};
     let mut b = init("inst_select");

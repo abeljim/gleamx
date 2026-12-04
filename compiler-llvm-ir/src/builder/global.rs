@@ -1107,7 +1107,7 @@ impl GlobalIndex {
 
     /// gleamx fix: gives a named global the next unnamed id, as `addGlobal`
     /// does for `.empty`. Unnamed globals keep their id.
-    // zig: reference/Builder.zig:3778 makeAnonAssumeCapacity (gleamx fix)
+    // zig: reference/Builder.zig:3783 makeAnonAssumeCapacity (gleamx fix)
     pub(crate) fn make_anon_assume_capacity(self, builder: &mut Builder) {
         if self.name(builder).is_anon() {
             return;
@@ -1208,7 +1208,7 @@ pub struct Variable {
     pub mutability: Mutability,
     pub init: Constant,
     pub section: String,
-    // zig: reference/Builder.zig:3850 Variable.comdat (Roc addition)
+    // zig: reference/Builder.zig:3855 Variable.comdat (Roc addition)
     pub comdat: ComdatIndex,
     pub alignment: Alignment,
 }
@@ -1307,7 +1307,7 @@ impl VariableIndex {
         self.ptr_const(builder).global.get_debug_metadata(builder)
     }
 
-    // zig: reference/Builder.zig:3927 setComdat (Roc addition)
+    // zig: reference/Builder.zig:3932 setComdat (Roc addition)
     pub fn set_comdat(self, comdat: ComdatIndex, builder: &mut Builder) {
         self.ptr(builder).comdat = comdat;
     }
@@ -1315,7 +1315,7 @@ impl VariableIndex {
 
 /// A COMDAT group: the linker keeps one group per name across all objects and
 /// discards the sections of every other group with that name.
-// zig: reference/Builder.zig:3935 Comdat (Roc addition)
+// zig: reference/Builder.zig:3940 Comdat (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Comdat {
     pub name: StrtabString,
@@ -1324,7 +1324,7 @@ pub struct Comdat {
 
 crate::zig_enum! {
     /// `Comdat.SelectionKind`.
-    // zig: reference/Builder.zig:3939 Comdat.SelectionKind (Roc addition)
+    // zig: reference/Builder.zig:3944 Comdat.SelectionKind (Roc addition)
     pub enum ComdatSelectionKind: u8, bits = 3 {
         Any = 1 => "any",
         Exactmatch = 2 => "exactmatch",
@@ -1335,7 +1335,7 @@ crate::zig_enum! {
 }
 
 /// `Comdat.Index`: an index into `Builder.comdats`.
-// zig: reference/Builder.zig:3947 Comdat.Index (Roc addition)
+// zig: reference/Builder.zig:3952 Comdat.Index (Roc addition)
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(transparent)]
 pub struct ComdatIndex(pub u32);
@@ -1343,7 +1343,7 @@ pub struct ComdatIndex(pub u32);
 impl ComdatIndex {
     pub const NONE: ComdatIndex = ComdatIndex(u32::MAX);
 
-    // zig: reference/Builder.zig:3951 ptrConst (Roc addition)
+    // zig: reference/Builder.zig:3956 ptrConst (Roc addition)
     pub fn ptr_const(self, builder: &Builder) -> &Comdat {
         &builder.comdats[self.0 as usize]
     }
@@ -1542,7 +1542,7 @@ impl Builder {
     }
 
     /// Adds a COMDAT group to the module.
-    // zig: reference/Builder.zig:11100 addComdat (Roc addition)
+    // zig: reference/Builder.zig:11105 addComdat (Roc addition)
     pub fn add_comdat(
         &mut self,
         name: StrtabString,

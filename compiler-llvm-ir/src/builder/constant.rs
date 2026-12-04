@@ -272,7 +272,7 @@ crate::extra_data! {
 
 impl ConstantGetElementPtr {
     /// gleamx fix: the `inrange` of the constant at `data`, if any.
-    // zig: reference/Builder.zig:9174 inRange (gleamx fix)
+    // zig: reference/Builder.zig:9179 inRange (gleamx fix)
     pub fn in_range(
         data: ConstantItemExtraIndex,
         builder: &Builder,
@@ -306,7 +306,7 @@ crate::zig_enum! {
 /// `inrange` operand, which LLVM 22 cannot express), and emitted nothing.
 /// The fixed reference has no `InRangeIndex`; this type replaces it.
 // zig: Builder.zig:8635 InRangeIndex
-// zig: reference/Builder.zig:9151 InRange (gleamx fix)
+// zig: reference/Builder.zig:9156 InRange (gleamx fix)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ConstantGetElementPtrInRange {
     pub start: i64,
@@ -317,7 +317,7 @@ impl ConstantGetElementPtrInRange {
     /// `words_len`.
     pub const WORDS_LEN: usize = 4;
 
-    // zig: reference/Builder.zig:9157 toWords (gleamx fix)
+    // zig: reference/Builder.zig:9162 toWords (gleamx fix)
     pub(crate) fn to_words(self) -> [u32; Self::WORDS_LEN] {
         let start = self.start as u64;
         let end = self.end as u64;
@@ -329,7 +329,7 @@ impl ConstantGetElementPtrInRange {
         ]
     }
 
-    // zig: reference/Builder.zig:9163 fromWords (gleamx fix)
+    // zig: reference/Builder.zig:9168 fromWords (gleamx fix)
     pub(crate) fn from_words(words: &[u32]) -> Self {
         ConstantGetElementPtrInRange {
             start: (words[0] as u64 | (words[1] as u64) << 32) as i64,
@@ -1285,7 +1285,7 @@ impl Builder {
             Type::DOUBLE => self.double_const(f64::from_bits(0x7ff8_0000_0000_0000)),
             Type::FP128 => self.fp128_const(0x7fff_8000_0000_0000_0000_0000_0000_0000),
             Type::X86_FP80 => self.x86_fp80_const(0x7fff_c000_0000_0000_0000),
-            // zig: reference/Builder.zig:11262 nanConst (Roc addition: both halves NaN)
+            // zig: reference/Builder.zig:11267 nanConst (Roc addition: both halves NaN)
             Type::PPC_FP128 => self.ppc_fp128_const([f64::from_bits(0x7ff8_0000_0000_0000); 2]),
             _ => unreachable!(),
         }

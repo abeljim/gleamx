@@ -33,12 +33,12 @@ pub struct WipFunction<'a> {
     /// Fixed entry allocations in creation order. Materialized as a single
     /// reversed prefix so repeated prepend operations do not move the body.
     /// Zig default: empty.
-    // zig: reference/Builder.zig:6720 WipFunction.entry_allocas (Roc addition)
+    // zig: reference/Builder.zig:6725 WipFunction.entry_allocas (Roc addition)
     pub entry_allocas: Vec<FunctionInstructionIndex>,
     /// Words of `extra` that no instruction refers to any more: the
     /// placeholder records of open phis that `WipPhi.finishOpen` replaced.
     /// Zig default: `0`.
-    // zig: reference/Builder.zig:6723 WipFunction.abandoned_extra_len (Roc addition)
+    // zig: reference/Builder.zig:6728 WipFunction.abandoned_extra_len (Roc addition)
     pub abandoned_extra_len: u32,
 }
 
@@ -186,7 +186,7 @@ impl WipFunctionWipPhi {
     /// Finish a phi made by `openPhi`: its block's final incoming count
     /// becomes the number of edges given, which must equal the branches
     /// into it.
-    // zig: reference/Builder.zig:7594 finishOpen (Roc addition)
+    // zig: reference/Builder.zig:7599 finishOpen (Roc addition)
     pub fn finish_open(
         self,
         vals: &[Value],
@@ -519,7 +519,7 @@ impl<'a> WipFunction<'a> {
 
     /// gleamx fix: `freeze`, which upstream lacks: `val` with any undef or
     /// poison replaced by an arbitrary fixed value of its type.
-    // zig: reference/Builder.zig:6956 freeze (gleamx fix)
+    // zig: reference/Builder.zig:6961 freeze (gleamx fix)
     pub fn freeze(&mut self, val: Value, name: &[u8]) -> Value {
         self.ensure_unused_extra_capacity::<NoExtra>(1, 0);
         let instruction = self.add_inst(
@@ -646,7 +646,7 @@ impl<'a> WipFunction<'a> {
 
     // zig: Builder.zig:6802 shuffleVector
     pub fn shuffle_vector(&mut self, lhs: Value, rhs: Value, mask: Value, name: &[u8]) -> Value {
-        // zig: reference/Builder.zig:7082 shuffleVector (Roc addition)
+        // zig: reference/Builder.zig:7087 shuffleVector (Roc addition)
         let lhs_ty = lhs.type_of_wip(self);
         let rhs_ty = rhs.type_of_wip(self);
         let mask_ty = mask.type_of_wip(self);
@@ -778,7 +778,7 @@ impl<'a> WipFunction<'a> {
     /// value works. The port passes `.system`.
     /// Prepend a fixed allocation to the function entry, deferring the list
     /// movement until finalization. The returned value is immediately usable.
-    // zig: reference/Builder.zig:7203 allocaInEntry (Roc addition)
+    // zig: reference/Builder.zig:7208 allocaInEntry (Roc addition)
     pub fn alloca_in_entry(
         &mut self,
         ty: Type,
@@ -809,7 +809,7 @@ impl<'a> WipFunction<'a> {
         result
     }
 
-    // zig: reference/Builder.zig:7222 flushEntryAllocas (Roc addition)
+    // zig: reference/Builder.zig:7227 flushEntryAllocas (Roc addition)
     pub fn flush_entry_allocas(&mut self) {
         let count = self.entry_allocas.len();
         if count == 0 {
@@ -1256,7 +1256,7 @@ impl<'a> WipFunction<'a> {
     /// incoming edges are supplied by `WipPhi.finishOpen` once every branch
     /// into the block has been emitted, and the block's declared incoming
     /// count is not consulted until then.
-    // zig: reference/Builder.zig:7627 openPhi (Roc addition)
+    // zig: reference/Builder.zig:7632 openPhi (Roc addition)
     pub fn open_phi(&mut self, ty: Type, name: &[u8]) -> WipFunctionWipPhi {
         assert!(ty.is_sized(self.builder));
         self.ensure_unused_extra_capacity::<FunctionInstructionPhi>(1, 0);
@@ -1316,7 +1316,7 @@ impl<'a> WipFunction<'a> {
             args,
             name,
             false,
-            // zig: reference/Builder.zig:7661 call (Roc addition)
+            // zig: reference/Builder.zig:7666 call (Roc addition)
             false,
         )
     }
@@ -1333,7 +1333,7 @@ impl<'a> WipFunction<'a> {
         args: &[Value],
         name: &[u8],
         has_op_bundle_cold: bool,
-        // zig: reference/Builder.zig:7674 callInner (Roc addition)
+        // zig: reference/Builder.zig:7679 callInner (Roc addition)
         force_debug_location: bool,
     ) -> Value {
         let ret_ty = ty.function_return(self.builder);
@@ -1421,7 +1421,7 @@ impl<'a> WipFunction<'a> {
         let intrinsic = self.builder.get_intrinsic(id, overload);
         let ty = intrinsic.type_of(self.builder);
         let callee = intrinsic.to_value(self.builder);
-        // zig: reference/Builder.zig:7740 callIntrinsic (Roc addition)
+        // zig: reference/Builder.zig:7745 callIntrinsic (Roc addition)
         self.call_inner(
             fast.to_call_kind(),
             CallConv::DEFAULT,
@@ -1455,7 +1455,7 @@ impl<'a> WipFunction<'a> {
             &[cond],
             b"",
             true,
-            // zig: reference/Builder.zig:7767 callIntrinsicAssumeCold (Roc addition)
+            // zig: reference/Builder.zig:7772 callIntrinsicAssumeCold (Roc addition)
             false,
         )
     }
@@ -1646,7 +1646,7 @@ impl<'a> WipFunction<'a> {
     }
 
     /// The successor `index` of `block`'s terminator, or null past the last.
-    // zig: reference/Builder.zig:7883 blockSuccessor (Roc addition)
+    // zig: reference/Builder.zig:7888 blockSuccessor (Roc addition)
     fn block_successor(
         &self,
         from: WipFunctionBlockIndex,
@@ -1710,7 +1710,7 @@ impl<'a> WipFunction<'a> {
     /// encodes an operand by its distance back from its use, which needs an
     /// instruction's operands, apart from a phi's, defined before it in
     /// layout order, and a definition dominates its uses.
-    // zig: reference/Builder.zig:7919 layoutBlocksInReversePostorder (Roc addition)
+    // zig: reference/Builder.zig:7924 layoutBlocksInReversePostorder (Roc addition)
     fn layout_blocks_in_reverse_postorder(&mut self) {
         struct Frame {
             block: WipFunctionBlockIndex,
@@ -1829,7 +1829,7 @@ impl<'a> WipFunction<'a> {
     pub fn finish(&mut self) {
         use FunctionInstructionTag as T;
 
-        // zig: reference/Builder.zig:8010 finish (Roc addition)
+        // zig: reference/Builder.zig:8015 finish (Roc addition)
         self.flush_entry_allocas();
         self.layout_blocks_in_reverse_postorder();
         let params_len = self
@@ -1859,7 +1859,7 @@ impl<'a> WipFunction<'a> {
 
         let mut debug_values = vec![FunctionInstructionIndex(0); self.debug_values.len()];
 
-        // zig: reference/Builder.zig:8097 finish (Roc addition)
+        // zig: reference/Builder.zig:8102 finish (Roc addition)
         let mut wip_extra = WipFunctionFinishWipExtra {
             index: 0,
             items: vec![0; self.extra.len() - self.abandoned_extra_len as usize],
@@ -2284,7 +2284,7 @@ impl<'a> WipFunction<'a> {
     /// Frees the function's working state (Zig then sets `self.* = undefined`).
     // zig: Builder.zig:8052 deinit
     pub fn deinit(&mut self) {
-        // zig: reference/Builder.zig:8546 deinit (Roc addition)
+        // zig: reference/Builder.zig:8551 deinit (Roc addition)
         self.entry_allocas = Vec::new();
         self.extra = Vec::new();
         self.debug_values = IndexMap::new();
@@ -2427,11 +2427,11 @@ impl<'a> WipFunction<'a> {
         name: Option<&[u8]>,
         instruction: WipFunctionInstruction,
     ) -> FunctionInstructionIndex {
-        // zig: reference/Builder.zig:8687 addInst (Roc addition)
+        // zig: reference/Builder.zig:8692 addInst (Roc addition)
         self.add_inst_inner(name, instruction, false)
     }
 
-    // zig: reference/Builder.zig:8690 addInstInner (Roc addition)
+    // zig: reference/Builder.zig:8695 addInstInner (Roc addition)
     fn add_inst_inner(
         &mut self,
         name: Option<&[u8]>,
@@ -2500,7 +2500,7 @@ impl<'a> WipFunction<'a> {
     }
 
     // zig: Builder.zig:8301 extraData
-    // zig: reference/Builder.zig:8805 extraData (Roc addition: `pub`)
+    // zig: reference/Builder.zig:8810 extraData (Roc addition: `pub`)
     pub fn extra_data<T: ExtraData>(&self, index: FunctionInstructionExtraIndex) -> T {
         self.extra_data_trail::<T>(index).data
     }

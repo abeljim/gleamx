@@ -19,7 +19,7 @@ Do not edit by hand.
 | `bitcode_writer.zig` | 25 | 0 | 1 | 3 | 0 | 0 |
 | **total** | 610 | 0 | 82 | 633 | 0 | 0 |
 
-Roc additions and gleamx fixes (`oracle/reference/`, see `UPSTREAM.md`): 39 reference-only fns ported, 0 missing, 2 local; 11 reference-only decls ported, 0 to check; 40 marked hunks in upstream items.
+Roc additions and gleamx fixes (`oracle/reference/`, see `UPSTREAM.md`): 43 reference-only fns ported, 0 missing, 2 local; 11 reference-only decls ported, 0 to check; 41 marked hunks in upstream items.
 
 Cross-check: `fn` declarations found by `grep` in the Zig sources: `Builder.zig` 666, `ir.zig` 0, `bitcode_writer.zig` 26 (total 692); fns ported + stubbed + local: 692.
 
@@ -29,58 +29,62 @@ Fns and decls only the reference has (line numbers in `oracle/reference/`):
 
 | File | Line | Zig name | Kind | Rust path | Status |
 |---|---|---|---|---|---|
-| `reference/Builder.zig` | 2582 | `Attribute.Captures.toLlvm` | fn | `AttributeCaptures::to_llvm` | ported |
-| `reference/Builder.zig` | 2602 | `Attribute.Captures.Components.toLlvm` | fn | `AttributeCapturesComponents::to_llvm` | ported |
-| `reference/Builder.zig` | 2610 | `Attribute.Captures.Components.format` | fn | `AttributeCapturesComponents::format` | ported |
-| `reference/Builder.zig` | 2628 | `Attribute.Initializes` | type | `AttributeInitializes` | ported |
-| `reference/Builder.zig` | 2631 | `Attribute.Initializes.len` | fn | `AttributeInitializes::len` | ported |
-| `reference/Builder.zig` | 2635 | `Attribute.Initializes.get` | fn | `AttributeInitializes::get` | ported |
-| `reference/Builder.zig` | 2643 | `Attribute.Initializes.words` | fn | `AttributeInitializes::words` | ported |
-| `reference/Builder.zig` | 2651 | `Attribute.RangeBound` | type | `AttributeRangeBound` | ported |
-| `reference/Builder.zig` | 2653 | `Attribute.rangeBound` | fn | `Attribute::range_bound` | ported |
-| `reference/Builder.zig` | 2710 | `Attribute.Memory.toLlvm` | fn | `AttributeMemory::to_llvm` | ported |
-| `reference/Builder.zig` | 3778 | `Global.Index.makeAnonAssumeCapacity` | fn | `GlobalIndex::make_anon_assume_capacity` | ported |
-| `reference/Builder.zig` | 3927 | `Variable.Index.setComdat` | fn | `VariableIndex::set_comdat` | ported |
-| `reference/Builder.zig` | 3935 | `Comdat` | type | `Comdat` | ported |
-| `reference/Builder.zig` | 3939 | `Comdat.SelectionKind` | type | `ComdatSelectionKind` | ported |
-| `reference/Builder.zig` | 3947 | `Comdat.Index` | type | `ComdatIndex` | ported |
-| `reference/Builder.zig` | 3951 | `Comdat.Index.ptrConst` | fn | `ComdatIndex::ptr_const` | ported |
-| `reference/Builder.zig` | 5606 | `Function.Index.setComdat` | fn | `FunctionIndex::set_comdat` | ported |
-| `reference/Builder.zig` | 6956 | `WipFunction.freeze` | fn | `WipFunction::freeze` | ported |
-| `reference/Builder.zig` | 7203 | `WipFunction.allocaInEntry` | fn | `WipFunction::alloca_in_entry` | ported |
-| `reference/Builder.zig` | 7222 | `WipFunction.flushEntryAllocas` | fn | `WipFunction::flush_entry_allocas` | ported |
-| `reference/Builder.zig` | 7594 | `WipFunction.WipPhi.finishOpen` | fn | `WipFunctionWipPhi::finish_open` | ported |
-| `reference/Builder.zig` | 7627 | `WipFunction.openPhi` | fn | `WipFunction::open_phi` | ported |
-| `reference/Builder.zig` | 7883 | `WipFunction.blockSuccessor` | fn | `WipFunction::block_successor` | ported |
-| `reference/Builder.zig` | 7919 | `WipFunction.layoutBlocksInReversePostorder` | fn | `WipFunction::layout_blocks_in_reverse_postorder` | ported |
-| `reference/Builder.zig` | 8690 | `WipFunction.addInstInner` | fn | `WipFunction::add_inst_inner` | ported |
-| `reference/Builder.zig` | 9151 | `Constant.GetElementPtr.InRange` | type | `ConstantGetElementPtrInRange` | ported |
-| `reference/Builder.zig` | 9155 | `Constant.GetElementPtr.InRange.words_len` | const | `ConstantGetElementPtrInRange::WORDS_LEN` | ported |
-| `reference/Builder.zig` | 9157 | `Constant.GetElementPtr.InRange.toWords` | fn | `ConstantGetElementPtrInRange::to_words` | ported |
-| `reference/Builder.zig` | 9163 | `Constant.GetElementPtr.InRange.fromWords` | fn | `ConstantGetElementPtrInRange::from_words` | ported |
-| `reference/Builder.zig` | 9174 | `Constant.GetElementPtr.inRange` | fn | `ConstantGetElementPtr::in_range` | ported |
-| `reference/Builder.zig` | 10934 | `initializesRanges` | fn | `Builder::initializes_ranges` | ported |
-| `reference/Builder.zig` | 11100 | `addComdat` | fn | `Builder::add_comdat` | ported |
-| `reference/Builder.zig` | 12726 | `numberUnnamedGlobals` | fn | `Builder::number_unnamed_globals` | ported |
-| `reference/Builder.zig` | 12756 | `numberUnnamedGlobal` | fn | `Builder::number_unnamed_global` | ported |
-| `reference/Builder.zig` | 12763 | `printComdat` | fn | `Builder::print_comdat` | ported |
-| `reference/Builder.zig` | 12791 | `printMetadataIdentifier` | fn | `Builder::print_metadata_identifier` | ported |
-| `reference/Builder.zig` | 15401 | `comdatId` | fn | `Builder::comdat_id` | ported |
-| `reference/Builder.zig` | 15406 | `emitSignedInt64` | fn | `emit_signed_int64` | ported |
-| `reference/Builder.zig` | 15414 | `appendConstantRange` | fn | `Builder::append_constant_range` | ported |
-| `reference/Builder.zig` | 15434 | `appendInRange` | fn | `Builder::append_in_range` | ported |
-| `reference/Builder.zig` | 15455 | `appendConstantRangeWords` | fn | `Builder::append_constant_range_words` | ported |
-| `reference/Builder.zig` | 15484 | `partitionStrtab` | fn | `Builder::partition_strtab` | ported |
-| `reference/Builder.zig` | 15493 | `abbrevOperands` | fn | `abbrev_operands` | ported |
-| `reference/Builder.zig` | 15522 | `pushValueAndType` | fn | `push_value_and_type` | ported |
-| `reference/Builder.zig` | 15541 | `writeFunctionRecord` | fn | `write_function_record` | ported |
-| `reference/Builder.zig` | 15568 | `writeCallRecord` | fn | `write_call_record` | ported |
-| `reference/Builder.zig` | 17100 | `FunctionAdapter.isForwardReference` | fn |  | in body of `toBitcode` |
-| `reference/Builder.zig` | 17105 | `FunctionAdapter.hasForwardReference` | fn |  | in body of `toBitcode` |
+| `reference/Builder.zig` | 2587 | `Attribute.Captures.toLlvm` | fn | `AttributeCaptures::to_llvm` | ported |
+| `reference/Builder.zig` | 2607 | `Attribute.Captures.Components.toLlvm` | fn | `AttributeCapturesComponents::to_llvm` | ported |
+| `reference/Builder.zig` | 2615 | `Attribute.Captures.Components.format` | fn | `AttributeCapturesComponents::format` | ported |
+| `reference/Builder.zig` | 2633 | `Attribute.Initializes` | type | `AttributeInitializes` | ported |
+| `reference/Builder.zig` | 2636 | `Attribute.Initializes.len` | fn | `AttributeInitializes::len` | ported |
+| `reference/Builder.zig` | 2640 | `Attribute.Initializes.get` | fn | `AttributeInitializes::get` | ported |
+| `reference/Builder.zig` | 2648 | `Attribute.Initializes.words` | fn | `AttributeInitializes::words` | ported |
+| `reference/Builder.zig` | 2656 | `Attribute.RangeBound` | type | `AttributeRangeBound` | ported |
+| `reference/Builder.zig` | 2658 | `Attribute.rangeBound` | fn | `Attribute::range_bound` | ported |
+| `reference/Builder.zig` | 2715 | `Attribute.Memory.toLlvm` | fn | `AttributeMemory::to_llvm` | ported |
+| `reference/Builder.zig` | 3783 | `Global.Index.makeAnonAssumeCapacity` | fn | `GlobalIndex::make_anon_assume_capacity` | ported |
+| `reference/Builder.zig` | 3932 | `Variable.Index.setComdat` | fn | `VariableIndex::set_comdat` | ported |
+| `reference/Builder.zig` | 3940 | `Comdat` | type | `Comdat` | ported |
+| `reference/Builder.zig` | 3944 | `Comdat.SelectionKind` | type | `ComdatSelectionKind` | ported |
+| `reference/Builder.zig` | 3952 | `Comdat.Index` | type | `ComdatIndex` | ported |
+| `reference/Builder.zig` | 3956 | `Comdat.Index.ptrConst` | fn | `ComdatIndex::ptr_const` | ported |
+| `reference/Builder.zig` | 5611 | `Function.Index.setComdat` | fn | `FunctionIndex::set_comdat` | ported |
+| `reference/Builder.zig` | 6961 | `WipFunction.freeze` | fn | `WipFunction::freeze` | ported |
+| `reference/Builder.zig` | 7208 | `WipFunction.allocaInEntry` | fn | `WipFunction::alloca_in_entry` | ported |
+| `reference/Builder.zig` | 7227 | `WipFunction.flushEntryAllocas` | fn | `WipFunction::flush_entry_allocas` | ported |
+| `reference/Builder.zig` | 7599 | `WipFunction.WipPhi.finishOpen` | fn | `WipFunctionWipPhi::finish_open` | ported |
+| `reference/Builder.zig` | 7632 | `WipFunction.openPhi` | fn | `WipFunction::open_phi` | ported |
+| `reference/Builder.zig` | 7888 | `WipFunction.blockSuccessor` | fn | `WipFunction::block_successor` | ported |
+| `reference/Builder.zig` | 7924 | `WipFunction.layoutBlocksInReversePostorder` | fn | `WipFunction::layout_blocks_in_reverse_postorder` | ported |
+| `reference/Builder.zig` | 8695 | `WipFunction.addInstInner` | fn | `WipFunction::add_inst_inner` | ported |
+| `reference/Builder.zig` | 9156 | `Constant.GetElementPtr.InRange` | type | `ConstantGetElementPtrInRange` | ported |
+| `reference/Builder.zig` | 9160 | `Constant.GetElementPtr.InRange.words_len` | const | `ConstantGetElementPtrInRange::WORDS_LEN` | ported |
+| `reference/Builder.zig` | 9162 | `Constant.GetElementPtr.InRange.toWords` | fn | `ConstantGetElementPtrInRange::to_words` | ported |
+| `reference/Builder.zig` | 9168 | `Constant.GetElementPtr.InRange.fromWords` | fn | `ConstantGetElementPtrInRange::from_words` | ported |
+| `reference/Builder.zig` | 9179 | `Constant.GetElementPtr.inRange` | fn | `ConstantGetElementPtr::in_range` | ported |
+| `reference/Builder.zig` | 10939 | `initializesRanges` | fn | `Builder::initializes_ranges` | ported |
+| `reference/Builder.zig` | 11105 | `addComdat` | fn | `Builder::add_comdat` | ported |
+| `reference/Builder.zig` | 12731 | `numberUnnamedGlobals` | fn | `Builder::number_unnamed_globals` | ported |
+| `reference/Builder.zig` | 12761 | `numberUnnamedGlobal` | fn | `Builder::number_unnamed_global` | ported |
+| `reference/Builder.zig` | 12768 | `printComdat` | fn | `Builder::print_comdat` | ported |
+| `reference/Builder.zig` | 12796 | `printMetadataIdentifier` | fn | `Builder::print_metadata_identifier` | ported |
+| `reference/Builder.zig` | 15406 | `comdatId` | fn | `Builder::comdat_id` | ported |
+| `reference/Builder.zig` | 15411 | `emitSignedInt64` | fn | `emit_signed_int64` | ported |
+| `reference/Builder.zig` | 15419 | `appendConstantRange` | fn | `Builder::append_constant_range` | ported |
+| `reference/Builder.zig` | 15439 | `appendInRange` | fn | `Builder::append_in_range` | ported |
+| `reference/Builder.zig` | 15460 | `appendConstantRangeWords` | fn | `Builder::append_constant_range_words` | ported |
+| `reference/Builder.zig` | 15489 | `partitionStrtab` | fn | `Builder::partition_strtab` | ported |
+| `reference/Builder.zig` | 15499 | `abbrevOperands` | fn | `abbrev_operands` | ported |
+| `reference/Builder.zig` | 15530 | `pushValueAndType` | fn | `push_value_and_type` | ported |
+| `reference/Builder.zig` | 15550 | `writeFunctionRecord` | fn | `write_function_record` | ported |
+| `reference/Builder.zig` | 15577 | `writeCallRecord` | fn | `write_call_record` | ported |
+| `reference/Builder.zig` | 15612 | `typeBitcodeIds` | fn | `Builder::type_bitcode_ids` | ported |
+| `reference/Builder.zig` | 15621 | `numberBitcodeType` | fn | `Builder::number_bitcode_type` | ported |
+| `reference/Builder.zig` | 15655 | `numberBitcodeTypeOperands` | fn | `Builder::number_bitcode_type_operands` | ported |
+| `reference/Builder.zig` | 17187 | `FunctionAdapter.isForwardReference` | fn |  | in body of `toBitcode` |
+| `reference/Builder.zig` | 17192 | `FunctionAdapter.hasForwardReference` | fn |  | in body of `toBitcode` |
 | `reference/ir.zig` | 314 | `ModuleBlock.Comdat` | type | `ModuleBlockComdat` | ported |
 | `reference/ir.zig` | 315 | `ModuleBlock.Comdat.ops` | const | `ModuleBlockComdat::OPS` | ported |
 | `reference/ir.zig` | 1487 | `ModuleBlock.FunctionBlock.ValueSymtabBlock.Entry` | type | `ModuleBlockFunctionBlockValueSymtabBlockEntry` | ported |
 | `reference/ir.zig` | 1488 | `ModuleBlock.FunctionBlock.ValueSymtabBlock.Entry.ops` | const | `ModuleBlockFunctionBlockValueSymtabBlockEntry::OPS` | ported |
+| `reference/bitcode_writer.zig` | 59 | `BitcodeWriter.id` | fn | `BitcodeWriter::id` | ported |
 
 Roc and gleamx hunks in upstream items, by reference line:
 
@@ -92,40 +96,41 @@ Roc and gleamx hunks in upstream items, by reference line:
 | `reference/Builder.zig` | 119 | `Options.triple` | `src/builder/target.rs:25` |  |
 | `reference/Builder.zig` | 121 | `Options.data_layout` | `src/builder/target.rs:29` |  |
 | `reference/Builder.zig` | 124 | `Options.dwarf_source_language` | `src/builder/target.rs:34` |  |
-| `reference/Builder.zig` | 3850 | `Variable.comdat` | `src/builder/global.rs:1211` |  |
-| `reference/Builder.zig` | 3984 | `Intrinsic.lifetime.start` | `src/builder/intrinsic.rs:38` |  |
-| `reference/Builder.zig` | 3985 | `Intrinsic.lifetime.end` | `src/builder/intrinsic.rs:40` |  |
-| `reference/Builder.zig` | 4355 | `signatures.lifetime.start` | `src/builder/intrinsic.rs:494` |  |
-| `reference/Builder.zig` | 4362 | `signatures.lifetime.end` | `src/builder/intrinsic.rs:502` |  |
-| `reference/Builder.zig` | 5551 | `Function.comdat` | `src/builder/function.rs:23` |  |
-| `reference/Builder.zig` | 6720 | `WipFunction.entry_allocas` | `src/builder/wip.rs:36` |  |
-| `reference/Builder.zig` | 6723 | `WipFunction.abandoned_extra_len` | `src/builder/wip.rs:41` |  |
-| `reference/Builder.zig` | 7082 | `shuffleVector` | `src/builder/wip.rs:649` |  |
-| `reference/Builder.zig` | 7661 | `call` | `src/builder/wip.rs:1319` |  |
-| `reference/Builder.zig` | 7674 | `callInner` | `src/builder/wip.rs:1336` |  |
-| `reference/Builder.zig` | 7740 | `callIntrinsic` | `src/builder/wip.rs:1424` |  |
-| `reference/Builder.zig` | 7767 | `callIntrinsicAssumeCold` | `src/builder/wip.rs:1458` |  |
-| `reference/Builder.zig` | 8010 | `finish` | `src/builder/wip.rs:1832` |  |
-| `reference/Builder.zig` | 8097 | `finish` | `src/builder/wip.rs:1862` |  |
-| `reference/Builder.zig` | 8546 | `deinit` | `src/builder/wip.rs:2287` |  |
-| `reference/Builder.zig` | 8687 | `addInst` | `src/builder/wip.rs:2430` |  |
-| `reference/Builder.zig` | 8805 | `extraData` | `src/builder/wip.rs:2504` | `WipFunction::extra_data` |
-| `reference/Builder.zig` | 10525 | `init` | `src/builder/mod.rs:141` |  |
-| `reference/Builder.zig` | 10566 | `init` | `src/builder/mod.rs:185` |  |
-| `reference/Builder.zig` | 10597 | `init` | `src/builder/mod.rs:215` |  |
-| `reference/Builder.zig` | 10608 | `init` | `src/builder/mod.rs:231` |  |
-| `reference/Builder.zig` | 10678 | `clearAndFree` | `src/builder/mod.rs:317` |  |
-| `reference/Builder.zig` | 10759 | `finishModuleAsm` | `src/builder/mod.rs:358` |  |
-| `reference/Builder.zig` | 11262 | `nanConst` | `src/builder/constant.rs:1288` |  |
-| `reference/Builder.zig` | 11632 | `print` | `src/builder/print.rs:139` |  |
-| `reference/Builder.zig` | 11676 | `print` | `src/builder/print.rs:209` |  |
-| `reference/Builder.zig` | 11787 | `print` | `src/builder/print.rs:375` |  |
-| `reference/Builder.zig` | 12366 | `print` | `src/builder/print.rs:1134` |  |
-| `reference/Builder.zig` | 16125 | `toBitcode` | `src/builder/bitcode.rs:1462` |  |
-| `reference/Builder.zig` | 16189 | `toBitcode` | `src/builder/bitcode.rs:1541` |  |
-| `reference/Builder.zig` | 16244 | `toBitcode` | `src/builder/bitcode.rs:1607` |  |
-| `reference/Builder.zig` | 16712 | `toBitcode` | `src/builder/bitcode.rs:2177` |  |
-| `reference/Builder.zig` | 17689 | `toBitcode` | `src/builder/bitcode.rs:3492` |  |
+| `reference/Builder.zig` | 3855 | `Variable.comdat` | `src/builder/global.rs:1211` |  |
+| `reference/Builder.zig` | 3989 | `Intrinsic.lifetime.start` | `src/builder/intrinsic.rs:38` |  |
+| `reference/Builder.zig` | 3990 | `Intrinsic.lifetime.end` | `src/builder/intrinsic.rs:40` |  |
+| `reference/Builder.zig` | 4360 | `signatures.lifetime.start` | `src/builder/intrinsic.rs:494` |  |
+| `reference/Builder.zig` | 4367 | `signatures.lifetime.end` | `src/builder/intrinsic.rs:502` |  |
+| `reference/Builder.zig` | 5556 | `Function.comdat` | `src/builder/function.rs:23` |  |
+| `reference/Builder.zig` | 6725 | `WipFunction.entry_allocas` | `src/builder/wip.rs:36` |  |
+| `reference/Builder.zig` | 6728 | `WipFunction.abandoned_extra_len` | `src/builder/wip.rs:41` |  |
+| `reference/Builder.zig` | 7087 | `shuffleVector` | `src/builder/wip.rs:649` |  |
+| `reference/Builder.zig` | 7666 | `call` | `src/builder/wip.rs:1319` |  |
+| `reference/Builder.zig` | 7679 | `callInner` | `src/builder/wip.rs:1336` |  |
+| `reference/Builder.zig` | 7745 | `callIntrinsic` | `src/builder/wip.rs:1424` |  |
+| `reference/Builder.zig` | 7772 | `callIntrinsicAssumeCold` | `src/builder/wip.rs:1458` |  |
+| `reference/Builder.zig` | 8015 | `finish` | `src/builder/wip.rs:1832` |  |
+| `reference/Builder.zig` | 8102 | `finish` | `src/builder/wip.rs:1862` |  |
+| `reference/Builder.zig` | 8551 | `deinit` | `src/builder/wip.rs:2287` |  |
+| `reference/Builder.zig` | 8692 | `addInst` | `src/builder/wip.rs:2430` |  |
+| `reference/Builder.zig` | 8810 | `extraData` | `src/builder/wip.rs:2504` | `WipFunction::extra_data` |
+| `reference/Builder.zig` | 10530 | `init` | `src/builder/mod.rs:141` |  |
+| `reference/Builder.zig` | 10571 | `init` | `src/builder/mod.rs:185` |  |
+| `reference/Builder.zig` | 10602 | `init` | `src/builder/mod.rs:215` |  |
+| `reference/Builder.zig` | 10613 | `init` | `src/builder/mod.rs:231` |  |
+| `reference/Builder.zig` | 10683 | `clearAndFree` | `src/builder/mod.rs:317` |  |
+| `reference/Builder.zig` | 10764 | `finishModuleAsm` | `src/builder/mod.rs:358` |  |
+| `reference/Builder.zig` | 11267 | `nanConst` | `src/builder/constant.rs:1288` |  |
+| `reference/Builder.zig` | 11637 | `print` | `src/builder/print.rs:139` |  |
+| `reference/Builder.zig` | 11681 | `print` | `src/builder/print.rs:209` |  |
+| `reference/Builder.zig` | 11792 | `print` | `src/builder/print.rs:375` |  |
+| `reference/Builder.zig` | 12371 | `print` | `src/builder/print.rs:1134` |  |
+| `reference/Builder.zig` | 16209 | `toBitcode` | `src/builder/bitcode.rs:1583` |  |
+| `reference/Builder.zig` | 16273 | `toBitcode` | `src/builder/bitcode.rs:1662` |  |
+| `reference/Builder.zig` | 16328 | `toBitcode` | `src/builder/bitcode.rs:1728` |  |
+| `reference/Builder.zig` | 16799 | `toBitcode` | `src/builder/bitcode.rs:2301` |  |
+| `reference/Builder.zig` | 17779 | `toBitcode` | `src/builder/bitcode.rs:3625` |  |
+| `reference/bitcode_writer.zig` | 55 | `BitcodeWriter` | `src/bitcode_writer.rs:130` |  |
 
 ## Items
 

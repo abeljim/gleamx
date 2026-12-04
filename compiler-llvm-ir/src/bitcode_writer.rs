@@ -25,7 +25,7 @@ use std::marker::PhantomData;
 
 use crate::builder::{
     Constant, FunctionAttributes, Metadata, MetadataOptional, MetadataString,
-    MetadataStringOptional, Value,
+    MetadataStringOptional, Type, Value,
 };
 
 /// The types whose width is only known at runtime, keying
@@ -37,6 +37,34 @@ pub enum WidthType {
     Type,
     /// `Builder.FunctionAttributes`.
     FunctionAttributes,
+}
+
+/// A value of a [`WidthType`], which [`BitcodeWriter::ids`] can renumber
+/// (Zig's `id` compares `@TypeOf(value)` with each of `types`).
+pub trait WidthValue: Copy {
+    const WIDTH_TYPE: WidthType;
+    fn from_backing_int(value: u32) -> Self;
+    fn backing_int(self) -> u32;
+}
+
+impl WidthValue for Type {
+    const WIDTH_TYPE: WidthType = WidthType::Type;
+    fn from_backing_int(value: u32) -> Self {
+        Type(value)
+    }
+    fn backing_int(self) -> u32 {
+        self.0
+    }
+}
+
+impl WidthValue for FunctionAttributes {
+    const WIDTH_TYPE: WidthType = WidthType::FunctionAttributes;
+    fn from_backing_int(value: u32) -> Self {
+        FunctionAttributes(value)
+    }
+    fn backing_int(self) -> u32 {
+        self.0
+    }
 }
 
 impl WidthType {
@@ -95,9 +123,27 @@ pub struct BitcodeWriter {
     /// `u5`.
     pub bit_count: u8,
     pub widths: [u16; WidthType::COUNT],
+    /// gleamx fix: `ids[i]`, unless empty, renumbers the values of
+    /// `types[i]`: abbreviated records write `v` as `ids[i][@backingInt(v)]`
+    /// (see `id`). `Builder.toBitcode` renumbers its types so that the
+    /// TYPE block can define each type before its first use.
+    // zig: reference/bitcode_writer.zig:55 BitcodeWriter (gleamx fix)
+    pub ids: [Vec<u32>; WidthType::COUNT],
 }
 
 impl BitcodeWriter {
+    /// gleamx fix: `value` as it is written: renumbered by `ids` if it is
+    /// one of `types` (see `ids`), unchanged otherwise. Only [`WidthValue`]s
+    /// can be renumbered, so other values need no call.
+    // zig: reference/bitcode_writer.zig:59 id (gleamx fix)
+    pub fn id<T: WidthValue>(&self, value: T) -> T {
+        let ids = &self.ids[T::WIDTH_TYPE.index()];
+        if ids.is_empty() {
+            return value;
+        }
+        T::from_backing_int(ids[value.backing_int() as usize])
+    }
+
     /// `getTypeWidth`.
     // zig: bitcode_writer.zig:28 getTypeWidth
     pub fn get_type_width(&self, ty: WidthType) -> u16 {
@@ -112,6 +158,8 @@ impl BitcodeWriter {
             bit_buffer: 0,
             bit_count: 0,
             widths,
+            // gleamx fix: Zig default `@splat(&.{})`.
+            ids: Default::default(),
         }
     }
 
@@ -322,6 +370,11 @@ pub trait BlockAbbrev<B: Block>: Abbrev {
 /// (the parameter's backing integer), which is what `writeAbbrev` uses and what
 /// an adapter gets for types it does not handle.
 pub trait Adapter {
+    /// No upstream adapter adapts types; the writer renumbers them (a gleamx
+    /// fix, see [`BitcodeWriter::id`]) through [`WriterIdAdapter`].
+    fn type_(&self, ty: Type) -> u32 {
+        ty.0
+    }
     fn constant(&self, constant: Constant) -> u32 {
         constant.0
     }
@@ -350,6 +403,44 @@ pub trait Adapter {
 pub struct IdentityAdapter;
 
 impl Adapter for IdentityAdapter {}
+
+/// gleamx fix: `writeAbbrevAdapted` writes `self.bitcode.id(adapter.get(param))`:
+/// `adapter`, then the writer's renumbering ([`BitcodeWriter::id`]). Zig's `id`
+/// renumbers by the type of the adapted value; only `Type`s are ever
+/// renumbered (`toBitcode` leaves the `FunctionAttributes` ids empty, and the
+/// function block's adapter turns them into `u32`s anyway), and no adapter
+/// changes a `Type`, so this renumbers exactly the `Type` fields.
+struct WriterIdAdapter<'a> {
+    adapter: &'a dyn Adapter,
+    bitcode: &'a BitcodeWriter,
+}
+
+impl Adapter for WriterIdAdapter<'_> {
+    fn type_(&self, ty: Type) -> u32 {
+        self.bitcode.id(Type(self.adapter.type_(ty))).0
+    }
+    fn constant(&self, constant: Constant) -> u32 {
+        self.adapter.constant(constant)
+    }
+    fn value(&self, value: Value) -> u32 {
+        self.adapter.value(value)
+    }
+    fn metadata(&self, metadata: Metadata) -> u32 {
+        self.adapter.metadata(metadata)
+    }
+    fn metadata_optional(&self, metadata: MetadataOptional) -> u32 {
+        self.adapter.metadata_optional(metadata)
+    }
+    fn metadata_string(&self, metadata: MetadataString) -> u32 {
+        self.adapter.metadata_string(metadata)
+    }
+    fn metadata_string_optional(&self, metadata: MetadataStringOptional) -> u32 {
+        self.adapter.metadata_string_optional(metadata)
+    }
+    fn function_attributes(&self, function_attributes: FunctionAttributes) -> u32 {
+        self.adapter.function_attributes(function_attributes)
+    }
+}
 
 /// A scalar record field or array element: `bufValue(adapter.get(param))`.
 pub trait AbbrevValue: Copy {
@@ -421,6 +512,7 @@ macro_rules! impl_abbrev_value_adapted {
 }
 
 impl_abbrev_value_adapted!(
+    Type => type_,
     Constant => constant,
     Value => value,
     Metadata => metadata,
@@ -576,18 +668,36 @@ impl<'a, B: Block> BlockWriter<'a, B> {
             return;
         }
 
+        // gleamx fix: every value goes through `id`.
+        let scalar = |bitcode: &BitcodeWriter, param: &dyn AbbrevField| {
+            param.scalar(&WriterIdAdapter { adapter, bitcode })
+        };
+        let element = |bitcode: &BitcodeWriter, param: &dyn AbbrevField, index: usize| {
+            param.element(index, &WriterIdAdapter { adapter, bitcode })
+        };
+
         let mut field_index: usize = 0;
         for &ty in A::OPS {
             let param = params.field(field_index);
             match ty {
                 AbbrevOp::Literal(_) => continue,
-                AbbrevOp::Fixed(len) => self.bitcode.write_bits(param.scalar(adapter), len),
+                AbbrevOp::Fixed(len) => {
+                    let value = scalar(self.bitcode, param);
+                    self.bitcode.write_bits(value, len)
+                }
                 AbbrevOp::FixedRuntime(width_ty) => {
                     let width = self.bitcode.get_type_width(width_ty);
-                    self.bitcode.write_bits(param.scalar(adapter), width)
+                    let value = scalar(self.bitcode, param);
+                    self.bitcode.write_bits(value, width)
                 }
-                AbbrevOp::Vbr(len) => self.bitcode.write_vbr(param.scalar(adapter), len),
-                AbbrevOp::Char6 => self.bitcode.write_6bit_char(param.scalar(adapter) as u8),
+                AbbrevOp::Vbr(len) => {
+                    let value = scalar(self.bitcode, param);
+                    self.bitcode.write_vbr(value, len)
+                }
+                AbbrevOp::Char6 => {
+                    let value = scalar(self.bitcode, param);
+                    self.bitcode.write_6bit_char(value as u8)
+                }
                 AbbrevOp::Blob => {
                     self.bitcode.write_vbr(param.slice_len() as u64, 6);
                     self.bitcode.write_blob(param.blob());
@@ -595,27 +705,30 @@ impl<'a, B: Block> BlockWriter<'a, B> {
                 AbbrevOp::ArrayFixed(len) => {
                     self.bitcode.write_vbr(param.slice_len() as u64, 6);
                     for x in 0..param.slice_len() {
-                        self.bitcode.write_bits(param.element(x, adapter), len);
+                        let value = element(self.bitcode, param, x);
+                        self.bitcode.write_bits(value, len);
                     }
                 }
                 AbbrevOp::ArrayFixedRuntime(width_ty) => {
                     self.bitcode.write_vbr(param.slice_len() as u64, 6);
                     for x in 0..param.slice_len() {
                         let width = self.bitcode.get_type_width(width_ty);
-                        self.bitcode.write_bits(param.element(x, adapter), width);
+                        let value = element(self.bitcode, param, x);
+                        self.bitcode.write_bits(value, width);
                     }
                 }
                 AbbrevOp::ArrayVbr(len) => {
                     self.bitcode.write_vbr(param.slice_len() as u64, 6);
                     for x in 0..param.slice_len() {
-                        self.bitcode.write_vbr(param.element(x, adapter), len);
+                        let value = element(self.bitcode, param, x);
+                        self.bitcode.write_vbr(value, len);
                     }
                 }
                 AbbrevOp::ArrayChar6 => {
                     self.bitcode.write_vbr(param.slice_len() as u64, 6);
                     for x in 0..param.slice_len() {
-                        self.bitcode
-                            .write_6bit_char(param.element(x, adapter) as u8);
+                        let value = element(self.bitcode, param, x);
+                        self.bitcode.write_6bit_char(value as u8);
                     }
                 }
             }

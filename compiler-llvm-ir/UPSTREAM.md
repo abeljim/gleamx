@@ -66,31 +66,31 @@ an edit to the reference (see its docstring); run it whenever the reference
 changes. 15 functional additions, all merged:
 
 1. **`Options.triple`** (`Builder.zig:119 Options.triple`): overrides the
-   triple derived from `target`; applied in `init` (`Builder.zig:10608 init`).
+   triple derived from `target`; applied in `init` (`Builder.zig:10613 init`).
 2. **`Options.data_layout`** (`Builder.zig:121 Options.data_layout`): overrides
    the data layout derived from `target`; `init` parses it with
-   `DataLayout.parseString` (`Builder.zig:10601 init`).
+   `DataLayout.parseString` (`Builder.zig:10606 init`).
 3. **Comdats.**
    - `Builder.comdats` field (`Builder.zig:79 comdats`), initialised in `init`
-     (`Builder.zig:10566 init`), freed in `deinit`
-     (`Builder.zig:10731 deinit`). `clearAndFree` also clears it
-     (`Builder.zig:10678 clearAndFree`); Roc deleted `clearAndFree`, so this
+     (`Builder.zig:10571 init`), freed in `deinit`
+     (`Builder.zig:10736 deinit`). `clearAndFree` also clears it
+     (`Builder.zig:10683 clearAndFree`); Roc deleted `clearAndFree`, so this
      line is a merge-time addition.
    - `Builder.Comdat` with `SelectionKind` (`any`=1 ... `samesize`=5) and
-     `Comdat.Index` (`Builder.zig:3935 Comdat`).
-   - `Variable.comdat` (`Builder.zig:3850 Variable.comdat`) and
-     `Variable.Index.setComdat` (`Builder.zig:3927 Variable.Index.setComdat`);
-     `Function.comdat` (`Builder.zig:5551 Function.comdat`) and
-     `Function.Index.setComdat` (`Builder.zig:5606 Function.Index.setComdat`).
-   - `addComdat` (`Builder.zig:11100 addComdat`).
-   - Printing: `$name = comdat <kind>` lines (`Builder.zig:11634 print`);
-     `printComdat` (`Builder.zig:12763 printComdat`), called for variables
-     (`Builder.zig:11676 print`) and functions (`Builder.zig:11787 print`),
+     `Comdat.Index` (`Builder.zig:3940 Comdat`).
+   - `Variable.comdat` (`Builder.zig:3855 Variable.comdat`) and
+     `Variable.Index.setComdat` (`Builder.zig:3932 Variable.Index.setComdat`);
+     `Function.comdat` (`Builder.zig:5556 Function.comdat`) and
+     `Function.Index.setComdat` (`Builder.zig:5611 Function.Index.setComdat`).
+   - `addComdat` (`Builder.zig:11105 addComdat`).
+   - Printing: `$name = comdat <kind>` lines (`Builder.zig:11639 print`);
+     `printComdat` (`Builder.zig:12768 printComdat`), called for variables
+     (`Builder.zig:11681 print`) and functions (`Builder.zig:11792 print`),
      printing `comdat` or `comdat($other)`.
-   - Bitcode: `comdatId` (`Builder.zig:15401 comdatId`); one
-     MODULE_CODE_COMDAT record per comdat (`Builder.zig:16128 toBitcode`); the
-     comdat id in GLOBALVAR (`Builder.zig:16189 toBitcode`) and FUNCTION
-     (`Builder.zig:16244 toBitcode`) records.
+   - Bitcode: `comdatId` (`Builder.zig:15406 comdatId`); one
+     MODULE_CODE_COMDAT record per comdat (`Builder.zig:16212 toBitcode`); the
+     comdat id in GLOBALVAR (`Builder.zig:16273 toBitcode`) and FUNCTION
+     (`Builder.zig:16328 toBitcode`) records.
    - `ir.zig`: `ModuleBlock.Comdat` abbreviation
      (`ir.zig:314 ModuleBlock.Comdat`) registered in `ModuleBlock.abbrevs`
      (`ir.zig:162 ModuleBlock.abbrevs`); the comdat operand of `Variable` and
@@ -99,61 +99,61 @@ changes. 15 functional additions, all merged:
      `ir.zig:291 ModuleBlock.Function`, `ir.zig:309 ModuleBlock.Function`);
      COMDAT doc comment.
 4. **`lifetime.start` / `lifetime.end` intrinsics** in LLVM 22's
-   pointer-only shape (enum `Builder.zig:3984 Intrinsic`, signatures
-   `Builder.zig:4355 Intrinsic.signatures` and
-   `Builder.zig:4362 Intrinsic.signatures`).
+   pointer-only shape (enum `Builder.zig:3989 Intrinsic`, signatures
+   `Builder.zig:4360 Intrinsic.signatures` and
+   `Builder.zig:4367 Intrinsic.signatures`).
 5. **Entry allocas**: `WipFunction.entry_allocas`
-   (`Builder.zig:6720 WipFunction.entry_allocas`), `allocaInEntry`
-   (`Builder.zig:7203 WipFunction.allocaInEntry`), `flushEntryAllocas`
-   (`Builder.zig:7222 WipFunction.flushEntryAllocas`), flushed at the start of
-   `finish` (`Builder.zig:8010 WipFunction.finish`), freed in `deinit`
-   (`Builder.zig:8546 WipFunction.deinit`).
+   (`Builder.zig:6725 WipFunction.entry_allocas`), `allocaInEntry`
+   (`Builder.zig:7208 WipFunction.allocaInEntry`), `flushEntryAllocas`
+   (`Builder.zig:7227 WipFunction.flushEntryAllocas`), flushed at the start of
+   `finish` (`Builder.zig:8015 WipFunction.finish`), freed in `deinit`
+   (`Builder.zig:8551 WipFunction.deinit`).
 6. **`shuffleVector` interns its result type** before `typeOfWip` needs it
-   (`Builder.zig:7090 WipFunction.shuffleVector`).
-7. **Open phis**: `WipFunction.openPhi` (`Builder.zig:7627 WipFunction.openPhi`),
-   `WipPhi.finishOpen` (`Builder.zig:7594 WipPhi.finishOpen`),
+   (`Builder.zig:7095 WipFunction.shuffleVector`).
+7. **Open phis**: `WipFunction.openPhi` (`Builder.zig:7632 WipFunction.openPhi`),
+   `WipPhi.finishOpen` (`Builder.zig:7599 WipPhi.finishOpen`),
    `WipFunction.abandoned_extra_len`
-   (`Builder.zig:6723 WipFunction.abandoned_extra_len`) subtracted when
-   `finish` sizes the final extra array (`Builder.zig:8097 WipFunction.finish`).
+   (`Builder.zig:6728 WipFunction.abandoned_extra_len`) subtracted when
+   `finish` sizes the final extra array (`Builder.zig:8102 WipFunction.finish`).
 8. **Reverse-postorder block layout** in `finish`: `blockSuccessor`
-   (`Builder.zig:7883 WipFunction.blockSuccessor`),
+   (`Builder.zig:7888 WipFunction.blockSuccessor`),
    `layoutBlocksInReversePostorder`
-   (`Builder.zig:7919 WipFunction.layoutBlocksInReversePostorder`), called from
-   `finish` (`Builder.zig:8011 WipFunction.finish`). This changes output order
+   (`Builder.zig:7924 WipFunction.layoutBlocksInReversePostorder`), called from
+   `finish` (`Builder.zig:8016 WipFunction.finish`). This changes output order
    whenever blocks are not created in reverse postorder.
 9. **Phi self-reference fix** in the bitcode phi record: a zero relative
-   offset is encoded as 0, not as "minus zero" (`Builder.zig:17689 toBitcode`).
+   offset is encoded as 0, not as "minus zero" (`Builder.zig:17779 toBitcode`).
 10. **Forced debug locations on debug intrinsics**: `callInner` takes
-    `force_debug_location` (`Builder.zig:7674 WipFunction.callInner`);
+    `force_debug_location` (`Builder.zig:7679 WipFunction.callInner`);
     `callIntrinsic` sets it for `dbg.declare` and `dbg.value` when a location
-    is set (`Builder.zig:7750 WipFunction.callIntrinsic`); `addInst` delegates
-    to `addInstInner` (`Builder.zig:8687 WipFunction.addInst`), which honours
-    it (`Builder.zig:8712 WipFunction.addInstInner`). `call` and
+    is set (`Builder.zig:7755 WipFunction.callIntrinsic`); `addInst` delegates
+    to `addInstInner` (`Builder.zig:8692 WipFunction.addInst`), which honours
+    it (`Builder.zig:8717 WipFunction.addInstInner`). `call` and
     `callIntrinsicAssumeCold` (an upstream function Roc deleted) pass `false`.
-11. **`WipFunction.extraData` is `pub`** (`Builder.zig:8805 WipFunction.extraData`).
+11. **`WipFunction.extraData` is `pub`** (`Builder.zig:8810 WipFunction.extraData`).
 12. **`finishModuleAsm` accumulates** successive contributions, inserting
-    newlines between them (`Builder.zig:10759 finishModuleAsm`).
+    newlines between them (`Builder.zig:10764 finishModuleAsm`).
 13. **Explicit `Allocator.Error || error{WriteFailed}` error sets** on
-    `Metadata.Formatter` (`Builder.zig:10352 Metadata.Formatter.fmt`,
-    `Builder.zig:10410 Metadata.Formatter.fmtLocal`,
-    `Builder.zig:10444 Metadata.Formatter.refUnwrapped`,
-    `Builder.zig:10478 Metadata.Formatter.specialized`). Type-level only.
+    `Metadata.Formatter` (`Builder.zig:10357 Metadata.Formatter.fmt`,
+    `Builder.zig:10415 Metadata.Formatter.fmtLocal`,
+    `Builder.zig:10449 Metadata.Formatter.refUnwrapped`,
+    `Builder.zig:10483 Metadata.Formatter.specialized`). Type-level only.
 14. **DWARF source language** (Roc hardcoded `0x49`, DW_LANG_Roc; upstream
     `std.dwarf.LANG.C99`), generalised as requested:
     `Options.dwarf_source_language: u16 = std.dwarf.LANG.C99`
     (`Builder.zig:124 Options.dwarf_source_language`), stored in
     `Builder.dwarf_source_language` (`Builder.zig:43 dwarf_source_language`,
-    set in `init` at `Builder.zig:10525 init`). Text: C99 prints as upstream
+    set in `init` at `Builder.zig:10530 init`). Text: C99 prints as upstream
     did (`DW_LANG_C99`), any other code as a decimal integer
-    (`Builder.zig:12369 print`), which LLVM accepts. Bitcode: the COMPILE_UNIT
+    (`Builder.zig:12374 print`), which LLVM accepts. Bitcode: the COMPILE_UNIT
     abbreviation's source-language operand changed from a literal to
     `fixed 16` with a `source_language` field
     (`ir.zig:1702 ModuleBlock.MetadataBlock.CompileUnit`,
     `ir.zig:1725 ModuleBlock.MetadataBlock.CompileUnit`; written at
-    `Builder.zig:16712 toBitcode`). The compile-unit abbreviation definition
+    `Builder.zig:16799 toBitcode`). The compile-unit abbreviation definition
     therefore differs, byte for byte, from both upstream and Roc.
 15. **`nanConst` compile fix** for `ppc_fp128`: `@splat(std.math.nan(f64))`
-    (`Builder.zig:11262 nanConst`). Upstream 0.17.1 does not compile when
+    (`Builder.zig:11267 nanConst`). Upstream 0.17.1 does not compile when
     `nanConst` is referenced; Roc fixed it (`6a4c57518a`) and later deleted the
     function, so the fix is carried over without the deletion.
 
@@ -190,8 +190,8 @@ The bitcode targets **LLVM 22**. Verified three ways:
 - Roc builds Zig 0.17.1 against `llvmPackages_22` (`roc-src/src/zig-0.17.nix`).
 - The Zig 0.17.1 binary embeds Clang/LLVM **22.1.8** (`zig cc --version`).
 - `oracle/llvm_check.sh` runs every golden through LLVM **22.1.8**
-  (`nix shell nixpkgs#llvmPackages_22.llvm`), comparing value names too; 164
-  of 166 cases pass, and the other two are invalid IR by construction (see
+  (`nix shell nixpkgs#llvmPackages_22.llvm`), comparing value names too; 168
+  of 170 cases pass, and the other two are invalid IR by construction (see
   "Known reference bugs").
 
 The bitcode itself carries no LLVM version: the IDENTIFICATION block holds the
@@ -284,8 +284,10 @@ passes `llvm_check.sh`; a Rust test checks that `attr(DenormalFpenv)` panics.
 | `inst_unnamed_blocks` (new) | A non-stripped function with an unnamed block panicked: the value symbol table unwrapped the block's missing name. | Unnamed values have no VST entry. | Blocks with numbered names are skipped. |
 | `types_unnamed_struct` (new) | An unnamed identified struct (`opaqueType(.empty)`, printed `%0`) panicked: STRUCT_NAME unwrapped its missing name. | The writer emits STRUCT_NAME only for a non-empty name; the reader then makes an unnamed identified struct. | STRUCT_NAME is omitted for numbered ids. |
 | `inst_value_names` (new) | Function value symbol tables named only blocks (an upstream TODO), so LLVM read every argument and instruction as unnamed and `llvm_check.sh` had to compare with `opt -discard-value-names`. | `writeFunctionLevelValueSymbolTable`: VST_CODE_ENTRY `[valueid, namechar x N]` with the absolute value ID (module-level values, then arguments, then instructions), VST_CODE_BBENTRY `[bbid, namechar x N]` for blocks. | A VST_ENTRY record for every named argument and instruction, after the block entries, through a new `Entry` abbreviation (like LLVM's `VST_ENTRY_8_ABBREV`) defined in BLOCKINFO, so every golden's BLOCKINFO changed. `llvm_check.sh` no longer discards value names. Arguments have no naming API (an upstream TODO); the case sets `WipFunction.names`. |
-| `inst_forward_ref_arith`, `inst_forward_ref_aggregate`, `inst_forward_ref_memory`, `inst_forward_ref_control` (new) | Apart from phis and `freeze`, an operand laid out after its use (a forward reference) was written as its relative id alone, so LLVM could not read the record ("Invalid record", "Load operand is not a pointer type", "Callee is not a pointer type", ...). Valid IR has such a use only where its definition need not dominate it: in an unreachable block. The reverse-postorder layout puts every dominator first, so reachable code has none; it places the unreachable blocks last, each unvisited one (in creation order) followed by the blocks only it reaches, so a use can precede its definition in a later unreachable block, or in the same unreachable block when the cursor inserts it before the definition. | `BitcodeWriter.cpp` `pushValueAndType` appends the operand's type after its relative id when `ValID >= InstID` (a void instruction's `InstID` is the next value's id, so the value defined right after it counts), and `BitcodeReader.cpp` `getValueTypePair` reads the type exactly then. `writeInstruction` uses it for the cast, `fneg` and `freeze` operand, the first binary and compare operand, every `getelementptr` operand, the `extractvalue` aggregate, both `insertvalue` values, the `select` true value and condition, both `extractelement` operands, the `insertelement` vector and index, the first `shufflevector` operand, the `ret` value, the `load` pointer, the `store` and `atomicrmw` pointer and value, the `cmpxchg` pointer and compare value, and a call's callee and variadic arguments. The other operands use `pushValue` (the relative id, wrapping, never a type): a binary's or compare's second operand, the `select` false value, the `insertelement` element, the second `shufflevector` operand and mask, fixed call arguments (metadata ones included), the `br` and `switch` conditions, the `indirectbr` address and the `va_arg` list. `alloca` sizes and the function-level metadata block's `LOCAL_AS_VALUE` `[ty, val]` use absolute ids (with the type), phis signed ids, and the builder writes no debug records (debug intrinsics are calls), so none of these change. | `pushValueAndType` (`Builder.zig:15522 pushValueAndType`) and the function adapter's `isForwardReference` (`Builder.zig:17100 toBitcode`). `writeFunctionRecord` (`Builder.zig:15541 writeFunctionRecord`) writes a record with its abbreviation as before unless one of its `pushValueAndType` operands is a forward reference, and otherwise unabbreviated with the types inserted (LLVM also drops the abbreviation then); `writeCallRecord` (`Builder.zig:15568 writeCallRecord`) does the same for calls, and `getelementptr`, `extractvalue`, `insertvalue` and `freeze` build their records with `pushValueAndType`. Records without a forward reference are unchanged, so no golden changed; the forward `getelementptr` record keeps the abbreviation's flags operand (1 for `inbounds`, which LLVM reads like the 3 it writes). `pushValue` operands already wrapped like LLVM's. The cases' records have LLVM's shape (`llvm-bcanalyzer -dump` against `llvm-as` of the text: same operands, the types in the same places). |
+| `inst_forward_ref_arith`, `inst_forward_ref_aggregate`, `inst_forward_ref_memory`, `inst_forward_ref_control` (new) | Apart from phis and `freeze`, an operand laid out after its use (a forward reference) was written as its relative id alone, so LLVM could not read the record ("Invalid record", "Load operand is not a pointer type", "Callee is not a pointer type", ...). Valid IR has such a use only where its definition need not dominate it: in an unreachable block. The reverse-postorder layout puts every dominator first, so reachable code has none; it places the unreachable blocks last, each unvisited one (in creation order) followed by the blocks only it reaches, so a use can precede its definition in a later unreachable block, or in the same unreachable block when the cursor inserts it before the definition. | `BitcodeWriter.cpp` `pushValueAndType` appends the operand's type after its relative id when `ValID >= InstID` (a void instruction's `InstID` is the next value's id, so the value defined right after it counts), and `BitcodeReader.cpp` `getValueTypePair` reads the type exactly then. `writeInstruction` uses it for the cast, `fneg` and `freeze` operand, the first binary and compare operand, every `getelementptr` operand, the `extractvalue` aggregate, both `insertvalue` values, the `select` true value and condition, both `extractelement` operands, the `insertelement` vector and index, the first `shufflevector` operand, the `ret` value, the `load` pointer, the `store` and `atomicrmw` pointer and value, the `cmpxchg` pointer and compare value, and a call's callee and variadic arguments. The other operands use `pushValue` (the relative id, wrapping, never a type): a binary's or compare's second operand, the `select` false value, the `insertelement` element, the second `shufflevector` operand and mask, fixed call arguments (metadata ones included), the `br` and `switch` conditions, the `indirectbr` address and the `va_arg` list. `alloca` sizes and the function-level metadata block's `LOCAL_AS_VALUE` `[ty, val]` use absolute ids (with the type), phis signed ids, and the builder writes no debug records (debug intrinsics are calls), so none of these change. | `pushValueAndType` (`Builder.zig:15530 pushValueAndType`) and the function adapter's `isForwardReference` (`Builder.zig:17187 toBitcode`). `writeFunctionRecord` (`Builder.zig:15550 writeFunctionRecord`) writes a record with its abbreviation as before unless one of its `pushValueAndType` operands is a forward reference, and otherwise unabbreviated with the types inserted (LLVM also drops the abbreviation then); `writeCallRecord` (`Builder.zig:15577 writeCallRecord`) does the same for calls, and `getelementptr`, `extractvalue`, `insertvalue` and `freeze` build their records with `pushValueAndType`. Records without a forward reference are unchanged, so no golden changed; the forward `getelementptr` record keeps the abbreviation's flags operand (1 for `inbounds`, which LLVM reads like the 3 it writes). `pushValue` operands already wrapped like LLVM's. The cases' records have LLVM's shape (`llvm-bcanalyzer -dump` against `llvm-as` of the text: same operands, the types in the same places). |
 
+| `types_named_struct_later_fields`, `types_named_struct_self_referential`, `types_named_struct_mutually_recursive` (new) | The TYPE block was written in interning order. A named struct is interned (`opaqueType`) before its body (`namedTypeSetBody`), so when its field types were interned after it, which is how a recursive type is built, its STRUCT_NAMED record referred to later records of other kinds and LLVM rejected the bitcode ("Invalid TYPE table: Only named structs can be forward referenced"); the text was fine. Found by `tests/proptest_builder.rs`. | `BitcodeReader::parseTypeTableBody` creates a placeholder identified struct for a reference to a record not read yet and fails if that record defines anything else. LLVM's `ValueEnumerator::EnumerateType` therefore numbers every type after the types it refers to, except named structs, which it may leave as forward references. LLVM 22 rejects a struct that contains itself by value ("identified structure type is recursive"), so with opaque pointers a recursive type refers to itself through `ptr` fields. | `typeBitcodeIds` (`Builder.zig:15612 typeBitcodeIds`) numbers the types for the bitcode: in interning order, except that a type is preceded by the types it refers to that have no id yet, recursively, other than named structs. Interning creates every type after the types it refers to except a named struct's body, so only the types interned between a named struct and its last field type move, and no existing golden changed. The TYPE block is written in that order (`Builder.zig:15749 toBitcode`), and every record writes the new ids: the bitcode writer renumbers the types of abbreviated records through its new `ids` (`bitcode_writer.zig:55 BitcodeWriter.ids`, `bitcode_writer.zig:59 id`, set at `Builder.zig:15679 toBitcode`), and the records written unabbreviated call `id` (the scalable vector element type, type attributes, constant `getelementptr` and inline assembly types, the `getelementptr`, `switch` and `phi` types, the forward-reference types of `pushValueAndType`, `writeFunctionRecord` and `writeCallRecord`, and `abbrevOperands`, used for globals with a partition). `types_named_struct_later_fields` makes every kind of record refer to a renumbered type. |
+| `inst_phi_repeated_struct` (new) | `Type.isSized` never removed a struct from its `visited` set, so a struct that contains the same struct type twice (`{ {i8}, {i8} }`) was reported unsized, and `phi`/`openPhi` asserted on that valid type. Found by `tests/proptest_builder.rs`. | `StructType::isSized` returns false for a struct already in `Visited` (a struct that contains itself), but it caches a sized struct, which answers before the check, so a struct that occurs twice is sized. | `isSizedVisited` removes a struct from `visited` once its fields are checked (`Builder.zig:1740 isSizedVisited`), so `visited` holds the structs on the current path: only a struct that contains itself is unsized. `reference/gleamx_test.zig` and the Rust test `is_sized_visited_only_reports_recursion_as_unsized` pin both. |
 Removed from LLVM:
 
 | Case | Bug | LLVM 22 rule | Fix |
@@ -324,23 +326,12 @@ reads and verifies, and both disassemble identically).
 
 ## Known reference bugs
 
-Every bug `oracle/llvm_check.sh` (LLVM 22.1.8) found is fixed in the
-reference and the Rust port (see "gleamx fixes"). Two bugs found by
-`tests/proptest_builder.rs` are still open; the port reproduces them and the
-property-test generator avoids them:
-
-- The TYPE block is written in interning order, so a named struct whose field
-  types are interned after it (`opaqueType`, then the field types, then
-  `namedTypeSetBody`) forward-references non-struct types: LLVM rejects the
-  bitcode with "Only named structs can be forward referenced". The text is
-  fine.
-- `Type.isSized` never removes a struct from its `visited` set, so a struct
-  that contains the same struct type twice (`{ {i8}, {i8} }`) is reported as
-  unsized, and `phi`/`openPhi` assert on that valid type. The port pins the
-  behaviour in `is_sized_visited_reports_revisits_as_unsized`. `oracle/known_failures.txt`
-lists only the two cases that are invalid IR by construction, kept to pin
-printing and encoding: `types_x86_amx` (only allowed in AMX intrinsics, which
-the builder does not define) and `constants_none` (a token-typed global).
+Every bug `oracle/llvm_check.sh` (LLVM 22.1.8) and `tests/proptest_builder.rs`
+found is fixed in the reference and the Rust port (see "gleamx fixes").
+`oracle/known_failures.txt` lists only the two cases that are invalid IR by
+construction, kept to pin printing and encoding: `types_x86_amx` (only allowed
+in AMX intrinsics, which the builder does not define) and `constants_none` (a
+token-typed global).
 
 Remaining limitations:
 

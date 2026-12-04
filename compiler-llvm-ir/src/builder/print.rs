@@ -136,7 +136,7 @@ impl Builder {
             }
         }
 
-        // zig: reference/Builder.zig:11632 print (Roc addition)
+        // zig: reference/Builder.zig:11637 print (Roc addition)
         if !self.comdats.is_empty() {
             separate_section(&mut need_newline, w)?;
             for comdat in &self.comdats {
@@ -206,7 +206,7 @@ impl Builder {
                 if global.partition != String::NONE {
                     write!(w, ", partition {}", global.partition.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11676 print (Roc addition)
+                // zig: reference/Builder.zig:11681 print (Roc addition)
                 self.print_comdat(variable.comdat, variable.global, b", ", w)?;
                 write!(w, "{}", variable.alignment.fmt(b", "))?;
                 writeln!(
@@ -372,7 +372,7 @@ impl Builder {
                 if global.partition != String::NONE {
                     write!(w, " partition {}", global.partition.fmt_q(self))?;
                 }
-                // zig: reference/Builder.zig:11787 print (Roc addition)
+                // zig: reference/Builder.zig:11792 print (Roc addition)
                 self.print_comdat(function.comdat, function.global, b" ", w)?;
                 write!(w, "{}", function.alignment.fmt(b" "))?;
                 write!(
@@ -1131,7 +1131,7 @@ impl Builder {
             }
             kind @ (MetadataTag::CompileUnit | MetadataTag::CompileUnitOptimized) => {
                 let extra = self.metadata_extra_data::<MetadataCompileUnit>(metadata_item.data);
-                // zig: reference/Builder.zig:12366 print (Roc addition)
+                // zig: reference/Builder.zig:12371 print (Roc addition)
                 // Upstream prints `DW_LANG_C99`; any other language code is
                 // printed as a decimal integer, which LLVM also accepts.
                 let language_buf;
@@ -1592,7 +1592,7 @@ impl Builder {
     /// then aliases, then functions, the order `print` writes them in. The ids
     /// `addGlobal` assigns follow creation order instead, and `takeName`,
     /// `rename` and `delete` leave them out of print order or with gaps.
-    // zig: reference/Builder.zig:12726 numberUnnamedGlobals (gleamx fix)
+    // zig: reference/Builder.zig:12731 numberUnnamedGlobals (gleamx fix)
     fn number_unnamed_globals(&self) -> Vec<u32> {
         let mut slots = vec![u32::MAX; self.globals.len()];
         let mut next_slot: u32 = 0;
@@ -1622,7 +1622,7 @@ impl Builder {
 
     /// gleamx fix: gives `global` the next number if it is unnamed (see
     /// `number_unnamed_globals`).
-    // zig: reference/Builder.zig:12756 numberUnnamedGlobal (gleamx fix)
+    // zig: reference/Builder.zig:12761 numberUnnamedGlobal (gleamx fix)
     fn number_unnamed_global(
         global: GlobalIndex,
         slots: &mut [u32],
@@ -1637,7 +1637,7 @@ impl Builder {
         *next_slot += 1;
     }
 
-    // zig: reference/Builder.zig:12763 printComdat (Roc addition)
+    // zig: reference/Builder.zig:12768 printComdat (Roc addition)
     pub(crate) fn print_comdat(
         &self,
         comdat: ComdatIndex,
@@ -1693,7 +1693,7 @@ impl Builder {
     /// digits after the first byte) as is, every other byte as `\XX`. The
     /// LLVM lexer unescapes `\XX` in `!name` tokens; a quoted name is not
     /// valid syntax.
-    // zig: reference/Builder.zig:12791 printMetadataIdentifier (gleamx fix)
+    // zig: reference/Builder.zig:12796 printMetadataIdentifier (gleamx fix)
     pub fn print_metadata_identifier(
         slice: &[u8],
         w: &mut dyn std::fmt::Write,

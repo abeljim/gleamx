@@ -546,9 +546,11 @@ def emit(root):
     emit_container(root)
 
     # Identity adapters for every record field type that is not adapted.
+    # (gleamx fix: `Type` is adapted, since the writer renumbers types; see
+    # `BitcodeWriter::id`.)
     w('crate::impl_abbrev_value_identity!(\n')
     idents = [
-        'Type', 'Linkage', 'CallConv', 'AddrSpace', 'Visibility', 'ThreadLocal', 'UnnamedAddr',
+        'Linkage', 'CallConv', 'AddrSpace', 'Visibility', 'ThreadLocal', 'UnnamedAddr',
         'ExternallyInitialized', 'DllStorageClass', 'Preemption', 'CastOpcode', 'BinaryOpcode',
         'CmpPredicate', 'FastMath', 'AtomicOrdering', 'SyncScope', 'FunctionInstructionAtomicRmwOperation',
         'MetadataDIFlags', 'MetadataSubprogramDISPFlags', 'FunctionBlockIndex',

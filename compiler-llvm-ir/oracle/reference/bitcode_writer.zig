@@ -48,6 +48,22 @@ pub fn BitcodeWriter(comptime types: []const type) type {
         bit_count: u5 = 0,
 
         widths: [types.len]u16,
+        /// gleamx fix: `ids[i]`, unless empty, renumbers the values of
+        /// `types[i]`: abbreviated records write `v` as `ids[i][@backingInt(v)]`
+        /// (see `id`). `Builder.toBitcode` renumbers its types so that the
+        /// TYPE block can define each type before its first use.
+        ids: [types.len][]const u32 = @splat(&.{}),
+
+        /// gleamx fix: `value` as it is written: renumbered by `ids` if it is
+        /// one of `types` (see `ids`), unchanged otherwise.
+        pub fn id(self: BcWriter, value: anytype) @TypeOf(value) {
+            inline for (types, self.ids) |T, ids| {
+                if (comptime @TypeOf(value) == T) {
+                    if (ids.len != 0) return @fromBackingInt(ids[@backingInt(value)]);
+                }
+            }
+            return value;
+        }
 
         pub fn getTypeWidth(self: BcWriter, comptime Type: type) u16 {
             return self.widths[comptime std.mem.findScalar(type, types, Type).?];
@@ -280,13 +296,14 @@ pub fn BitcodeWriter(comptime types: []const type) type {
                         const param = @field(params, field_names[field_index]);
                         switch (ty) {
                             .literal => continue,
-                            .fixed => |len| try self.bitcode.writeBits(adapter.get(param), len),
+                            // gleamx fix: every value goes through `id`.
+                            .fixed => |len| try self.bitcode.writeBits(self.bitcode.id(adapter.get(param)), len),
                             .fixed_runtime => |width_ty| try self.bitcode.writeBits(
-                                adapter.get(param),
+                                self.bitcode.id(adapter.get(param)),
                                 self.bitcode.getTypeWidth(width_ty),
                             ),
-                            .vbr => |len| try self.bitcode.writeVbr(adapter.get(param), len),
-                            .char6 => try self.bitcode.write6BitChar(adapter.get(param)),
+                            .vbr => |len| try self.bitcode.writeVbr(self.bitcode.id(adapter.get(param)), len),
+                            .char6 => try self.bitcode.write6BitChar(self.bitcode.id(adapter.get(param))),
                             .blob => {
                                 try self.bitcode.writeVbr(param.len, 6);
                                 try self.bitcode.writeBlob(param);
@@ -294,14 +311,14 @@ pub fn BitcodeWriter(comptime types: []const type) type {
                             .array_fixed => |len| {
                                 try self.bitcode.writeVbr(param.len, 6);
                                 for (param) |x| {
-                                    try self.bitcode.writeBits(adapter.get(x), len);
+                                    try self.bitcode.writeBits(self.bitcode.id(adapter.get(x)), len);
                                 }
                             },
                             .array_fixed_runtime => |width_ty| {
                                 try self.bitcode.writeVbr(param.len, 6);
                                 for (param) |x| {
                                     try self.bitcode.writeBits(
-                                        adapter.get(x),
+                                        self.bitcode.id(adapter.get(x)),
                                         self.bitcode.getTypeWidth(width_ty),
                                     );
                                 }
@@ -309,13 +326,13 @@ pub fn BitcodeWriter(comptime types: []const type) type {
                             .array_vbr => |len| {
                                 try self.bitcode.writeVbr(param.len, 6);
                                 for (param) |x| {
-                                    try self.bitcode.writeVbr(adapter.get(x), len);
+                                    try self.bitcode.writeVbr(self.bitcode.id(adapter.get(x)), len);
                                 }
                             },
                             .array_char6 => {
                                 try self.bitcode.writeVbr(param.len, 6);
                                 for (param) |x| {
-                                    try self.bitcode.write6BitChar(adapter.get(x));
+                                    try self.bitcode.write6BitChar(self.bitcode.id(adapter.get(x)));
                                 }
                             },
                         }

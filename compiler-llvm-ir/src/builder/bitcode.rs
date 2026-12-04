@@ -7,7 +7,9 @@ use super::*;
 
 use indexmap::IndexSet;
 
-use crate::bitcode_writer::{AbbrevOp, Adapter, BitcodeWriter, BlockAbbrev, BlockWriter};
+use crate::bitcode_writer::{
+    AbbrevOp, Adapter, BitcodeWriter, BlockAbbrev, BlockWriter, WidthType,
+};
 use crate::ir;
 use crate::ir::{
     FixedMetadataKind, IdentificationBlock, IdentificationBlockEpoch, IdentificationBlockVersion,
@@ -319,7 +321,7 @@ fn rotate_signed(val: i64) -> u64 {
 }
 
 /// gleamx fix: LLVM's emitSignedInt64, the sign-rotated form of a 64-bit word.
-// zig: reference/Builder.zig:15406 emitSignedInt64 (gleamx fix)
+// zig: reference/Builder.zig:15411 emitSignedInt64 (gleamx fix)
 fn emit_signed_int64(word: u64) -> u64 {
     rotate_signed(word as i64)
 }
@@ -439,24 +441,40 @@ const fn array_fixed_width(ops: &[AbbrevOp], index: usize) -> u16 {
 
 /// gleamx fix: the operands of the record `params` (without its code, but with
 /// the values of its literal operands), to write it unabbreviated with
-/// operands its abbreviation lacks appended.
-// zig: reference/Builder.zig:15493 abbrevOperands (gleamx fix)
-fn abbrev_operands<A: crate::bitcode_writer::Abbrev>(params: &A) -> Vec<u64> {
+/// operands its abbreviation lacks appended. `bitcode` is the writer, which
+/// renumbers types (`BitcodeWriter.id`).
+// zig: reference/Builder.zig:15499 abbrevOperands (gleamx fix)
+fn abbrev_operands<A: crate::bitcode_writer::Abbrev>(
+    bitcode: &BitcodeWriter,
+    params: &A,
+) -> Vec<u64> {
+    // gleamx fix: a `Type` operand is its bitcode id (`typeBitcodeIds`), as
+    // `writeAbbrev` writes it.
+    let adapter = TypeIdAdapter(bitcode);
     let mut field_index = 0;
     A::OPS[1..]
         .iter()
         .map(|op| match *op {
             AbbrevOp::Literal(value) => value as u64,
             AbbrevOp::Fixed(_) | AbbrevOp::FixedRuntime(_) | AbbrevOp::Vbr(_) => {
-                let value = params
-                    .field(field_index)
-                    .scalar(&crate::bitcode_writer::IdentityAdapter);
+                let value = params.field(field_index).scalar(&adapter);
                 field_index += 1;
                 value
             }
             _ => unreachable!(),
         })
         .collect()
+}
+
+/// gleamx fix (Rust only): the identity adapter, except that types are
+/// renumbered by `bitcode` (`@backingInt(bitcode.id(param))` in
+/// `abbrevOperands`).
+struct TypeIdAdapter<'a>(&'a BitcodeWriter);
+
+impl Adapter for TypeIdAdapter<'_> {
+    fn type_(&self, ty: Type) -> u32 {
+        self.0.id(ty).0
+    }
 }
 
 /// gleamx fix: the type of `value`, a forward reference, from the types the
@@ -475,9 +493,10 @@ fn forward_type(forward_types: &[(Value, Type)], value: Value) -> Type {
 /// when it is a forward reference (`ValID >= InstID`), its type, which the
 /// reader needs to create the value (`getValueTypePair`). Upstream's `self`
 /// (for `typeOf`) is `forward_types`, the types computed before `adapter`
-/// borrowed the builder.
-// zig: reference/Builder.zig:15522 pushValueAndType (gleamx fix)
+/// borrowed the builder. `function_block` is the function block's writer.
+// zig: reference/Builder.zig:15530 pushValueAndType (gleamx fix)
 fn push_value_and_type(
+    function_block: &BlockWriter<'_, ModuleBlockFunctionBlock>,
     record: &mut Vec<u64>,
     adapter: &FunctionAdapter<'_>,
     forward_types: &[(Value, Type)],
@@ -485,7 +504,8 @@ fn push_value_and_type(
 ) {
     record.push(adapter.get_offset_value_index(value) as u64);
     if adapter.is_forward_reference(value) {
-        record.push(forward_type(forward_types, value).0 as u64);
+        let ty = forward_type(forward_types, value);
+        record.push(function_block.bitcode.id(ty).0 as u64);
     }
 }
 
@@ -497,7 +517,7 @@ fn push_value_and_type(
 /// `pushValueAndType` operand, or null for the other operands (including those
 /// LLVM writes with `pushValue`, which never adds a type). `record` is empty.
 /// Upstream's `self` is `forward_types` (see `push_value_and_type`).
-// zig: reference/Builder.zig:15541 writeFunctionRecord (gleamx fix)
+// zig: reference/Builder.zig:15550 writeFunctionRecord (gleamx fix)
 fn write_function_record<A: BlockAbbrev<ModuleBlockFunctionBlock>>(
     function_block: &mut BlockWriter<'_, ModuleBlockFunctionBlock>,
     record: &mut Vec<u64>,
@@ -514,12 +534,16 @@ fn write_function_record<A: BlockAbbrev<ModuleBlockFunctionBlock>>(
     {
         return function_block.write_abbrev(params);
     }
-    for (operand, value) in abbrev_operands(params).into_iter().zip(typed) {
+    for (operand, value) in abbrev_operands(function_block.bitcode, params)
+        .into_iter()
+        .zip(typed)
+    {
         record.push(operand);
         if let Some(forward) = *value
             && adapter.is_forward_reference(forward)
         {
-            record.push(forward_type(forward_types, forward).0 as u64);
+            let ty = forward_type(forward_types, forward);
+            record.push(function_block.bitcode.id(ty).0 as u64);
         }
     }
     let AbbrevOp::Literal(code) = A::OPS[0] else {
@@ -590,7 +614,7 @@ impl CallAbbrev for ModuleBlockFunctionBlockCallFast<'_> {
 /// unabbreviated with the types (see `writeFunctionRecord`). `record` is empty.
 /// Upstream's `self` is `forward_types` (see `push_value_and_type`) and the
 /// adapter's builder.
-// zig: reference/Builder.zig:15568 writeCallRecord (gleamx fix)
+// zig: reference/Builder.zig:15577 writeCallRecord (gleamx fix)
 fn write_call_record<A: CallAbbrev>(
     function_block: &mut BlockWriter<'_, ModuleBlockFunctionBlock>,
     record: &mut Vec<u64>,
@@ -610,13 +634,19 @@ fn write_call_record<A: CallAbbrev>(
     if let Some(fast_math) = params.fast_math() {
         record.push(fast_math.to_bits() as u64);
     }
-    record.push(params.type_id().0 as u64);
-    push_value_and_type(record, adapter, forward_types, params.callee());
+    record.push(function_block.bitcode.id(params.type_id()).0 as u64);
+    push_value_and_type(
+        function_block,
+        record,
+        adapter,
+        forward_types,
+        params.callee(),
+    );
     for &arg in fixed_args {
         record.push(adapter.get_offset_value_index(arg) as u64);
     }
     for &arg in varargs {
-        push_value_and_type(record, adapter, forward_types, arg);
+        push_value_and_type(function_block, record, adapter, forward_types, arg);
     }
     function_block.write_unabbrev(ir::ModuleBlockFunctionBlockCode::InstCall as u32, record);
 }
@@ -814,7 +844,7 @@ impl Builder {
     /// gleamx fix: the strtab offset and size of a global's partition name,
     /// which LLVM 22 writes into the string table
     /// (`addToStrtab(GV.getPartition())`).
-    // zig: reference/Builder.zig:15484 partitionStrtab (gleamx fix)
+    // zig: reference/Builder.zig:15489 partitionStrtab (gleamx fix)
     fn partition_strtab(&mut self, partition: String) -> [u64; 2] {
         let bytes = partition.slice(self).unwrap().to_vec();
         let index = self.strtab_string(&bytes).to_index().unwrap();
@@ -829,7 +859,7 @@ impl Builder {
     /// attribute. Up to 64 bits, the bounds are sign-extended and
     /// sign-rotated. Wider bounds are written as their words up to the last
     /// non-zero one ("active words"), after a word holding both counts.
-    // zig: reference/Builder.zig:15414 appendConstantRange (gleamx fix)
+    // zig: reference/Builder.zig:15419 appendConstantRange (gleamx fix)
     fn append_constant_range(&self, record: &mut Vec<u64>, range: [Constant; 2]) {
         let bits = Attribute::range_bound(range[0], self)
             .type_
@@ -855,7 +885,7 @@ impl Builder {
     /// gleamx fix: an `inrange` range of a GEP constant: LLVM's
     /// emitConstantRange with the bit width, `bits` being the index width. The
     /// bounds are sign-extended to `bits`.
-    // zig: reference/Builder.zig:15434 appendInRange (gleamx fix)
+    // zig: reference/Builder.zig:15439 appendInRange (gleamx fix)
     fn append_in_range(
         &self,
         record: &mut Vec<u64>,
@@ -877,7 +907,7 @@ impl Builder {
     /// gleamx fix: the part of LLVM's emitConstantRange shared by
     /// `append_constant_range` and `append_in_range`: the bit width and the two
     /// bounds, given as the words of `bits`-bit integers.
-    // zig: reference/Builder.zig:15455 appendConstantRangeWords (gleamx fix)
+    // zig: reference/Builder.zig:15460 appendConstantRangeWords (gleamx fix)
     fn append_constant_range_words(&self, record: &mut Vec<u64>, bits: u32, bounds: [&[u64]; 2]) {
         let words_len = bounds[0].len();
         record.push(bits as u64);
@@ -905,12 +935,104 @@ impl Builder {
     }
 
     /// A global's bitcode COMDAT field: the group's 1-based id, or 0 for none.
-    // zig: reference/Builder.zig:15401 comdatId (Roc addition)
+    // zig: reference/Builder.zig:15406 comdatId (Roc addition)
     pub(crate) fn comdat_id(comdat: ComdatIndex) -> u32 {
         if comdat == ComdatIndex::NONE {
             0
         } else {
             comdat.0 + 1
+        }
+    }
+
+    /// gleamx fix: numbers the types for the bitcode: `ids[ty.0]` is the id of
+    /// `ty`, and `order[id]` the type with that id, the order of the TYPE
+    /// block. LLVM's reader only accepts a reference to a later TYPE record if
+    /// it defines a named struct ("Only named structs can be forward
+    /// referenced"), so, as with LLVM's `ValueEnumerator::EnumerateType`, every
+    /// other type must be defined before its first use. Interning creates every
+    /// type after the types it refers to, except a named struct, whose body
+    /// (`namedTypeSetBody`) can refer to types interned after it. So types keep
+    /// their interning order, except that a type is preceded by the types it
+    /// refers to that have no id yet, recursively, other than named structs,
+    /// which can stay forward references. A module in which no named struct
+    /// refers to a later type keeps its interning order.
+    // zig: reference/Builder.zig:15612 typeBitcodeIds (gleamx fix)
+    fn type_bitcode_ids(&self, ids: &mut [u32], order: &mut [Type]) {
+        ids.fill(u32::MAX);
+        let mut next_id: u32 = 0;
+        for index in 0..ids.len() {
+            let ty = Type(u32::try_from(index).unwrap());
+            self.number_bitcode_type(ids, order, &mut next_id, ty);
+        }
+        assert!(next_id as usize == ids.len());
+    }
+
+    /// gleamx fix: gives `ty`, unless it has one, the next bitcode id after the
+    /// types it refers to (see `typeBitcodeIds`).
+    // zig: reference/Builder.zig:15621 numberBitcodeType (gleamx fix)
+    fn number_bitcode_type(
+        &self,
+        ids: &mut [u32],
+        order: &mut [Type],
+        next_id: &mut u32,
+        ty: Type,
+    ) {
+        if ids[ty.0 as usize] != u32::MAX {
+            return;
+        }
+        let item = self.type_items[ty.0 as usize];
+        match item.tag {
+            TypeTag::Simple | TypeTag::Integer | TypeTag::Pointer => {}
+            TypeTag::Function | TypeTag::VarargFunction => {
+                let mut extra = self.type_extra_data_trail::<TypeFunction>(item.data);
+                self.number_bitcode_type_operands(ids, order, next_id, &[extra.data.ret]);
+                let params = extra.trail.next::<Type>(extra.data.params_len, self);
+                self.number_bitcode_type_operands(ids, order, next_id, &params);
+            }
+            TypeTag::Target => {
+                let mut extra = self.type_extra_data_trail::<TypeTarget>(item.data);
+                let types = extra.trail.next::<Type>(extra.data.types_len, self);
+                self.number_bitcode_type_operands(ids, order, next_id, &types);
+            }
+            TypeTag::Vector | TypeTag::ScalableVector | TypeTag::SmallArray | TypeTag::Array => {
+                self.number_bitcode_type_operands(ids, order, next_id, &[ty.child_type(self)])
+            }
+            TypeTag::Structure | TypeTag::PackedStructure => {
+                let mut extra = self.type_extra_data_trail::<TypeStructure>(item.data);
+                let fields = extra.trail.next::<Type>(extra.data.fields_len, self);
+                self.number_bitcode_type_operands(ids, order, next_id, &fields);
+            }
+            TypeTag::NamedStructure => {
+                let body = self.type_extra_data::<TypeNamedStructure>(item.data).body;
+                if body != Type::NONE {
+                    let mut extra = self.type_extra_data_trail::<TypeStructure>(
+                        self.type_items[body.0 as usize].data,
+                    );
+                    let fields = extra.trail.next::<Type>(extra.data.fields_len, self);
+                    self.number_bitcode_type_operands(ids, order, next_id, &fields);
+                }
+            }
+        }
+        ids[ty.0 as usize] = *next_id;
+        order[*next_id as usize] = ty;
+        *next_id += 1;
+    }
+
+    /// gleamx fix: numbers `operands`, the types a type refers to, except named
+    /// structs (see `typeBitcodeIds`).
+    // zig: reference/Builder.zig:15655 numberBitcodeTypeOperands (gleamx fix)
+    fn number_bitcode_type_operands(
+        &self,
+        ids: &mut [u32],
+        order: &mut [Type],
+        next_id: &mut u32,
+        operands: &[Type],
+    ) {
+        for &operand in operands {
+            match self.type_items[operand.0 as usize].tag {
+                TypeTag::NamedStructure => {}
+                _ => self.number_bitcode_type(ids, order, next_id, operand),
+            }
         }
     }
 
@@ -927,6 +1049,15 @@ impl Builder {
             crate::bitcode_writer::log2_int_ceil(self.type_items.len()) as u16,
             crate::bitcode_writer::log2_int_ceil(1 + self.function_attributes_set.len()) as u16,
         ]);
+
+        // gleamx fix: the TYPE block defines the types in `type_order`, and every
+        // record refers to a type by its bitcode id, `type_ids` (see
+        // `typeBitcodeIds`): the writer renumbers the types in abbreviated records,
+        // and the unabbreviated ones use `BitcodeWriter.id`.
+        let mut type_ids = vec![0; self.type_items.len()];
+        let mut type_order = vec![Type::NONE; self.type_items.len()];
+        self.type_bitcode_ids(&mut type_ids, &mut type_order);
+        bitcode.ids[WidthType::Type.index()] = type_ids;
 
         // Write LLVM IR magic
         bitcode.write_bits(ir::MAGIC as u64, 32);
@@ -996,8 +1127,9 @@ impl Builder {
                     num: u32::try_from(self.type_items.len()).unwrap(),
                 });
 
-                for (i, &item) in self.type_items.iter().enumerate() {
-                    let ty = Type(u32::try_from(i).unwrap());
+                // gleamx fix: in bitcode id order (`typeBitcodeIds`), not interning order.
+                for &ty in &type_order {
+                    let item = self.type_items[ty.0 as usize];
 
                     match item.tag {
                         TypeTag::Simple => type_block.write_abbrev(&ModuleBlockTypeBlockSimple {
@@ -1068,7 +1200,11 @@ impl Builder {
                         // LLVM reads a record without the third operand as a fixed vector.
                         TypeTag::ScalableVector => type_block.write_unabbrev(
                             ModuleBlockTypeBlockCode::Vector as u32,
-                            &[ty.aggregate_len_u64(self), ty.child_type(self).0 as u64, 1],
+                            &[
+                                ty.aggregate_len_u64(self),
+                                type_block.bitcode.id(ty.child_type(self)).0 as u64,
+                                1,
+                            ],
                         ),
                         TypeTag::Pointer => type_block.write_abbrev(&ModuleBlockTypeBlockPointer {
                             addr_space: ty.pointer_addr_space(self),
@@ -1244,7 +1380,8 @@ impl Builder {
                                     record.reserve(3);
                                     record.push(6);
                                     record.push(kind.0 as u64);
-                                    record.push(ty.0 as u64);
+                                    // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                                    record.push(paramattr_group_block.bitcode.id(ty).0 as u64);
                                 }
                                 Attribute::Align(alignment) | Attribute::Alignstack(alignment) => {
                                     record.reserve(3);
@@ -1455,7 +1592,7 @@ impl Builder {
                 globals.insert(alias.global);
             }
 
-            // zig: reference/Builder.zig:16125 toBitcode (Roc addition)
+            // zig: reference/Builder.zig:16209 toBitcode (Roc addition)
             // Comdats
             for comdat in &self.comdats {
                 let name_index = comdat.name.to_index().unwrap();
@@ -1534,7 +1671,7 @@ impl Builder {
                         unnamed_addr: global.unnamed_addr,
                         externally_initialized: global.externally_initialized,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:16189 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:16273 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(variable.comdat),
                         preemption: global.preemption,
                     };
@@ -1545,7 +1682,7 @@ impl Builder {
                         module_block.write_abbrev(&abbrev);
                     } else {
                         let partition = self.partition_strtab(global.partition);
-                        let mut operands = abbrev_operands(&abbrev);
+                        let mut operands = abbrev_operands(module_block.bitcode, &abbrev);
                         operands.extend(partition);
                         module_block
                             .write_unabbrev(ir::ModuleBlockCode::Globalvar as u32, &operands);
@@ -1600,7 +1737,7 @@ impl Builder {
                         visibility: global.visibility,
                         unnamed_addr: global.unnamed_addr,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:16244 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:16328 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(func.comdat),
                         preemption: global.preemption,
                         addr_space: global.addr_space,
@@ -1610,7 +1747,7 @@ impl Builder {
                         module_block.write_abbrev(&abbrev);
                     } else {
                         let partition = self.partition_strtab(global.partition);
-                        let mut operands = abbrev_operands(&abbrev);
+                        let mut operands = abbrev_operands(module_block.bitcode, &abbrev);
                         operands.extend(partition);
                         module_block
                             .write_unabbrev(ir::ModuleBlockCode::Function as u32, &operands);
@@ -1659,7 +1796,7 @@ impl Builder {
                         module_block.write_abbrev(&abbrev);
                     } else {
                         let partition = self.partition_strtab(partition_name);
-                        let mut operands = abbrev_operands(&abbrev);
+                        let mut operands = abbrev_operands(module_block.bitcode, &abbrev);
                         operands.extend(partition);
                         module_block.write_unabbrev(ir::ModuleBlockCode::Alias as u32, &operands);
                     }
@@ -1894,7 +2031,9 @@ impl Builder {
                                 .next::<Constant>(extra.data.info.indices_len as u32, self);
                             record.reserve(1 + 2 + 2 * indices.len());
 
-                            record.push(extra.data.type_.0 as u64);
+                            // gleamx fix: types are written as their bitcode ids
+                            // (`typeBitcodeIds`), here and below.
+                            record.push(constants_block.bitcode.id(extra.data.type_).0 as u64);
 
                             // gleamx fix: a GEP with `inrange` is a CE_GEP_WITH_INRANGE
                             // record, `[ty, flags, bitwidth, start, end, n x (ty, val)]`,
@@ -1920,7 +2059,7 @@ impl Builder {
                             }
 
                             let base_type = extra.data.base.type_of(self);
-                            record.push(base_type.0 as u64);
+                            record.push(constants_block.bitcode.id(base_type).0 as u64);
                             record.push(
                                 ConstantAdapter {
                                     builder: self,
@@ -1932,7 +2071,7 @@ impl Builder {
 
                             for &i in &indices {
                                 let i_type = i.type_of(self);
-                                record.push(i_type.0 as u64);
+                                record.push(constants_block.bitcode.id(i_type).0 as u64);
                                 record.push(
                                     ConstantAdapter {
                                         builder: self,
@@ -1979,7 +2118,8 @@ impl Builder {
 
                             record.reserve(4 + assembly_slice.len() + constraints_slice.len());
 
-                            record.push(extra.type_.0 as u64);
+                            // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                            record.push(constants_block.bitcode.id(extra.type_).0 as u64);
                             record.push(match tag {
                                 ConstantTag::Asm => 0,
                                 ConstantTag::AsmSideeffect => 0b0001,
@@ -2170,7 +2310,7 @@ impl Builder {
                             let extra = self.metadata_extra_data::<MetadataCompileUnit>(data);
                             metadata_block.write_abbrev_adapted(
                                 &ModuleBlockMetadataBlockCompileUnit {
-                                    // zig: reference/Builder.zig:16712 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:16799 toBitcode (Roc addition)
                                     source_language: self.dwarf_source_language,
                                     file: extra.file,
                                     producer: extra.producer,
@@ -3088,6 +3228,7 @@ impl Builder {
                             // reference only, its type.
                             T::Freeze => {
                                 push_value_and_type(
+                                    &function_block,
                                     &mut record,
                                     &adapter,
                                     &forward_types,
@@ -3133,6 +3274,7 @@ impl Builder {
                                 // type.
                                 if adapter.is_forward_reference(extra.data.val) {
                                     push_value_and_type(
+                                        &function_block,
                                         &mut record,
                                         &adapter,
                                         &forward_types,
@@ -3216,12 +3358,14 @@ impl Builder {
                                     || adapter.is_forward_reference(extra.data.elem)
                                 {
                                     push_value_and_type(
+                                        &function_block,
                                         &mut record,
                                         &adapter,
                                         &forward_types,
                                         extra.data.val,
                                     );
                                     push_value_and_type(
+                                        &function_block,
                                         &mut record,
                                         &adapter,
                                         &forward_types,
@@ -3304,8 +3448,11 @@ impl Builder {
                                     || adapter.has_forward_reference(&indices)
                                 {
                                     record.push((kind == T::GetelementptrInbounds) as u64);
-                                    record.push(extra.data.type_.0 as u64);
+                                    // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                                    record
+                                        .push(function_block.bitcode.id(extra.data.type_).0 as u64);
                                     push_value_and_type(
+                                        &function_block,
                                         &mut record,
                                         &adapter,
                                         &forward_types,
@@ -3313,6 +3460,7 @@ impl Builder {
                                     );
                                     for &index in &indices {
                                         push_value_and_type(
+                                            &function_block,
                                             &mut record,
                                             &adapter,
                                             &forward_types,
@@ -3433,7 +3581,8 @@ impl Builder {
                                 record.reserve(3 + extra.data.cases_len as usize * 2);
 
                                 // Conditional type
-                                record.push(operand_type.0 as u64);
+                                // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                                record.push(function_block.bitcode.id(operand_type).0 as u64);
 
                                 // Conditional
                                 record.push(adapter.get_offset_value_index(extra.data.val) as u64);
@@ -3480,12 +3629,13 @@ impl Builder {
                                         + (kind == T::PhiFast) as usize,
                                 );
 
-                                record.push(extra.data.type_.0 as u64);
+                                // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                                record.push(function_block.bitcode.id(extra.data.type_).0 as u64);
 
                                 for (&val, &block) in vals.iter().zip(&blocks) {
                                     let offset_value = adapter.get_offset_value_signed_index(val);
                                     let abs_value = offset_value.unsigned_abs();
-                                    // zig: reference/Builder.zig:17689 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:17779 toBitcode (Roc addition)
                                     // A phi naming itself has offset zero, which sign rotation encodes
                                     // as 0: the encoding 1 means the most negative value.
                                     let signed_vbr = if offset_value >= 0 {

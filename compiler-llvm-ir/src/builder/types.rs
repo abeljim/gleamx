@@ -1010,17 +1010,26 @@ impl Type {
 
                         let mut extra = builder.type_extra_data_trail::<TypeStructure>(item.data);
                         let fields: Vec<Type> = extra.trail.next(extra.data.fields_len, builder);
-                        for field in fields {
-                            if field.is_vector(builder)
-                                && field.vector_kind(builder) == TypeVectorKind::Scalable
-                            {
-                                return false;
+                        let sized = 'fields: {
+                            for field in fields {
+                                if field.is_vector(builder)
+                                    && field.vector_kind(builder) == TypeVectorKind::Scalable
+                                {
+                                    break 'fields false;
+                                }
+                                if !field.is_sized_visited(visited, builder) {
+                                    break 'fields false;
+                                }
                             }
-                            if !field.is_sized_visited(visited, builder) {
-                                return false;
-                            }
-                        }
-                        true
+                            true
+                        };
+                        // gleamx fix: `visited` holds the structs being checked (Zig:
+                        // `defer _ = visited.remove(self)`), so only a struct that
+                        // contains itself is unsized, as in LLVM (which caches a sized
+                        // struct); a struct that merely appears twice
+                        // (`{ {i8}, {i8} }`) is sized.
+                        visited.remove(&self);
+                        sized
                     }
                     TypeTag::NamedStructure => {
                         let body = builder
@@ -1913,12 +1922,33 @@ mod tests {
     }
 
     #[test]
-    fn is_sized_visited_reports_revisits_as_unsized() {
+    fn is_sized_visited_only_reports_recursion_as_unsized() {
         let mut b = builder(&Target::x86_64_linux_gnu());
         let s = b.struct_type(TypeStructureKind::Normal, &[Type::I8]);
         let mut visited = TypeIsSizedVisited::new();
+        // gleamx fix: a finished struct leaves the visited set, so checking it
+        // again (or a struct that contains it twice) still says sized.
         assert!(s.is_sized_visited(&mut visited, &b));
-        assert!(!s.is_sized_visited(&mut visited, &b));
+        assert!(visited.is_empty());
+        assert!(s.is_sized_visited(&mut visited, &b));
+        let pair = b.struct_type(TypeStructureKind::Normal, &[s, s]);
+        assert!(pair.is_sized(&b));
+        let named_pair_name = b.string(b"Pair");
+        let named_pair = b.opaque_type(named_pair_name);
+        b.named_type_set_body(named_pair, pair);
+        let nested = b.struct_type(TypeStructureKind::Packed, &[named_pair, s, pair]);
+        assert!(nested.is_sized(&b));
+        assert!(b.array_type(3, pair).is_sized(&b));
+        // A struct that contains itself is still unsized.
+        let recursive_name = b.string(b"Recursive");
+        let recursive = b.opaque_type(recursive_name);
+        let body = b.struct_type(TypeStructureKind::Normal, &[Type::I8, recursive]);
+        b.named_type_set_body(recursive, body);
+        assert!(!recursive.is_sized(&b));
+        assert!(
+            !b.struct_type(TypeStructureKind::Normal, &[s, recursive])
+                .is_sized(&b)
+        );
         // Leaf types do not consult the visited set.
         assert!(Type::I8.is_sized_visited(&mut visited, &b));
         let v = b.vector_type(TypeVectorKind::Scalable, 2, Type::I8);

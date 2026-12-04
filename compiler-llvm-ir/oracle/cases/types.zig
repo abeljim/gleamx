@@ -200,6 +200,171 @@ pub fn types_unnamed_struct(gpa: Allocator) !Builder {
     return b;
 }
 
+/// A named struct whose field types are interned after it, the usual way to
+/// build one (`opaqueType`, then the field types, then `namedTypeSetBody`):
+/// `%Record`'s fields `i48`, `{ i8, [3 x i64] }` and `[2 x %Later]` are
+/// interned last, after the types the module's other records use, and
+/// `[2 x %Later]` refers to a named struct created after `%Record`. Every kind
+/// of record that refers to a type uses one of the types interned in between:
+/// globals (one with a partition, so its record is unabbreviated), constants
+/// (`zeroinitializer`, a `getelementptr` expression, inline assembly), a
+/// `byval` attribute, and instructions (`alloca`, `getelementptr`, `load`,
+/// casts, `switch`, `phi`, `insertvalue`, calls), some with forward
+/// references, whose records carry the operand's type. gleamx fix: the TYPE
+/// block was written in interning order, so `%Record`'s record referred to
+/// later records of other types, which LLVM 22 rejects ("Only named structs
+/// can be forward referenced"). The fields are now written before it
+/// (`typeBitcodeIds`), which renumbers the types interned after `%Record`,
+/// and every record writes the new ids.
+pub fn types_named_struct_later_fields(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "types_named_struct_later_fields");
+    errdefer b.deinit();
+    const record = try b.opaqueType(try b.string("Record"));
+    const later = try b.opaqueType(try b.string("Later"));
+    // Types interned between `%Record` and its last fields.
+    const int40 = try b.intType(40);
+    const shorts = try b.arrayType(4, .i16);
+    const floats = try b.vectorType(.normal, 2, .float);
+    const asm_ty = try b.fnType(.void, &.{int40}, .normal);
+    const sink_ty = try b.fnType(.void, &.{.i32}, .vararg);
+    const take_ty = try b.fnType(.void, &.{.ptr}, .normal);
+    const uses_ty = try b.fnType(int40, &.{ int40, .ptr, .i1 }, .normal);
+    // The last fields.
+    const int48 = try b.intType(48);
+    b.namedTypeSetBody(record, try b.structType(.normal, &.{
+        int48,
+        shorts,
+        floats,
+        try b.structType(.normal, &.{ .i8, try b.arrayType(3, .i64) }),
+        try b.arrayType(2, later),
+    }));
+    b.namedTypeSetBody(later, try b.structType(.@"packed", &.{ try b.intType(24), .i8 }));
+
+    const a_record = try b.addVariable(try b.strtabString("a_record"), record, .default);
+    try a_record.setInitializer(try b.zeroInitConst(record), &b);
+    a_record.ptrConst(&b).global.ptr(&b).partition = try b.string("records");
+    const elem = try b.addVariable(try b.strtabString("later_elem"), .ptr, .default);
+    try elem.setInitializer(try b.gepConst(.inbounds, record, a_record.toConst(&b), null, &.{
+        try b.intConst(.i64, 0), try b.intConst(.i32, 4), try b.intConst(.i64, 1),
+    }), &b);
+
+    const sink = try b.addFunction(sink_ty, try b.strtabString("sink"), .default);
+    const take = try b.addFunction(take_ty, try b.strtabString("take_record"), .default);
+    var byval = [_]Builder.Attribute.Index{try b.attr(.{ .byval = record })};
+    const byval_attrs = try b.fnAttrs(&.{ .none, .none, try b.attrs(&byval) });
+    take.setAttributes(byval_attrs, &b);
+
+    const f = try b.addFunction(uses_ty, try b.strtabString("uses_record"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    const entry = try wip.block(0, "entry");
+    const one = try wip.block(1, "one");
+    const join = try wip.block(2, "join");
+    wip.cursor = .{ .block = entry };
+    const slot = try wip.alloca(.normal, record, .none, .fromByteUnits(8), .default, "slot");
+    const field = try wip.gep(.inbounds, record, slot, &.{ try b.intValue(.i64, 0), try b.intValue(.i32, 1) }, "field");
+    const arr = try wip.load(.normal, shorts, field, .fromByteUnits(2), "arr");
+    const wide = try wip.load(.normal, int48, slot, .fromByteUnits(8), "wide");
+    const narrow = try wip.cast(.trunc, wide, int40, "narrow");
+    _ = try wip.call(.normal, .ccc, byval_attrs, take_ty, take.toValue(&b), &.{slot}, "");
+    const asm_value = try b.asmValue(asm_ty, .{ .sideeffect = true }, try b.string(""), try b.string("r"));
+    _ = try wip.call(.normal, .ccc, .none, asm_ty, asm_value, &.{wip.arg(0)}, "");
+    var sw = try wip.@"switch"(wide, join, 1, .none);
+    try sw.addCase(try b.intConst(int48, 1), one, &wip);
+    sw.finish(&wip);
+    wip.cursor = .{ .block = one };
+    const changed = try wip.insertValue(arr, try b.intValue(.i16, 7), &.{1}, "changed");
+    _ = try wip.br(join);
+    wip.cursor = .{ .block = join };
+    const merged = try wip.phi(shorts, "merged");
+    merged.finish(&.{ arr, changed }, &.{ entry, one }, &wip);
+    _ = try wip.extractValue(merged.toValue(), &.{2}, "third");
+    _ = try wip.ret(narrow);
+    // Forward references: `uses` is laid out before `defs`.
+    const uses = try wip.block(0, "uses");
+    const defs = try wip.block(0, "defs");
+    wip.cursor = .{ .block = defs };
+    const late_ptr = try wip.gep(.normal, .i8, wip.arg(1), &.{try b.intValue(.i64, 8)}, "late_ptr");
+    const late_wide = try wip.load(.normal, int48, late_ptr, .fromByteUnits(8), "late_wide");
+    const late_narrow = try wip.cast(.trunc, late_wide, int40, "late_narrow");
+    const late_arr = try wip.load(.normal, shorts, late_ptr, .fromByteUnits(2), "late_arr");
+    _ = try wip.@"unreachable"();
+    wip.cursor = .{ .block = uses };
+    _ = try wip.gep(.inbounds, record, late_ptr, &.{ try b.intValue(.i64, 0), try b.intValue(.i32, 2) }, "fwd_field");
+    _ = try wip.cast(.zext, late_wide, try b.intType(64), "fwd_zext");
+    _ = try wip.extractValue(late_arr, &.{0}, "fwd_first");
+    _ = try wip.call(.normal, .ccc, .none, sink_ty, sink.toValue(&b), &.{ try b.intValue(.i32, 0), late_narrow }, "");
+    _ = try wip.@"unreachable"();
+    try wip.finish();
+    return b;
+}
+
+/// A self-referential named struct, a list node whose pointers point to other
+/// nodes, built the way a recursive type is built (`opaqueType` first, so that
+/// the body can refer to the struct, then the field types, then
+/// `namedTypeSetBody`), and a function that follows the `next` pointer. LLVM 22
+/// has opaque pointers and rejects a struct that contains itself by value
+/// ("identified structure type is recursive"), so the node refers to itself
+/// through `ptr` fields. gleamx fix: the field types `[2 x ptr]` and
+/// `{ ptr, i32 }` are interned after `%Node`, so LLVM 22 rejected the bitcode
+/// ("Only named structs can be forward referenced"); see
+/// `types_named_struct_later_fields`.
+pub fn types_named_struct_self_referential(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "types_named_struct_self_referential");
+    errdefer b.deinit();
+    const node = try b.opaqueType(try b.string("Node"));
+    b.namedTypeSetBody(node, try b.structType(.normal, &.{
+        .i64,
+        .ptr, // next: a `ptr` to a `%Node`
+        try b.arrayType(2, .ptr), // children: `ptr`s to `%Node`s
+        try b.structType(.normal, &.{ .ptr, .i32 }), // the parent `%Node` and the depth
+    }));
+    _ = try b.addVariable(try b.strtabString("head"), node, .default);
+    const f = try b.addFunction(try b.fnType(.i64, &.{.ptr}, .normal), try b.strtabString("next_value"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    const next_field = try wip.gep(.inbounds, node, wip.arg(0), &.{ try b.intValue(.i64, 0), try b.intValue(.i32, 1) }, "next_field");
+    const next = try wip.load(.normal, .ptr, next_field, .fromByteUnits(8), "next");
+    const value_field = try wip.gep(.inbounds, node, next, &.{ try b.intValue(.i64, 0), try b.intValue(.i32, 0) }, "value_field");
+    const value = try wip.load(.normal, .i64, value_field, .fromByteUnits(8), "value");
+    _ = try wip.ret(value);
+    try wip.finish();
+    return b;
+}
+
+/// Mutually recursive named structs: a `%Tree` holds a `%Forest` by value
+/// (and an array of them), and a `%Forest` points to `%Tree`s, built with
+/// both `opaqueType`s first. `%Tree`'s record refers to `%Forest` before
+/// `%Forest`'s record (a named struct may be a forward reference), so does
+/// `[2 x %Forest]`, a type of another kind, and both bodies have field types
+/// interned after the structs. gleamx fix: LLVM 22 rejected the bitcode
+/// ("Only named structs can be forward referenced"); see
+/// `types_named_struct_later_fields`.
+pub fn types_named_struct_mutually_recursive(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "types_named_struct_mutually_recursive");
+    errdefer b.deinit();
+    const tree = try b.opaqueType(try b.string("Tree"));
+    const forest = try b.opaqueType(try b.string("Forest"));
+    b.namedTypeSetBody(tree, try b.structType(.normal, &.{ .i64, forest, try b.arrayType(2, forest) }));
+    b.namedTypeSetBody(forest, try b.structType(.normal, &.{
+        .ptr, // first: a `ptr` to a `%Tree`
+        try b.arrayType(4, .ptr), // more: `ptr`s to `%Tree`s
+        .i32,
+    }));
+    _ = try b.addVariable(try b.strtabString("root"), tree, .default);
+    const f = try b.addFunction(try b.fnType(.i64, &.{.ptr}, .normal), try b.strtabString("first_child_value"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    const first_field = try wip.gep(.inbounds, tree, wip.arg(0), &.{ try b.intValue(.i64, 0), try b.intValue(.i32, 1), try b.intValue(.i32, 0) }, "first_field");
+    const first = try wip.load(.normal, .ptr, first_field, .fromByteUnits(8), "first");
+    const value = try wip.load(.normal, .i64, first, .fromByteUnits(8), "value");
+    _ = try wip.ret(value);
+    try wip.finish();
+    return b;
+}
+
 /// Function types with and without varargs, as declarations and as the
 /// type of an indirect call.
 pub fn types_function(gpa: Allocator) !Builder {

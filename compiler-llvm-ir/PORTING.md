@@ -276,7 +276,13 @@ Per region:
   `block.bitcode.write_bits`. `abbrevId` is the compile-time
   `BlockAbbrev::ABBREV_ID`. The `get(param: anytype)` adapters are the
   `Adapter` trait (one method per adapted type, identity defaults), and each
-  record field type knows its adapter method via `AbbrevValue`.
+  record field type knows its adapter method via `AbbrevValue`. The writer's
+  `ids` (a gleamx fix) renumber the values of a runtime width type; Zig's
+  `id(value: anytype)` is `id<T: WidthValue>`, and `writeAbbrevAdapted`'s
+  `self.bitcode.id(adapter.get(param))` wraps the caller's adapter in
+  `WriterIdAdapter`, which renumbers `Type`s through the new
+  `Adapter::type_` (identity by default, so `Type` is adapted rather than in
+  `ir.rs`'s identity list).
 - `ir.rs`: `@Int(.unsigned, @bitSizeOf(Builder.Alignment))` fields are `u8`,
   `u28` is `u32`; `std.dwarf` literals are inlined (`LANG.C99` = 0x0c,
   `TAG.base_type` = 0x24).
@@ -438,6 +444,10 @@ Phase 2, `bitcode.rs` (`toBitcode`):
   `writeCallRecord`'s duck-typed `params` is the private trait `CallAbbrev`
   (implemented by `ModuleBlockFunctionBlockCall` and
   `ModuleBlockFunctionBlockCallFast`).
+- The bitcode type ids (a gleamx fix, `typeBitcodeIds`) are read through the
+  open block's writer (`block.bitcode.id(ty)`), as in the reference; so
+  `push_value_and_type` takes the function block, and `abbrev_operands` the
+  writer, which it applies through the Rust-only `TypeIdAdapter`.
 - The loops over variables and functions that write GLOBALVAR and FUNCTION
   records iterate by index: a global's partition (a gleamx fix) interns a
   strtab string, which needs `&mut Builder` inside the loop.

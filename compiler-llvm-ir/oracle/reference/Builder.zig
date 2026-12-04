@@ -1733,6 +1733,11 @@ pub const Type = enum(u32) {
                     .packed_structure,
                     => {
                         if (try visited.fetchPut(builder.gpa, self, {})) |_| return false;
+                        // gleamx fix: `visited` holds the structs being checked, so
+                        // only a struct that contains itself is unsized, as in LLVM
+                        // (which caches a sized struct); a struct that merely
+                        // appears twice (`{ {i8}, {i8} }`) is sized.
+                        defer _ = visited.remove(self);
 
                         var extra = builder.typeExtraDataTrail(Type.Structure, item.data);
                         const fields = extra.trail.next(extra.data.fields_len, Type, builder);
@@ -15489,8 +15494,9 @@ fn partitionStrtab(self: *Builder, partition: String) Allocator.Error![2]u64 {
 
 /// gleamx fix: the operands of the record `params` (without its code, but with
 /// the values of its literal operands), to write it unabbreviated with
-/// operands its abbreviation lacks appended.
-fn abbrevOperands(comptime Abbrev: type, params: Abbrev) [Abbrev.ops.len - 1]u64 {
+/// operands its abbreviation lacks appended. `bitcode` is the writer, which
+/// renumbers types (`BitcodeWriter.id`).
+fn abbrevOperands(bitcode: anytype, comptime Abbrev: type, params: Abbrev) [Abbrev.ops.len - 1]u64 {
     const field_names = @typeInfo(Abbrev).@"struct".field_names;
     var operands: [Abbrev.ops.len - 1]u64 = undefined;
     comptime var field_index: usize = 0;
@@ -15502,7 +15508,9 @@ fn abbrevOperands(comptime Abbrev: type, params: Abbrev) [Abbrev.ops.len - 1]u64
                 field_index += 1;
                 operands[i] = switch (@typeInfo(@TypeOf(param))) {
                     .int => param,
-                    .@"enum" => @backingInt(param),
+                    // gleamx fix: a `Type` operand is its bitcode id
+                    // (`typeBitcodeIds`), as `writeAbbrev` writes it.
+                    .@"enum" => @backingInt(bitcode.id(param)),
                     .bool => @intFromBool(param),
                     .@"struct" => @as(@Int(.unsigned, @bitSizeOf(@TypeOf(param))), @bitCast(param)),
                     else => comptime unreachable,
@@ -15518,9 +15526,10 @@ fn abbrevOperands(comptime Abbrev: type, params: Abbrev) [Abbrev.ops.len - 1]u64
 /// id of `value` relative to the instruction (`InstID - ValID`, wrapping) and,
 /// when it is a forward reference (`ValID >= InstID`), its type, which the
 /// reader needs to create the value (`getValueTypePair`). `adapter` is the
-/// function block's `FunctionAdapter`.
+/// function block's `FunctionAdapter`, and `function_block` its writer.
 fn pushValueAndType(
     self: *Builder,
+    function_block: anytype,
     record: *std.ArrayList(u64),
     adapter: anytype,
     function: Function.Index,
@@ -15528,7 +15537,7 @@ fn pushValueAndType(
 ) Allocator.Error!void {
     try record.append(self.gpa, adapter.getOffsetValueIndex(value));
     if (adapter.isForwardReference(value))
-        try record.append(self.gpa, @backingInt(value.typeOf(function, self)));
+        try record.append(self.gpa, @backingInt(function_block.bitcode.id(value.typeOf(function, self))));
 }
 
 /// gleamx fix: writes the function block record `params` with its
@@ -15551,10 +15560,10 @@ fn writeFunctionRecord(
     for (typed) |value| {
         if (value) |forward| if (adapter.isForwardReference(forward)) break;
     } else return function_block.writeAbbrev(params);
-    for (abbrevOperands(Abbrev, params), typed) |operand, value| {
+    for (abbrevOperands(function_block.bitcode, Abbrev, params), typed) |operand, value| {
         try record.append(self.gpa, operand);
         if (value) |forward| if (adapter.isForwardReference(forward))
-            try record.append(self.gpa, @backingInt(forward.typeOf(function, self)));
+            try record.append(self.gpa, @backingInt(function_block.bitcode.id(forward.typeOf(function, self))));
     }
     try function_block.writeUnabbrev(Abbrev.ops[0].literal, record.items);
 }
@@ -15581,11 +15590,73 @@ fn writeCallRecord(
     try record.append(self.gpa, adapter.get(params.attributes));
     try record.append(self.gpa, @as(@Int(.unsigned, @bitSizeOf(@TypeOf(params.call_type))), @bitCast(params.call_type)));
     if (@hasField(Abbrev, "fast_math")) try record.append(self.gpa, @as(u8, @bitCast(params.fast_math)));
-    try record.append(self.gpa, @backingInt(params.type_id));
-    try self.pushValueAndType(record, adapter, function, params.callee);
+    try record.append(self.gpa, @backingInt(function_block.bitcode.id(params.type_id)));
+    try self.pushValueAndType(function_block, record, adapter, function, params.callee);
     for (fixed_args) |arg| try record.append(self.gpa, adapter.getOffsetValueIndex(arg));
-    for (varargs) |arg| try self.pushValueAndType(record, adapter, function, arg);
+    for (varargs) |arg| try self.pushValueAndType(function_block, record, adapter, function, arg);
     try function_block.writeUnabbrev(@backingInt(ir.ModuleBlock.FunctionBlock.Code.INST_CALL), record.items);
+}
+
+/// gleamx fix: numbers the types for the bitcode: `ids[@backingInt(ty)]` is the
+/// id of `ty`, and `order[id]` the type with that id, the order of the TYPE
+/// block. LLVM's reader only accepts a reference to a later TYPE record if it
+/// defines a named struct ("Only named structs can be forward referenced"), so,
+/// as with LLVM's `ValueEnumerator::EnumerateType`, every other type must be
+/// defined before its first use. Interning creates every type after the types
+/// it refers to, except a named struct, whose body (`namedTypeSetBody`) can
+/// refer to types interned after it. So types keep their interning order,
+/// except that a type is preceded by the types it refers to that have no id
+/// yet, recursively, other than named structs, which can stay forward
+/// references. A module in which no named struct refers to a later type keeps
+/// its interning order.
+fn typeBitcodeIds(self: *const Builder, ids: []u32, order: []Type) void {
+    @memset(ids, std.math.maxInt(u32));
+    var next_id: u32 = 0;
+    for (0..ids.len) |index| self.numberBitcodeType(ids, order, &next_id, @fromBackingInt(@intCast(index)));
+    assert(next_id == ids.len);
+}
+
+/// gleamx fix: gives `ty`, unless it has one, the next bitcode id after the
+/// types it refers to (see `typeBitcodeIds`).
+fn numberBitcodeType(self: *const Builder, ids: []u32, order: []Type, next_id: *u32, ty: Type) void {
+    if (ids[@backingInt(ty)] != std.math.maxInt(u32)) return;
+    const item = self.type_items.items[@backingInt(ty)];
+    switch (item.tag) {
+        .simple, .integer, .pointer => {},
+        .function, .vararg_function => {
+            var extra = self.typeExtraDataTrail(Type.Function, item.data);
+            self.numberBitcodeTypeOperands(ids, order, next_id, &.{extra.data.ret});
+            self.numberBitcodeTypeOperands(ids, order, next_id, extra.trail.next(extra.data.params_len, Type, self));
+        },
+        .target => {
+            var extra = self.typeExtraDataTrail(Type.Target, item.data);
+            self.numberBitcodeTypeOperands(ids, order, next_id, extra.trail.next(extra.data.types_len, Type, self));
+        },
+        .vector, .scalable_vector, .small_array, .array => self.numberBitcodeTypeOperands(ids, order, next_id, &.{ty.childType(self)}),
+        .structure, .packed_structure => {
+            var extra = self.typeExtraDataTrail(Type.Structure, item.data);
+            self.numberBitcodeTypeOperands(ids, order, next_id, extra.trail.next(extra.data.fields_len, Type, self));
+        },
+        .named_structure => {
+            const body = self.typeExtraData(Type.NamedStructure, item.data).body;
+            if (body != .none) {
+                var extra = self.typeExtraDataTrail(Type.Structure, self.type_items.items[@backingInt(body)].data);
+                self.numberBitcodeTypeOperands(ids, order, next_id, extra.trail.next(extra.data.fields_len, Type, self));
+            }
+        },
+    }
+    ids[@backingInt(ty)] = next_id.*;
+    order[next_id.*] = ty;
+    next_id.* += 1;
+}
+
+/// gleamx fix: numbers `operands`, the types a type refers to, except named
+/// structs (see `typeBitcodeIds`).
+fn numberBitcodeTypeOperands(self: *const Builder, ids: []u32, order: []Type, next_id: *u32, operands: []const Type) void {
+    for (operands) |operand| switch (self.type_items.items[@backingInt(operand)].tag) {
+        .named_structure => {},
+        else => self.numberBitcodeType(ids, order, next_id, operand),
+    };
 }
 
 pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitcode_writer.Error![]const u32 {
@@ -15595,6 +15666,17 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
         std.math.log2_int_ceil(usize, 1 + self.function_attributes_set.count()),
     });
     errdefer bitcode.deinit();
+
+    // gleamx fix: the TYPE block defines the types in `type_order`, and every
+    // record refers to a type by its bitcode id, `type_ids` (see
+    // `typeBitcodeIds`): the writer renumbers the types in abbreviated records,
+    // and the unabbreviated ones use `BitcodeWriter.id`.
+    const type_ids = try self.gpa.alloc(u32, self.type_items.items.len);
+    defer self.gpa.free(type_ids);
+    const type_order = try self.gpa.alloc(Type, self.type_items.items.len);
+    defer self.gpa.free(type_order);
+    self.typeBitcodeIds(type_ids, type_order);
+    bitcode.ids[0] = type_ids; // `Type` is the writer's first type
 
     // Write LLVM IR magic
     try bitcode.writeBits(ir.MAGIC, 32);
@@ -15663,8 +15745,9 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
 
             try type_block.writeAbbrev(TypeBlock.NumEntry{ .num = @intCast(self.type_items.items.len) });
 
-            for (self.type_items.items, 0..) |item, i| {
-                const ty: Type = @fromBackingInt(@intCast(i));
+            // gleamx fix: in bitcode id order (`typeBitcodeIds`), not interning order.
+            for (type_order) |ty| {
+                const item = self.type_items.items[@backingInt(ty)];
 
                 switch (item.tag) {
                     .simple => try type_block.writeAbbrev(TypeBlock.Simple{ .code = @fromBackingInt(@intCast(item.data)) }),
@@ -15723,7 +15806,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     // reads a record without the third operand as a fixed vector.
                     .scalable_vector => try type_block.writeUnabbrev(@backingInt(TypeBlock.Code.VECTOR), &.{
                         ty.aggregateLen(self),
-                        @backingInt(ty.childType(self)),
+                        @backingInt(type_block.bitcode.id(ty.childType(self))),
                         1,
                     }),
                     .pointer => try type_block.writeAbbrev(TypeBlock.Pointer{
@@ -15901,7 +15984,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 try record.ensureUnusedCapacity(self.gpa, 3);
                                 record.appendAssumeCapacity(6);
                                 record.appendAssumeCapacity(@backingInt(kind));
-                                record.appendAssumeCapacity(@backingInt(ty));
+                                // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                                record.appendAssumeCapacity(@backingInt(paramattr_group_block.bitcode.id(ty)));
                             },
                             .@"align",
                             .alignstack,
@@ -16196,7 +16280,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     const partition = try self.partitionStrtab(global.partition);
                     try module_block.writeUnabbrev(
                         @backingInt(ir.ModuleBlock.Code.GLOBALVAR),
-                        &(abbrevOperands(ModuleBlock.Variable, abbrev) ++ partition),
+                        &(abbrevOperands(module_block.bitcode, ModuleBlock.Variable, abbrev) ++ partition),
                     );
                 }
             }
@@ -16250,7 +16334,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     const partition = try self.partitionStrtab(global.partition);
                     try module_block.writeUnabbrev(
                         @backingInt(ir.ModuleBlock.Code.FUNCTION),
-                        &(abbrevOperands(ModuleBlock.Function, abbrev) ++ partition),
+                        &(abbrevOperands(module_block.bitcode, ModuleBlock.Function, abbrev) ++ partition),
                     );
                 }
             }
@@ -16286,7 +16370,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     const partition = try self.partitionStrtab(global.partition);
                     try module_block.writeUnabbrev(
                         @backingInt(ir.ModuleBlock.Code.ALIAS),
-                        &(abbrevOperands(ModuleBlock.Alias, abbrev) ++ partition),
+                        &(abbrevOperands(module_block.bitcode, ModuleBlock.Alias, abbrev) ++ partition),
                     );
                 }
             }
@@ -16480,7 +16564,9 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         const indices = extra.trail.next(extra.data.info.indices_len, Constant, self);
                         try record.ensureUnusedCapacity(self.gpa, 1 + 2 + 2 * indices.len);
 
-                        record.appendAssumeCapacity(@backingInt(extra.data.type));
+                        // gleamx fix: types are written as their bitcode ids
+                        // (`typeBitcodeIds`), here and below.
+                        record.appendAssumeCapacity(@backingInt(constants_block.bitcode.id(extra.data.type)));
 
                         // gleamx fix: a GEP with `inrange` is a CE_GEP_WITH_INRANGE
                         // record, `[ty, flags, bitwidth, start, end, n x (ty, val)]`,
@@ -16501,11 +16587,11 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             try record.ensureUnusedCapacity(self.gpa, 2 + 2 * indices.len);
                         }
 
-                        record.appendAssumeCapacity(@backingInt(extra.data.base.typeOf(self)));
+                        record.appendAssumeCapacity(@backingInt(constants_block.bitcode.id(extra.data.base.typeOf(self))));
                         record.appendAssumeCapacity(constant_adapter.getConstantIndex(extra.data.base));
 
                         for (indices) |i| {
-                            record.appendAssumeCapacity(@backingInt(i.typeOf(self)));
+                            record.appendAssumeCapacity(@backingInt(constants_block.bitcode.id(i.typeOf(self))));
                             record.appendAssumeCapacity(constant_adapter.getConstantIndex(i));
                         }
 
@@ -16539,7 +16625,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
 
                         try record.ensureUnusedCapacity(self.gpa, 4 + assembly_slice.len + constraints_slice.len);
 
-                        record.appendAssumeCapacity(@backingInt(extra.type));
+                        // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                        record.appendAssumeCapacity(@backingInt(constants_block.bitcode.id(extra.type)));
                         record.appendAssumeCapacity(switch (tag) {
                             .@"asm" => 0,
                             .@"asm sideeffect" => 0b0001,
@@ -17454,7 +17541,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         // pushValueAndType, the relative operand id and, for a forward
                         // reference only, its type.
                         .freeze => {
-                            try self.pushValueAndType(&record, adapter, function_index, @fromBackingInt(data));
+                            try self.pushValueAndType(&function_block, &record, adapter, function_index, @fromBackingInt(data));
                             try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_FREEZE), record.items);
                         },
                         // gleamx fix: with the types of forward references (`writeFunctionRecord`).
@@ -17472,7 +17559,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             // gleamx fix: `[val, indices...]`, the aggregate written with LLVM 22's
                             // `pushValueAndType`, so a forward reference has its type.
                             if (adapter.isForwardReference(extra.data.val)) {
-                                try self.pushValueAndType(&record, adapter, function_index, extra.data.val);
+                                try self.pushValueAndType(&function_block, &record, adapter, function_index, extra.data.val);
                                 for (indices) |index| try record.append(self.gpa, index);
                                 try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_EXTRACTVAL), record.items);
                             } else try function_block.writeAbbrev(FunctionBlock.ExtractValue{
@@ -17517,8 +17604,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             // gleamx fix: `[val, elem, indices...]`, both values written with
                             // LLVM 22's `pushValueAndType`, so a forward reference has its type.
                             if (adapter.isForwardReference(extra.data.val) or adapter.isForwardReference(extra.data.elem)) {
-                                try self.pushValueAndType(&record, adapter, function_index, extra.data.val);
-                                try self.pushValueAndType(&record, adapter, function_index, extra.data.elem);
+                                try self.pushValueAndType(&function_block, &record, adapter, function_index, extra.data.val);
+                                try self.pushValueAndType(&function_block, &record, adapter, function_index, extra.data.elem);
                                 for (indices) |index| try record.append(self.gpa, index);
                                 try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_INSERTVAL), record.items);
                             } else try function_block.writeAbbrev(FunctionBlock.InsertValue{
@@ -17565,9 +17652,10 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             // reference has its type.
                             if (adapter.isForwardReference(extra.data.base) or adapter.hasForwardReference(indices)) {
                                 try record.append(self.gpa, @intFromBool(kind == .@"getelementptr inbounds"));
-                                try record.append(self.gpa, @backingInt(extra.data.type));
-                                try self.pushValueAndType(&record, adapter, function_index, extra.data.base);
-                                for (indices) |index| try self.pushValueAndType(&record, adapter, function_index, index);
+                                // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                                try record.append(self.gpa, @backingInt(function_block.bitcode.id(extra.data.type)));
+                                try self.pushValueAndType(&function_block, &record, adapter, function_index, extra.data.base);
+                                for (indices) |index| try self.pushValueAndType(&function_block, &record, adapter, function_index, index);
                                 try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_GEP), record.items);
                             } else try function_block.writeAbbrevAdapted(
                                 FunctionBlock.GetElementPtr{
@@ -17642,7 +17730,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                             try record.ensureUnusedCapacity(self.gpa, 3 + extra.data.cases_len * 2);
 
                             // Conditional type
-                            record.appendAssumeCapacity(@backingInt(extra.data.val.typeOf(@fromBackingInt(@intCast(func_index)), self)));
+                            // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                            record.appendAssumeCapacity(@backingInt(function_block.bitcode.id(extra.data.val.typeOf(@fromBackingInt(@intCast(func_index)), self))));
 
                             // Conditional
                             record.appendAssumeCapacity(adapter.getOffsetValueIndex(extra.data.val));
@@ -17679,7 +17768,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 1 + block_incoming_len * 2 + @intFromBool(kind == .@"phi fast"),
                             );
 
-                            record.appendAssumeCapacity(@backingInt(extra.data.type));
+                            // gleamx fix: the bitcode id (`typeBitcodeIds`).
+                            record.appendAssumeCapacity(@backingInt(function_block.bitcode.id(extra.data.type)));
 
                             for (vals, blocks) |val, block| {
                                 const offset_value = adapter.getOffsetValueSignedIndex(val);

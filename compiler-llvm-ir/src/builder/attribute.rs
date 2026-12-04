@@ -1295,7 +1295,7 @@ impl AttributeCaptures {
     };
 
     /// gleamx fix: LLVM's CaptureInfo::toIntValue, `other << 4 | ret`.
-    // zig: reference/Builder.zig:2582 toLlvm (gleamx fix)
+    // zig: reference/Builder.zig:2587 toLlvm (gleamx fix)
     pub(crate) fn to_llvm(self) -> u32 {
         (self.other.to_llvm() as u32) << 4 | self.ret.to_llvm() as u32
     }
@@ -1334,7 +1334,7 @@ impl AttributeCapturesComponents {
     /// gleamx fix: LLVM's CaptureComponents value, in which `address`
     /// includes `address_is_null` and `provenance` includes
     /// `read_provenance`.
-    // zig: reference/Builder.zig:2602 toLlvm (gleamx fix)
+    // zig: reference/Builder.zig:2607 toLlvm (gleamx fix)
     pub(crate) fn to_llvm(self) -> u8 {
         let mut components = self;
         if components.address {
@@ -1347,7 +1347,7 @@ impl AttributeCapturesComponents {
     }
 
     /// gleamx fix: LLVM's operator<<(CaptureComponents).
-    // zig: reference/Builder.zig:2610 format (gleamx fix)
+    // zig: reference/Builder.zig:2615 format (gleamx fix)
     pub(crate) fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
         if self == AttributeCapturesComponents::NONE {
             return w.write_str("none");
@@ -1380,14 +1380,14 @@ impl AttributeCapturesComponents {
 pub struct AttributeInitializes(pub u32);
 
 impl AttributeInitializes {
-    // zig: reference/Builder.zig:2631 len (gleamx fix)
+    // zig: reference/Builder.zig:2636 len (gleamx fix)
     pub fn len(self, builder: &Builder) -> usize {
         let words = self.words(builder);
         assert_eq!(words.len() % 4, 0);
         words.len() / 4
     }
 
-    // zig: reference/Builder.zig:2635 get (gleamx fix)
+    // zig: reference/Builder.zig:2640 get (gleamx fix)
     pub fn get(self, index: usize, builder: &Builder) -> [i64; 2] {
         let range = &self.words(builder)[index * 4..index * 4 + 4];
         [
@@ -1396,7 +1396,7 @@ impl AttributeInitializes {
         ]
     }
 
-    // zig: reference/Builder.zig:2643 words (gleamx fix)
+    // zig: reference/Builder.zig:2648 words (gleamx fix)
     fn words(self, builder: &Builder) -> &[u32] {
         let start = builder.attributes_indices[self.0 as usize] as usize;
         let end = builder.attributes_indices[self.0 as usize + 1] as usize;
@@ -1434,7 +1434,7 @@ impl AttributeRangeBound<'_> {
 }
 
 impl Attribute {
-    // zig: reference/Builder.zig:2653 rangeBound (gleamx fix)
+    // zig: reference/Builder.zig:2658 rangeBound (gleamx fix)
     pub(crate) fn range_bound(constant: Constant, builder: &Builder) -> AttributeRangeBound<'_> {
         let ConstantUnwrapResult::Constant(index) = constant.unwrap() else {
             panic!("range bound is not an integer constant");
@@ -1567,7 +1567,7 @@ impl AttributeMemory {
     /// older layout, which leaves target_mem0 and target_mem1 at `none`, while
     /// the text gives every location not named the default access kind
     /// (`other` here).
-    // zig: reference/Builder.zig:2710 toLlvm (gleamx fix)
+    // zig: reference/Builder.zig:2715 toLlvm (gleamx fix)
     pub(crate) fn to_llvm(self) -> u64 {
         let version: u64 = 1;
         let other = self.other as u64;
@@ -2090,7 +2090,7 @@ impl Builder {
     /// gleamx fix: interns the ranges of an `initializes` attribute: byte
     /// offsets [lower, upper), each range non-empty, sorted and separated by a
     /// gap, as LLVM requires.
-    // zig: reference/Builder.zig:10934 initializesRanges (gleamx fix)
+    // zig: reference/Builder.zig:10939 initializesRanges (gleamx fix)
     pub fn initializes_ranges(&mut self, ranges: &[[i64; 2]]) -> AttributeInitializes {
         assert!(!ranges.is_empty());
         for (index, range) in ranges.iter().enumerate() {
