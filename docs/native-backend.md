@@ -65,7 +65,7 @@ typedef struct {
   uint32_t rc;      // reference count; 0 = immortal (static data)
   uint16_t tag;     // constructor tag (FIELDS), 0 otherwise
   uint8_t kind;     // GLEAM_KIND_*
-  uint8_t count;    // number of value fields; 255 = count stored at offset 8
+  uint8_t count;    // number of value fields (FIELDS, CLOSURE), 0 otherwise
 } gleam_header;
 ```
 
@@ -77,10 +77,10 @@ typedef struct {
 | `STRING` = 3 | `uint64_t byte_length`, the bytes, a NUL byte (not counted) |
 | `BITS` = 4 | `uint64_t bit_length`, the bytes |
 
-When an object has 255 or more value fields, `count` is 255 and the real count
-is a `uint64_t` at offset 8; the fields (or code pointer) start at offset 16.
-The compiler always knows a constructor's field count, so it computes offsets
-statically.
+Fields start at offset 8: field `i` of a `FIELDS` object is at `8 + 8 * i`,
+and capture `i` of a closure at `16 + 8 * i`. An object has at most 255 value
+fields; a constructor, tuple or closure needing more is a compile error
+(`native::Error::Unsupported`) for now.
 
 Static data (string literals, constants, closures of top-level functions) is
 emitted as constant globals with `rc` 0. `Dup` and `Drop` leave rc 0 objects

@@ -1280,6 +1280,7 @@ dependencies = [
  "capnp 0.23.0",
  "capnpc",
  "codespan-reporting",
+ "compiler-llvm-ir",
  "debug-ignore",
  "dirs-next",
  "ecow",

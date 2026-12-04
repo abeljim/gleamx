@@ -202,6 +202,8 @@ impl PanicKind {
     }
 }
 
+/// The kind of object a [`Expr::Field`] reads. The count is at most 255 and
+/// does not change the field's offset (see the design document).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectLayout {
     /// A `FIELDS` object with this many fields.
