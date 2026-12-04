@@ -6,6 +6,7 @@
 #include "gleam_rt.h"
 
 #include <math.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,12 @@ char **gleam_rt_argv(void) { return stored_argv; }
 
 /* Objects allocated and not yet freed. */
 static int64_t live_objects;
+
+/* Whether a caught panic abandoned objects, so leaks are not reported. */
+static int panic_caught;
+
+/* Where a panic jumps to, if it is caught (`gleam_rt_catch_panic`). */
+static jmp_buf *panic_handler;
 
 /* --- Memory ------------------------------------------------------------ */
 
@@ -921,7 +928,25 @@ void gleam_rt_panic(uint32_t kind, const char *module, size_t module_length,
     fputs(default_message, stderr);
   }
   fputc('\n', stderr);
+  if (panic_handler != NULL) {
+    longjmp(*panic_handler, 1);
+  }
   exit(1);
+}
+
+int gleam_rt_catch_panic(gleam_value (*run)(void), gleam_value *result) {
+  jmp_buf handler;
+  jmp_buf *volatile outer = panic_handler;
+  if (setjmp(handler) != 0) {
+    panic_handler = outer;
+    panic_caught = 1;
+    return 0;
+  }
+  panic_handler = &handler;
+  gleam_value value = run();
+  panic_handler = outer;
+  *result = value;
+  return 1;
 }
 
 /* --- Entry point ------------------------------------------------------- */
@@ -932,7 +957,8 @@ int main(int argc, char **argv) {
   gleam_main();
   fflush(stdout);
   const char *check_leaks = getenv("GLEAM_RT_CHECK_LEAKS");
-  if (check_leaks != NULL && strcmp(check_leaks, "1") == 0 && live_objects != 0) {
+  if (check_leaks != NULL && strcmp(check_leaks, "1") == 0 && live_objects != 0 &&
+      !panic_caught) {
     fprintf(stderr, "gleam_rt: %lld objects leaked\n", (long long)live_objects);
     return 3;
   }

@@ -16,6 +16,7 @@ mod descriptor;
 mod expr;
 
 use super::{Error, ModuleConfig, nir};
+use crate::build::Target;
 use crate::ast::{Publicity, SrcSpan, TypedFunction};
 use crate::type_::{Type, collapse_links, prelude::PRELUDE_MODULE_NAME};
 use builder::FnCtx;
@@ -143,11 +144,12 @@ impl Lowerer<'_> {
             self.external_wrapper(symbol, linkage, line, function, file, c_symbol);
             return Ok(());
         }
-        if function.body.is_empty() {
-            return Err(Error::Unsupported {
-                feature: "functions without a Gleam or native implementation".into(),
-                location: function.location,
-            });
+        // Like the JavaScript target, functions that cannot run on this
+        // target are left out: the type checker only allows them to be
+        // private and used by code that cannot run on it either, such as the
+        // Gleam body of a function with a native external.
+        if function.body.is_empty() || !function.implementations.supports(Target::Native) {
+            return Ok(());
         }
 
         self.current_function = name.clone();

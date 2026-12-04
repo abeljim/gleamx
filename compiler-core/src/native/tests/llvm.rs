@@ -368,7 +368,7 @@ pub(super) fn run(name: &str, modules: &[Module]) -> Option<Vec<Run>> {
         inputs.push(path);
     }
     let main = format!("{}.main", modules.first().expect("a module").name);
-    let entry = dir.write("entry.bc", llvm::entry(&main.into()));
+    let entry = dir.write("entry.bc", llvm::entry(&main.into(), &[]));
     verify(&entry);
     inputs.push(entry);
     let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
@@ -449,7 +449,7 @@ fn bitcode_has_magic() {
     let last = f.return_nil();
     let bitcode = llvm::module(&module("magic", vec![f.finish(last)]));
     assert!(bitcode.starts_with(b"BC\xC0\xDE"));
-    assert!(llvm::entry(&"magic.main".into()).starts_with(b"BC\xC0\xDE"));
+    assert!(llvm::entry(&"magic.main".into(), &[]).starts_with(b"BC\xC0\xDE"));
 }
 
 #[test]

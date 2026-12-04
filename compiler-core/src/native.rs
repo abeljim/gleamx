@@ -73,9 +73,11 @@ pub fn module_bitcode(config: &ModuleConfig<'_>) -> Result<Vec<u8>, Error> {
 
 /// The bitcode of the entry module: a C `main` calls `gleam_main`, which this
 /// defines to call the Gleam function `main` of `module` (it takes no
-/// arguments).
-pub fn entry_bitcode(module: &str) -> Vec<u8> {
-    llvm::entry(&function_symbol(module, "main"))
+/// arguments). It also lets C call closures (`gleam_rt_call<n>`) and lists
+/// `tests`, functions taking no arguments given as (module, function), in
+/// `gleam_rt_tests` for test runners.
+pub fn entry_bitcode(module: &str, tests: &[(EcoString, EcoString)]) -> Vec<u8> {
+    llvm::entry(&function_symbol(module, "main"), tests)
 }
 
 /// The name of a module's bitcode file in the package's `_gleam_artefacts`

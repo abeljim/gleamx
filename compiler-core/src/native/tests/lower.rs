@@ -1014,12 +1014,19 @@ fn invalid_bit_array_constant_unsupported() {
 // --- Externals -----------------------------------------------------------
 
 #[test]
-fn function_without_native_implementation() {
-    assert_unsupported(
+fn function_without_native_implementation_is_left_out() {
+    assert_nir!(
         r#"@external(erlang, "a", "b")
-pub fn f() -> Int"#,
-        "without a Gleam or native implementation",
-        "pub fn f()",
+fn f() -> Int
+
+@external(erlang, "a", "c")
+fn g() -> Int {
+  f()
+}
+
+pub fn h() -> Int {
+  1
+}"#
     );
 }
 

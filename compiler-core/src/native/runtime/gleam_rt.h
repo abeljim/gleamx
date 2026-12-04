@@ -195,6 +195,47 @@ struct gleam_custom_type_desc {
 gleam_value gleam_rt_inspect(gleam_value value, const gleam_type_desc *type);
 
 /* The program's command line, as given to `main`. */
+/* Runs `run` (such as an entry of `gleam_rt_tests`), catching a panic in
+ * it. Returns 1 and stores its owned result in `*result` if it returns, or
+ * returns 0 if it panics, after the panic is reported on stderr as usual.
+ * Objects a caught panic abandons are leaked, so leak checking
+ * (GLEAM_RT_CHECK_LEAKS) is off after one. */
+int gleam_rt_catch_panic(gleam_value (*run)(void), gleam_value *result);
+
+/* --- Defined in the entry module ---------------------------------------- */
+
+/* `gleam_rt_call<n>(closure, arg1, ..., argn)` calls a Gleam function value
+ * with n arguments (closure code uses LLVM's `tailcc`, which C cannot call
+ * directly). It takes the closure and the arguments owned and returns an
+ * owned result: to call a closure an external borrowed, `gleam_dup` it. */
+gleam_value gleam_rt_call0(gleam_value closure);
+gleam_value gleam_rt_call1(gleam_value closure, gleam_value a);
+gleam_value gleam_rt_call2(gleam_value closure, gleam_value a, gleam_value b);
+gleam_value gleam_rt_call3(gleam_value closure, gleam_value a, gleam_value b, gleam_value c);
+gleam_value gleam_rt_call4(gleam_value closure, gleam_value a, gleam_value b, gleam_value c,
+                           gleam_value d);
+gleam_value gleam_rt_call5(gleam_value closure, gleam_value a, gleam_value b, gleam_value c,
+                           gleam_value d, gleam_value e);
+gleam_value gleam_rt_call6(gleam_value closure, gleam_value a, gleam_value b, gleam_value c,
+                           gleam_value d, gleam_value e, gleam_value f);
+gleam_value gleam_rt_call7(gleam_value closure, gleam_value a, gleam_value b, gleam_value c,
+                           gleam_value d, gleam_value e, gleam_value f, gleam_value g);
+gleam_value gleam_rt_call8(gleam_value closure, gleam_value a, gleam_value b, gleam_value c,
+                           gleam_value d, gleam_value e, gleam_value f, gleam_value g,
+                           gleam_value h);
+
+/* A function for test runners: the public functions without arguments of the
+ * root package's test modules. `module` is the module's name (`a/b`),
+ * `function` the function's, and `run` calls it. The array ends with an entry
+ * whose fields are NULL. */
+typedef struct {
+  const char *module;
+  const char *function;
+  gleam_value (*run)(void);
+} gleam_rt_test;
+
+extern const gleam_rt_test gleam_rt_tests[];
+
 int gleam_rt_argc(void);
 char **gleam_rt_argv(void);
 

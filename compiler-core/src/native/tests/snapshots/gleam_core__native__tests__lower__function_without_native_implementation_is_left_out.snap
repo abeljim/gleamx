@@ -1,0 +1,26 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+assertion_line: 1018
+expression: "@external(erlang, \"a\", \"b\")\nfn f() -> Int\n\n@external(erlang, \"a\", \"c\")\nfn g() -> Int {\n  f()\n}\n\npub fn h() -> Int {\n  1\n}"
+snapshot_kind: text
+---
+----- SOURCE CODE
+@external(erlang, "a", "b")
+fn f() -> Int
+
+@external(erlang, "a", "c")
+fn g() -> Int {
+  f()
+}
+
+pub fn h() -> Int {
+  1
+}
+
+----- NIR
+module my/mod
+
+fn "my/mod.h"() {
+  let v0! = 1
+  return v0!
+}

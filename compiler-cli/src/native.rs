@@ -7,13 +7,14 @@
 //! an executable with clang, and run it.
 
 use camino::Utf8PathBuf;
+use ecow::EcoString;
 use gleam_core::{
     build::{Built, Mode, Target},
     error::{Error, ShellCommandFailureReason},
     io::{Command, CommandExecutor, Stdio},
     native,
     paths::{self, ProjectPaths},
-    type_::PRELUDE_MODULE_NAME,
+    type_::{PRELUDE_MODULE_NAME, ValueConstructorVariant},
 };
 use gleam_llvm_ir::compile::{MIN_LLVM_MAJOR, driver::ToolVersion};
 
@@ -64,7 +65,8 @@ fn link(
 
     let name = module.replace('/', "@");
     let entry = executable_directory.join(format!("{name}.entry.bc"));
-    fs::write_bytes(&entry, &native::entry_bitcode(module))?;
+    let tests = test_functions(paths, built, root_package);
+    fs::write_bytes(&entry, &native::entry_bitcode(module, &tests))?;
     let executable = executable_directory.join(&name);
 
     let mut args = vec!["-O2".into(), "-Wno-override-module".into()];
@@ -103,6 +105,47 @@ fn link(
         });
     }
     Ok(executable)
+}
+
+/// The public functions taking no arguments of the root package's test
+/// modules, as (module, function), in a stable order. The entry module lists
+/// them in `gleam_rt_tests` for test runners, as Erlang and JavaScript test
+/// runners find them by reflection.
+///
+/// A module's `origin` is not kept in the build cache, so test modules are
+/// found by their path.
+fn test_functions(
+    paths: &ProjectPaths,
+    built: &Built,
+    root_package: &str,
+) -> Vec<(EcoString, EcoString)> {
+    let test_directory = paths.test_directory();
+    let mut tests: Vec<_> = built
+        .module_interfaces
+        .values()
+        .filter(|interface| {
+            interface.package == root_package && interface.src_path.starts_with(&test_directory)
+        })
+        .flat_map(|interface| {
+            interface.values.values().filter_map(|value| {
+                if !value.publicity.is_importable() {
+                    return None;
+                }
+                match &value.variant {
+                    ValueConstructorVariant::ModuleFn {
+                        name,
+                        module,
+                        arity: 0,
+                        external_native: None,
+                        ..
+                    } if *module == interface.name => Some((module.clone(), name.clone())),
+                    _ => None,
+                }
+            })
+        })
+        .collect();
+    tests.sort();
+    tests
 }
 
 /// The bitcode of every module in the build, in a stable order. Only modules

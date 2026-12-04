@@ -109,7 +109,16 @@ pub fn module(module: &nir::Module) -> Vec<u8> {
 /// The bitcode of the entry module, defining the C function
 /// `void gleam_main(void)` to call the Gleam function `main` (no arguments)
 /// and drop its result.
-pub fn entry(main: &nir::Symbol) -> Vec<u8> {
+/// The most arguments `gleam_rt_call<n>` takes (besides the closure).
+pub const MAX_C_CLOSURE_CALL_ARITY: usize = 8;
+
+/// The entry module: `gleam_main` (called by the runtime's C `main`) calls the
+/// Gleam function `main`; `gleam_rt_call0` .. `gleam_rt_call8` let C call
+/// closures (the code of a closure uses `tailcc`, which C cannot call); and
+/// `gleam_rt_tests` lists the functions `tests` (a module's symbol prefix and
+/// a function name, each taking no arguments) for test runners.
+pub fn entry(main: &nir::Symbol, tests: &[(EcoString, EcoString)]) -> Vec<u8> {
+    let main_symbol = main;
     let mut b = new_builder("gleam_entry");
     let main_type = b.fn_type(Type::I64, &[], TypeFunctionKind::Normal);
     let main = add_function(&mut b, main, main_type);
@@ -143,7 +152,131 @@ pub fn entry(main: &nir::Symbol) -> Vec<u8> {
     let _ = wip.ret_void();
     wip.finish();
     wip.deinit();
+
+    for arity in 0..=MAX_C_CLOSURE_CALL_ARITY {
+        define_c_closure_call(&mut b, arity);
+    }
+    define_tests(&mut b, tests, main_symbol, main);
     bitcode(&mut b)
+}
+
+/// `i64 gleam_rt_call<arity>(i64 closure, i64 arg1, ...)`: calls the code of
+/// `closure` (a pointer at offset 8) with the closure and the arguments, all
+/// owned, and returns its owned result.
+fn define_c_closure_call(b: &mut Builder, arity: usize) {
+    let params = vec![Type::I64; arity + 1];
+    let ty = b.fn_type(Type::I64, &params, TypeFunctionKind::Normal);
+    let function = add_function(b, &format!("gleam_rt_call{arity}"), ty);
+    let code_type = ty;
+    let mut wip = start_body(b, function);
+    let args: Vec<_> = (0..=arity as u32).map(|i| wip.arg(i)).collect();
+    let pointer = wip.cast(
+        gleam_llvm_ir::builder::FunctionInstructionTag::Inttoptr,
+        args[0],
+        Type::PTR,
+        b"",
+    );
+    let offset = wip.builder.int_value(Type::I64, 8u64);
+    let code_pointer = wip.gep(
+        gleam_llvm_ir::builder::FunctionInstructionGetElementPtrKind::Inbounds,
+        Type::I8,
+        pointer,
+        &[offset],
+        b"",
+    );
+    let code = wip.load(
+        gleam_llvm_ir::builder::MemoryAccessKind::Normal,
+        Type::PTR,
+        code_pointer,
+        Alignment::from_byte_units(8),
+        b"",
+    );
+    let result = wip.call(
+        FunctionInstructionCallKind::Normal,
+        CallConv::TAILCC,
+        FunctionAttributes::NONE,
+        code_type,
+        code,
+        &args,
+        b"",
+    );
+    let _ = wip.ret(result);
+    wip.finish();
+    wip.deinit();
+}
+
+/// `gleam_rt_tests`: an array of `{ const char *module, const char *function,
+/// gleam_value (*run)(void) }`, ended by an entry of null pointers. `run` is a
+/// C-callable wrapper of the `tailcc` Gleam function.
+fn define_tests(
+    b: &mut Builder,
+    tests: &[(EcoString, EcoString)],
+    main_symbol: &nir::Symbol,
+    main: FunctionIndex,
+) {
+    let entry_type = b.struct_type(
+        TypeStructureKind::Normal,
+        &[Type::PTR, Type::PTR, Type::PTR],
+    );
+    let gleam_type = b.fn_type(Type::I64, &[], TypeFunctionKind::Normal);
+    let mut entries = Vec::with_capacity(tests.len() + 1);
+    for (index, (module, function)) in tests.iter().enumerate() {
+        let symbol = crate::native::function_symbol(module, function);
+        let target = if symbol == *main_symbol {
+            main
+        } else {
+            let target = add_function(b, &symbol, gleam_type);
+            target.set_call_conv(CallConv::TAILCC, b);
+            target
+        };
+        let wrapper = add_function(b, &format!("gleam_rt_test${index}"), gleam_type);
+        wrapper.set_linkage(Linkage::Private, b);
+        let target_value = target.to_value(b);
+        let mut wip = start_body(b, wrapper);
+        let result = wip.call(
+            FunctionInstructionCallKind::Normal,
+            CallConv::TAILCC,
+            FunctionAttributes::NONE,
+            gleam_type,
+            target_value,
+            &[],
+            b"",
+        );
+        let _ = wip.ret(result);
+        wip.finish();
+        wip.deinit();
+
+        let module = c_string_global(b, &format!("gleam_rt_test$module{index}"), module);
+        let function = c_string_global(b, &format!("gleam_rt_test$function{index}"), function);
+        let run = wrapper.to_const(b);
+        entries.push(b.struct_const(entry_type, &[module, function, run]));
+    }
+    let null = b.null_const(Type::PTR);
+    entries.push(b.struct_const(entry_type, &[null, null, null]));
+    let ty = b.array_type(entries.len() as u64, entry_type);
+    let init = b.array_const(ty, &entries);
+    let name = b.strtab_string(b"gleam_rt_tests");
+    let variable = b.add_variable(name, ty, AddrSpace::DEFAULT);
+    variable.set_initializer(init, b);
+    variable.set_mutability(Mutability::Constant, b);
+    variable.set_alignment(Alignment::from_byte_units(8), b);
+}
+
+/// A private constant NUL-terminated string, as a pointer.
+fn c_string_global(b: &mut Builder, name: &str, text: &str) -> Constant {
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(0);
+    let data = b.string(&bytes);
+    let init = b.string_const(data);
+    let ty = init.type_of(b);
+    let name = b.strtab_string(name.as_bytes());
+    let variable = b.add_variable(name, ty, AddrSpace::DEFAULT);
+    variable.set_initializer(init, b);
+    variable.set_mutability(Mutability::Constant, b);
+    let global = variable.ptr_const(b).global;
+    global.set_linkage(Linkage::Private, b);
+    global.set_unnamed_addr(UnnamedAddr::UnnamedAddr, b);
+    variable.to_const(b)
 }
 
 fn new_builder(name: &str) -> Builder {

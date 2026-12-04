@@ -101,7 +101,7 @@ pub(super) fn check_compiled(name: &str, modules: &[nir::Module], main_module: &
         inputs.push(path);
     }
     let main = crate::native::function_symbol(main_module, "main");
-    inputs.push(dir.write("entry.bc", llvm::entry(&main)));
+    inputs.push(dir.write("entry.bc", llvm::entry(&main, &[])));
     let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
     inputs.push(dir.write("gleam_rt.c", runtime::GLEAM_RT_C));
     inputs.push(dir.write("inspect_ffi.c", INSPECT_FFI_C));

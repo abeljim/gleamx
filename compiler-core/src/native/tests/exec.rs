@@ -538,7 +538,7 @@ fn check_native(case: &Case, modules: &[nir::Module]) {
         inputs.push(dir.write(&file, llvm::module(module)));
     }
     let main = crate::native::function_symbol(ENTRY_MODULE, "main");
-    inputs.push(dir.write("entry.bc", llvm::entry(&main)));
+    inputs.push(dir.write("entry.bc", llvm::entry(&main, &[])));
     let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
     inputs.push(dir.write("gleam_rt.c", runtime::GLEAM_RT_C));
     inputs.push(dir.write("exec_ffi.c", EXEC_FFI_C));
