@@ -577,6 +577,8 @@ where
                 // This path is relative to each package output directory
                 prelude_location: Utf8PathBuf::from("../prelude.mjs"),
             },
+
+            Target::Native => super::TargetCodegenConfiguration::Native,
         };
 
         let mut compiler = PackageCompiler::new(
@@ -620,7 +622,7 @@ where
             compiler.check_module_conflicts = CheckModuleConflicts::DoNotCheck;
         };
 
-        // Compile project to Erlang or JavaScript source code
+        // Compile project to Erlang or JavaScript source code, or LLVM bitcode
         compiler.compile(
             &mut self.warnings,
             &mut self.importable_modules,

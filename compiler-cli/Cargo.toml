@@ -8,6 +8,8 @@ license-file = "LICENCE"
 [dependencies]
 # The pure compiler
 gleam-core = { path = "../compiler-core" }
+# LLVM tool version parsing, for the native target's clang
+compiler-llvm-ir = { path = "../compiler-llvm-ir" }
 # OS SIGINT and SIGTERM signal handling
 ctrlc = { version = "3", features = ["termination"] }
 # Command line interface

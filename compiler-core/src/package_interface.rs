@@ -242,6 +242,14 @@ pub struct ImplementationsInterface {
     /// to a pure Gleam implementation or an implementation that uses some
     /// JavaScript externals.
     can_run_on_javascript: bool,
+    /// Set to `true` if the const/function is defined using native (C)
+    /// external code. That means that the function will use C code through FFI
+    /// when compiled for the native target.
+    uses_native_externals: bool,
+    /// Whether the function can be called on the native target, either due to
+    /// a pure Gleam implementation or an implementation that uses some native
+    /// (C) externals.
+    can_run_on_native: bool,
 }
 
 impl ImplementationsInterface {
@@ -259,9 +267,11 @@ impl ImplementationsInterface {
             gleam,
             uses_erlang_externals,
             uses_javascript_externals,
+            uses_native_externals,
 
             can_run_on_erlang,
             can_run_on_javascript,
+            can_run_on_native,
         } = implementations;
 
         ImplementationsInterface {
@@ -270,6 +280,8 @@ impl ImplementationsInterface {
             uses_javascript_externals: *uses_javascript_externals,
             can_run_on_erlang: *can_run_on_erlang,
             can_run_on_javascript: *can_run_on_javascript,
+            uses_native_externals: *uses_native_externals,
+            can_run_on_native: *can_run_on_native,
         }
     }
 }

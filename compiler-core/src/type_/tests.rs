@@ -142,6 +142,33 @@ macro_rules! assert_js_module_error {
 }
 
 #[macro_export]
+macro_rules! assert_native_module_infer {
+    ($src:expr, $module:expr $(,)?) => {{
+        let constructors = $crate::type_::tests::infer_module_with_target(
+            "test_module",
+            $src,
+            vec![],
+            $crate::build::Target::Native,
+        );
+        let expected = $crate::type_::tests::stringify_tuple_strs($module);
+        assert_eq!(($src, constructors), ($src, expected));
+    }};
+}
+
+#[macro_export]
+macro_rules! assert_native_module_error {
+    ($src:expr) => {
+        let error = $crate::type_::tests::module_error_with_target(
+            $src,
+            vec![],
+            $crate::build::Target::Native,
+        );
+        let output = format!("----- SOURCE CODE\n{}\n\n----- ERROR\n{}", $src, error);
+        insta::assert_snapshot!(insta::internals::AutoName, output, $src);
+    };
+}
+
+#[macro_export]
 macro_rules! assert_module_syntax_error {
     ($src:expr) => {
         let error = $crate::type_::tests::syntax_error($src);
@@ -386,6 +413,7 @@ fn compile_statement_sequence(
             has_body: true,
             has_erlang_external: false,
             has_javascript_external: false,
+            has_native_external: false,
         },
         &mut problems,
     )
@@ -2737,8 +2765,10 @@ fn assert_suitable_main_function_not_module_function() {
                 gleam: true,
                 uses_erlang_externals: false,
                 uses_javascript_externals: false,
+                uses_native_externals: false,
                 can_run_on_erlang: true,
                 can_run_on_javascript: true,
+                can_run_on_native: true,
             },
             name: "main".into(),
         },
@@ -2764,12 +2794,15 @@ fn assert_suitable_main_function_wrong_arity() {
             module: "module".into(),
             external_erlang: None,
             external_javascript: None,
+            external_native: None,
             implementations: Implementations {
                 gleam: true,
                 uses_erlang_externals: false,
                 uses_javascript_externals: false,
+                uses_native_externals: false,
                 can_run_on_erlang: true,
                 can_run_on_javascript: true,
+                can_run_on_native: true,
             },
             purity: Purity::Pure,
         },
@@ -2795,12 +2828,15 @@ fn assert_suitable_main_function_ok() {
             module: "module".into(),
             external_erlang: None,
             external_javascript: None,
+            external_native: None,
             implementations: Implementations {
                 gleam: true,
                 uses_erlang_externals: false,
                 uses_javascript_externals: false,
+                uses_native_externals: false,
                 can_run_on_erlang: true,
                 can_run_on_javascript: true,
+                can_run_on_native: true,
             },
             purity: Purity::Pure,
         },
@@ -2826,12 +2862,15 @@ fn assert_suitable_main_function_erlang_not_supported() {
             module: "module".into(),
             external_erlang: Some(("wibble".into(), "wobble".into())),
             external_javascript: Some(("wobble".into(), "wibble".into())),
+            external_native: None,
             implementations: Implementations {
                 gleam: false,
                 uses_erlang_externals: true,
                 uses_javascript_externals: true,
+                uses_native_externals: false,
                 can_run_on_erlang: false,
                 can_run_on_javascript: true,
+                can_run_on_native: false,
             },
             purity: Purity::Impure,
         },
@@ -2857,12 +2896,15 @@ fn assert_suitable_main_function_javascript_not_supported() {
             module: "module".into(),
             external_erlang: Some(("wibble".into(), "wobble".into())),
             external_javascript: Some(("wobble".into(), "wibble".into())),
+            external_native: None,
             implementations: Implementations {
                 gleam: false,
                 uses_erlang_externals: true,
                 uses_javascript_externals: true,
+                uses_native_externals: false,
                 can_run_on_erlang: true,
                 can_run_on_javascript: false,
+                can_run_on_native: false,
             },
             purity: Purity::Impure,
         },

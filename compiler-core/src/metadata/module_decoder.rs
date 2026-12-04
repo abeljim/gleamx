@@ -627,6 +627,9 @@ impl ModuleDecoder {
             implementations: self.implementations(reader.get_implementations()?),
             external_erlang: self.optional_external(reader.get_external_erlang()?)?,
             external_javascript: self.optional_external(reader.get_external_javascript()?)?,
+            external_native: self
+                .optional_external(reader.get_external_native()?)?
+                .map(Box::new),
             purity,
         })
     }
@@ -638,6 +641,8 @@ impl ModuleDecoder {
             uses_javascript_externals: reader.get_uses_javascript_externals(),
             can_run_on_erlang: reader.get_can_run_on_erlang(),
             can_run_on_javascript: reader.get_can_run_on_javascript(),
+            uses_native_externals: reader.get_uses_native_externals(),
+            can_run_on_native: reader.get_can_run_on_native(),
         }
     }
 

@@ -63,6 +63,9 @@ pub enum Target {
     #[strum(serialize = "javascript", serialize = "js")]
     #[serde(rename = "javascript", alias = "js")]
     JavaScript,
+    #[strum(serialize = "native")]
+    #[serde(rename = "native")]
+    Native,
 }
 
 impl Target {
@@ -84,6 +87,14 @@ impl Target {
     #[must_use]
     pub fn is_erlang(&self) -> bool {
         matches!(self, Self::Erlang)
+    }
+
+    /// Returns `true` if the target is [`Native`].
+    ///
+    /// [`Native`]: Target::Native
+    #[must_use]
+    pub fn is_native(&self) -> bool {
+        matches!(self, Self::Native)
     }
 }
 
@@ -148,6 +159,7 @@ pub enum TargetCodegenConfiguration {
     Erlang {
         app_file: Option<ErlangAppCodegenConfiguration>,
     },
+    Native,
 }
 
 impl TargetCodegenConfiguration {
@@ -155,6 +167,7 @@ impl TargetCodegenConfiguration {
         match self {
             Self::JavaScript { .. } => Target::JavaScript,
             Self::Erlang { .. } => Target::Erlang,
+            Self::Native => Target::Native,
         }
     }
 }

@@ -1,5 +1,6 @@
 use crate::{
     assert_js_module_error, assert_js_module_infer, assert_module_error, assert_module_infer,
+    assert_native_module_error, assert_native_module_infer,
 };
 
 // https://github.com/gleam-lang/gleam/issues/2324
@@ -251,5 +252,113 @@ fn javascript_cjs() {
 pub fn main() -> Int
 "#,
         vec![("main", "fn() -> Int")]
+    );
+}
+
+#[test]
+fn native_only_function_used_by_erlang_module() {
+    let module = r#"@external(native, "./ffi.c", "two")
+fn native_only() -> Int
+
+pub fn main() {
+  native_only()
+}
+"#;
+    assert_module_error!(module);
+    assert_native_module_infer!(module, vec![("main", "fn() -> Int")]);
+}
+
+#[test]
+fn erlang_only_function_used_by_native_module() {
+    let module = r#"@external(erlang, "one", "two")
+fn erlang_only() -> Int
+
+pub fn main() {
+  erlang_only()
+}
+"#;
+    assert_native_module_error!(module);
+    assert_module_infer!(module, vec![("main", "fn() -> Int")]);
+}
+
+#[test]
+fn javascript_only_function_used_by_native_module() {
+    let module = r#"@external(javascript, "one", "two")
+fn javascript_only() -> Int
+
+pub fn main() {
+  javascript_only()
+}
+"#;
+    assert_native_module_error!(module);
+}
+
+#[test]
+fn native_external_with_gleam_body_runs_on_all_targets() {
+    let module = r#"@external(native, "./ffi.c", "two")
+pub fn main() -> Int {
+  1
+}
+"#;
+    let expected = vec![("main", "fn() -> Int")];
+    assert_module_infer!(module, expected.clone());
+    assert_js_module_infer!(module, expected.clone());
+    assert_native_module_infer!(module, expected);
+}
+
+#[test]
+fn public_native_external() {
+    let module = r#"@external(native, "./ffi.c", "two")
+pub fn main() -> Int
+"#;
+    assert_native_module_infer!(module, vec![("main", "fn() -> Int")]);
+    assert_module_error!(module);
+    assert_js_module_error!(module);
+}
+
+#[test]
+fn native_external_in_subdirectory() {
+    assert_native_module_infer!(
+        r#"@external(native, "../internal/ffi_2.c", "two")
+pub fn main() -> Int
+"#,
+        vec![("main", "fn() -> Int")]
+    );
+}
+
+#[test]
+fn native_external_module_must_be_relative() {
+    assert_native_module_error!(
+        r#"@external(native, "ffi.c", "two")
+pub fn main() -> Int
+"#
+    );
+}
+
+#[test]
+fn native_external_module_must_be_a_c_file() {
+    assert_native_module_error!(
+        r#"@external(native, "./ffi.h", "two")
+pub fn main() -> Int
+"#
+    );
+}
+
+#[test]
+fn native_external_function_must_be_a_c_identifier() {
+    assert_native_module_error!(
+        r#"@external(native, "./ffi.c", "two-three")
+pub fn main() -> Int
+"#
+    );
+}
+
+#[test]
+fn invalid_native_external_is_an_error_on_other_targets() {
+    assert_module_error!(
+        r#"@external(native, "./ffi.c", "1two")
+@external(erlang, "one", "two")
+pub fn main() -> Int
+"#
     );
 }

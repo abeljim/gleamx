@@ -33,6 +33,8 @@ pub fn command(options: CompilePackage) -> Result<()> {
                 .javascript_prelude
                 .ok_or_else(|| Error::JavaScriptPreludeRequired)?,
         },
+        // The C runtime is written to the libraries directory.
+        Target::Native => TargetCodegenConfiguration::Native,
     };
 
     tracing::info!("Compiling package");

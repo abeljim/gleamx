@@ -67,6 +67,7 @@ pub mod fs;
 mod hex;
 mod http;
 mod lsp;
+mod native;
 mod new;
 mod owner;
 mod panic;

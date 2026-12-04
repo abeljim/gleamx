@@ -1,0 +1,18 @@
+---
+source: compiler-core/src/type_/tests/externals.rs
+expression: "@external(native, \"./ffi.c\", \"two-three\")\npub fn main() -> Int\n"
+---
+----- SOURCE CODE
+@external(native, "./ffi.c", "two-three")
+pub fn main() -> Int
+
+
+----- ERROR
+error: Invalid native function
+  ┌─ /src/one/two.gleam:2:1
+  │
+2 │ pub fn main() -> Int
+  │ ^^^^^^^^^^^^^
+
+The function `main` has an external native implementation but the function
+name `two-three` is not a valid C identifier.

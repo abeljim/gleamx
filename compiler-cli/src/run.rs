@@ -125,7 +125,7 @@ pub fn setup(
     let built = crate::build::main(paths, options, manifest)?;
 
     // A module can not be run if it does not exist or does not have a public main function.
-    let main_function = get_or_suggest_main_function(built, &module, target)?;
+    let main_function = get_or_suggest_main_function(&built, &module, target)?;
 
     telemetry.running(&format!("{module}.main"));
 
@@ -152,6 +152,19 @@ pub fn setup(
             Runtime::Bun => {
                 run_javascript_bun_command(paths, &main_function.package, &module, arguments)
             }
+        },
+        Target::Native => match runtime {
+            Some(r) => Err(Error::InvalidRuntime {
+                target: Target::Native,
+                invalid_runtime: r,
+            }),
+            None => crate::native::link_and_run_command(
+                paths,
+                &built,
+                &root_config.name,
+                &module,
+                arguments,
+            ),
         },
     }
 }
@@ -373,7 +386,7 @@ fn is_gleam_module(module: &str) -> bool {
 
 /// If provided module is not executable, suggest a possible valid module.
 fn get_or_suggest_main_function(
-    built: Built,
+    built: &Built,
     module: &str,
     target: Target,
 ) -> Result<ModuleFunction, Error> {

@@ -431,6 +431,22 @@ pub enum Error {
         name: EcoString,
     },
 
+    /// A function's native implementation has been given but its module is not
+    /// a relative path to a C source file.
+    InvalidExternalNativeModule {
+        location: SrcSpan,
+        module: EcoString,
+        name: EcoString,
+    },
+
+    /// A function's native implementation has been given but its function is
+    /// not a valid C identifier.
+    InvalidExternalNativeFunction {
+        location: SrcSpan,
+        function: EcoString,
+        name: EcoString,
+    },
+
     /// A case expression is missing one or more patterns to match all possible
     /// values of the type.
     InexhaustiveCaseExpression {
@@ -1292,6 +1308,8 @@ impl Error {
             | Error::UnsupportedExpressionTarget { location, .. }
             | Error::InvalidExternalJavascriptModule { location, .. }
             | Error::InvalidExternalJavascriptFunction { location, .. }
+            | Error::InvalidExternalNativeModule { location, .. }
+            | Error::InvalidExternalNativeFunction { location, .. }
             | Error::InexhaustiveCaseExpression { location, .. }
             | Error::MissingCaseBody { location }
             | Error::InexhaustiveLetAssignment { location, .. }

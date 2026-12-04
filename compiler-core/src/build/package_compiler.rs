@@ -3,6 +3,7 @@ use crate::build::package_loader::CacheFiles;
 use crate::inline;
 use crate::io::files_with_extension;
 use crate::line_numbers::{self, LineNumbers};
+use crate::native;
 use crate::type_::PRELUDE_MODULE_NAME;
 use crate::{
     Error, Result, Warning,
@@ -366,7 +367,64 @@ where
             TargetCodegenConfiguration::Erlang { app_file } => {
                 self.perform_erlang_codegen(modules, app_file.as_ref())
             }
+            TargetCodegenConfiguration::Native => self.perform_native_codegen(modules),
         }
+    }
+
+    /// Writes each module's LLVM bitcode to `_gleam_artefacts/<module>.bc`,
+    /// copies the package's C FFI files next to them, and writes the C runtime
+    /// to the target's build directory (shared by all packages). Linking is
+    /// left to `gleam run` and `gleam test`.
+    fn perform_native_codegen(&mut self, modules: &[Module]) -> Result<(), Error> {
+        let build_dir = self.out.join(paths::ARTEFACT_DIRECTORY_NAME);
+        self.io.mkdir(&build_dir)?;
+
+        if self.copy_native_files {
+            self.copy_project_native_files(&build_dir, &mut HashSet::new())?;
+        } else {
+            tracing::debug!("skipping_native_file_copying");
+        }
+
+        self.write_native_runtime()?;
+
+        for module in modules {
+            let config = native::ModuleConfig {
+                module: &module.ast,
+                line_numbers: &module.ast.type_info.line_numbers,
+                path: &module.input_path,
+            };
+            let bitcode = native::module_bitcode(&config).map_err(|error| match error {
+                native::Error::Unsupported { feature, location } => Error::NativeUnsupported {
+                    path: module.input_path.clone(),
+                    src: module.code.clone(),
+                    feature,
+                    location,
+                },
+            })?;
+            let path = build_dir.join(native::bitcode_file_name(&module.name));
+            tracing::debug!(name = ?module.name, "Generated native module");
+            self.io.write_bytes(&path, &bitcode)?;
+        }
+
+        Ok(())
+    }
+
+    /// Writes the C runtime to the target's build directory, unless it is
+    /// already there and up to date, so rebuilding leaves its modification
+    /// time alone.
+    fn write_native_runtime(&self) -> Result<(), Error> {
+        self.io.mkdir(self.lib)?;
+        for (name, contents) in [
+            (native::RUNTIME_C_FILE_NAME, native::runtime::GLEAM_RT_C),
+            (native::RUNTIME_H_FILE_NAME, native::runtime::GLEAM_RT_H),
+        ] {
+            let path = self.lib.join(name);
+            if self.io.is_file(&path) && self.io.read(&path)? == contents {
+                continue;
+            }
+            self.io.write(&path, contents)?;
+        }
+        Ok(())
     }
 
     fn perform_erlang_codegen(
