@@ -1,0 +1,11 @@
+# Native benchmarks
+
+Small programs (`src/bench/*.gleam`) exercising one thing each: calls and
+fixnums (`fib`, `int_loop`), Float arithmetic (`float_loop`), list
+pipelines (`lists`), a persistent tree of records (`tree`), strings and
+string trees (`strings`), and dicts (`dicts`).
+
+`./run.sh [benchmark ...]` times each natively (the linked executable) and on
+Erlang (`erl` directly), best of 3 wall-clock runs, and checks they print the
+same. Erlang's times include its start-up, about 0.25 s. It needs the
+compiler built (`cargo build --bin gleam`, or `$GLEAM`), clang 22 and `erl`.

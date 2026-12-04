@@ -1,0 +1,6 @@
+name = "bench"
+version = "1.0.0"
+description = "Benchmarks of the native target (see README.md)"
+
+[dependencies]
+gleam_stdlib = { path = "../gleam_stdlib" }
