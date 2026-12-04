@@ -952,7 +952,7 @@ impl Body<'_, '_, '_> {
                 self.bool_word(equal)
             }
             PrimOp::EqString => self.call_runtime(RuntimeFunction::StringEq, &[a, b]),
-            PrimOp::Eq => self.call_runtime(RuntimeFunction::Eq, &[a, b]),
+            PrimOp::Eq => self.generic_eq(a, b),
             PrimOp::StringConcat => self.call_runtime(RuntimeFunction::StringConcat, &[a, b]),
             PrimOp::StringStartsWith => {
                 self.call_runtime(RuntimeFunction::StringStartsWith, &[a, b])
@@ -962,6 +962,38 @@ impl Body<'_, '_, '_> {
             }
             PrimOp::Echo => self.call_runtime(RuntimeFunction::Echo, &[a, b]),
         }
+    }
+
+    /// Structural equality of two values of the same type. When either is
+    /// an immediate, they are equal exactly when their words are (`Int`s are
+    /// canonical, constructors without fields are their tags, and an
+    /// immediate never equals an object of the same type); two objects are
+    /// compared by `gleam_rt_eq`.
+    fn generic_eq(&mut self, a: Value, b: Value) -> Value {
+        let fast = self.block();
+        let slow = self.block();
+        let done = self.block();
+        let either = self.bin(FunctionInstructionTag::Or, a, b);
+        let either_immediate = self.is_immediate(either);
+        let _ = self
+            .wip
+            .br_cond(either_immediate, fast, slow, WipFunctionBrCondWeights::None);
+        self.switch_to(fast);
+        let same = self.icmp(IntegerCondition::Eq, a, b);
+        let fast_result = self.bool_word(same);
+        let _ = self.wip.br(done);
+        self.switch_to(slow);
+        let slow_result = self.call_runtime(RuntimeFunction::Eq, &[a, b]);
+        let slow_end = self.wip.cursor.block;
+        let _ = self.wip.br(done);
+        self.switch_to(done);
+        let phi = self.wip.open_phi(Type::I64, b"");
+        phi.finish_open(
+            &[fast_result, slow_result],
+            &[fast, slow_end],
+            &mut self.wip,
+        );
+        phi.to_value()
     }
 
     // --- Ints -------------------------------------------------------------
