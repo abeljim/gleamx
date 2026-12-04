@@ -393,6 +393,213 @@ pub fn inst_freeze(gpa: Allocator) !Builder {
     return b;
 }
 
+/// Forward references (operands laid out after their use) in the arithmetic
+/// instructions: every binary, cast, compare, `fneg` and `select` record
+/// variant. The uses are in an unreachable block laid out before the
+/// unreachable block that defines their operands. LLVM 22 writes an operand
+/// with `pushValueAndType`, which adds the type of a forward reference, or
+/// with `pushValue`, which never does (a binary's or compare's right operand,
+/// a select's false value). gleamx fix: the records lacked the types.
+pub fn inst_forward_ref_arith(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_forward_ref_arith");
+    errdefer b.deinit();
+    const f = try b.addFunction(try b.fnType(.void, &.{ .i32, .double, .i1 }, .normal), try b.strtabString("arith"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.retVoid();
+    const uses = try wip.block(0, "uses");
+    const defs = try wip.block(0, "defs");
+    wip.cursor = .{ .block = defs };
+    const x = try wip.bin(.add, wip.arg(0), try b.intValue(.i32, 1), "x");
+    const d = try wip.bin(.fadd, wip.arg(1), try b.doubleValue(1.0), "d");
+    const c = try wip.icmp(.eq, wip.arg(0), try b.intValue(.i32, 0), "c");
+    _ = try wip.@"unreachable"();
+    wip.cursor = .{ .block = uses };
+    _ = try wip.bin(.add, x, try b.intValue(.i32, 2), "add");
+    _ = try wip.bin(.sub, wip.arg(0), x, "rhs_only");
+    _ = try wip.bin(.@"udiv exact", x, try b.intValue(.i32, 3), "exact");
+    _ = try wip.bin(.@"add nuw nsw", x, try b.intValue(.i32, 4), "nuw_nsw");
+    _ = try wip.bin(.@"fmul fast", d, try b.doubleValue(2.0), "fast");
+    _ = try wip.cast(.trunc, x, .i8, "trunc");
+    _ = try wip.cast(.@"trunc nuw", x, .i8, "trunc_nuw");
+    _ = try wip.cast(.sitofp, x, .float, "sitofp");
+    _ = try wip.icmp(.slt, x, try b.intValue(.i32, 5), "icmp");
+    _ = try wip.icmp(.ne, wip.arg(0), x, "icmp_rhs_only");
+    _ = try wip.fcmp(.fast, .olt, d, try b.doubleValue(0.0), "fcmp_fast");
+    _ = try wip.un(.fneg, d, "fneg");
+    _ = try wip.un(.@"fneg fast", d, "fneg_fast");
+    _ = try wip.select(.normal, c, x, try b.intValue(.i32, 0), "select");
+    _ = try wip.select(.normal, wip.arg(2), wip.arg(0), x, "select_false_only");
+    _ = try wip.select(.fast, wip.arg(2), d, wip.arg(1), "select_fast");
+    _ = try wip.@"unreachable"();
+    try wip.finish();
+    return b;
+}
+
+/// Forward references, as in `inst_forward_ref_arith`, in the vector and
+/// aggregate instructions and `getelementptr` (base and indices). The
+/// `insertelement` element and the `shufflevector` right operand are
+/// `pushValue` operands.
+pub fn inst_forward_ref_aggregate(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_forward_ref_aggregate");
+    errdefer b.deinit();
+    const v4 = try b.vectorType(.normal, 4, .i32);
+    const s_ty = try b.structType(.normal, &.{ .i32, .double });
+    const f = try b.addFunction(try b.fnType(.void, &.{ v4, s_ty, .ptr, .i64 }, .normal), try b.strtabString("aggregates"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.retVoid();
+    const uses = try wip.block(0, "uses");
+    const defs = try wip.block(0, "defs");
+    wip.cursor = .{ .block = defs };
+    const v = try wip.bin(.add, wip.arg(0), wip.arg(0), "v");
+    const agg = try wip.insertValue(wip.arg(1), try b.intValue(.i32, 1), &.{0}, "agg");
+    const first = try wip.extractValue(wip.arg(1), &.{0}, "first");
+    const elem = try wip.bin(.add, first, try b.intValue(.i32, 1), "elem");
+    const idx = try wip.bin(.add, wip.arg(3), try b.intValue(.i64, 1), "idx");
+    const p = try wip.gep(.normal, .i8, wip.arg(2), &.{try b.intValue(.i64, 8)}, "p");
+    _ = try wip.@"unreachable"();
+    wip.cursor = .{ .block = uses };
+    _ = try wip.extractValue(agg, &.{1}, "extractvalue");
+    _ = try wip.insertValue(agg, elem, &.{0}, "insertvalue");
+    _ = try wip.insertValue(wip.arg(1), elem, &.{0}, "insertvalue_elem");
+    _ = try wip.extractElement(v, idx, "extractelement");
+    _ = try wip.extractElement(wip.arg(0), idx, "extractelement_index");
+    _ = try wip.insertElement(v, elem, idx, "insertelement");
+    _ = try wip.insertElement(wip.arg(0), elem, try b.intValue(.i64, 0), "insertelement_elem");
+    const mask = try b.vectorValue(v4, &.{
+        try b.intConst(.i32, 0), try b.intConst(.i32, 4), try b.intConst(.i32, 1), try b.intConst(.i32, 5),
+    });
+    _ = try wip.shuffleVector(v, wip.arg(0), mask, "shufflevector");
+    _ = try wip.shuffleVector(wip.arg(0), v, mask, "shufflevector_rhs");
+    _ = try wip.gep(.inbounds, .i32, p, &.{idx}, "gep");
+    _ = try wip.gep(.normal, s_ty, wip.arg(2), &.{ idx, try b.intValue(.i32, 1) }, "gep_index");
+    _ = try wip.@"unreachable"();
+    try wip.finish();
+    return b;
+}
+
+/// Forward references, as in `inst_forward_ref_arith`, in the memory
+/// instructions: plain and atomic `load` and `store`, `atomicrmw`, `cmpxchg`
+/// (whose new value is a `pushValue` operand) and an `alloca` size (an
+/// absolute value id, so never typed).
+pub fn inst_forward_ref_memory(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_forward_ref_memory");
+    errdefer b.deinit();
+    const f = try b.addFunction(try b.fnType(.void, &.{ .ptr, .i32 }, .normal), try b.strtabString("memory"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.retVoid();
+    const uses = try wip.block(0, "uses");
+    const defs = try wip.block(0, "defs");
+    wip.cursor = .{ .block = defs };
+    const p = try wip.gep(.normal, .i8, wip.arg(0), &.{try b.intValue(.i64, 4)}, "p");
+    const v = try wip.bin(.add, wip.arg(1), try b.intValue(.i32, 1), "v");
+    _ = try wip.@"unreachable"();
+    wip.cursor = .{ .block = uses };
+    _ = try wip.load(.normal, .i32, p, .default, "load");
+    _ = try wip.loadAtomic(.@"volatile", .i32, p, .singlethread, .acquire, .fromByteUnits(4), "load_atomic");
+    _ = try wip.store(.normal, v, wip.arg(0), .default);
+    _ = try wip.store(.normal, wip.arg(1), p, .default);
+    _ = try wip.storeAtomic(.normal, v, p, .system, .release, .fromByteUnits(4));
+    _ = try wip.atomicrmw(.normal, .add, p, v, .system, .seq_cst, .fromByteUnits(4), "rmw");
+    _ = try wip.atomicrmw(.normal, .xchg, wip.arg(0), v, .system, .monotonic, .fromByteUnits(4), "rmw_val");
+    _ = try wip.cmpxchg(.strong, .normal, p, v, v, .system, .seq_cst, .seq_cst, .fromByteUnits(4), "cmpxchg");
+    _ = try wip.cmpxchg(.weak, .normal, wip.arg(0), wip.arg(1), v, .system, .acquire, .monotonic, .fromByteUnits(4), "cmpxchg_new");
+    _ = try wip.alloca(.normal, .i64, v, .default, .default, "alloca");
+    _ = try wip.@"unreachable"();
+    try wip.finish();
+    return b;
+}
+
+/// Forward references, as in `inst_forward_ref_arith`, in calls (the callee,
+/// fixed arguments, which are `pushValue` operands, and variadic arguments),
+/// `ret`, the `br`, `switch` and `indirectbr` operands (`pushValue`) and
+/// `va_arg` (`pushValue`); and within one unreachable block, where moving the
+/// cursor back puts uses before their definition. The `store` there uses the
+/// value defined right after it, whose id is the store's own (`ValID ==
+/// InstID`, a forward reference).
+pub fn inst_forward_ref_control(gpa: Allocator) !Builder {
+    var b = try common.init(gpa, "inst_forward_ref_control");
+    errdefer b.deinit();
+    const int_fn = try b.fnType(.i32, &.{.i32}, .normal);
+    const float_fn = try b.fnType(.double, &.{.double}, .normal);
+    const callee = try b.addFunction(int_fn, try b.strtabString("callee"), .default);
+    const fcallee = try b.addFunction(float_fn, try b.strtabString("fcallee"), .default);
+    const vararg_ty = try b.fnType(.i32, &.{.ptr}, .vararg);
+    const printf = try b.addFunction(vararg_ty, try b.strtabString("printf"), .default);
+
+    const f = try b.addFunction(try b.fnType(.i32, &.{ .i32, .ptr }, .normal), try b.strtabString("calls"), .default);
+    var wip = try Builder.WipFunction.init(&b, .{ .function = f, .strip = false });
+    defer wip.deinit();
+    wip.cursor = .{ .block = try wip.block(0, "entry") };
+    _ = try wip.ret(wip.arg(0));
+    const uses = try wip.block(1, "uses");
+    const defs = try wip.block(0, "defs");
+    wip.cursor = .{ .block = defs };
+    const x = try wip.bin(.add, wip.arg(0), try b.intValue(.i32, 1), "x");
+    const fp = try wip.load(.normal, .ptr, wip.arg(1), .default, "fp");
+    const d = try wip.cast(.sitofp, wip.arg(0), .double, "d");
+    const list = try wip.alloca(.normal, .ptr, .none, .default, .default, "list");
+    _ = try wip.br(uses);
+    wip.cursor = .{ .block = uses };
+    _ = try wip.call(.normal, .ccc, .none, int_fn, callee.toValue(&b), &.{x}, "fixed_arg");
+    _ = try wip.call(.normal, .ccc, .none, int_fn, fp, &.{wip.arg(0)}, "callee");
+    _ = try wip.call(.tail_fast, .ccc, .none, float_fn, fp, &.{d}, "callee_fast");
+    _ = try wip.call(.fast, .ccc, .none, float_fn, fcallee.toValue(&b), &.{d}, "fixed_arg_fast");
+    _ = try wip.call(.normal, .ccc, .none, vararg_ty, printf.toValue(&b), &.{ wip.arg(1), x, d }, "varargs");
+    _ = try wip.vaArg(list, .i32, "va_arg");
+    _ = try wip.ret(x);
+    try wip.finish();
+
+    const g = try b.addFunction(try b.fnType(.void, &.{ .i32, .i1 }, .normal), try b.strtabString("terminators"), .default);
+    var wip_g = try Builder.WipFunction.init(&b, .{ .function = g, .strip = false });
+    defer wip_g.deinit();
+    wip_g.cursor = .{ .block = try wip_g.block(0, "entry") };
+    _ = try wip_g.retVoid();
+    const cond_br = try wip_g.block(0, "cond_br");
+    const switch_block = try wip_g.block(1, "switch");
+    const indirect = try wip_g.block(2, "indirect");
+    const defs_g = try wip_g.block(2, "defs");
+    wip_g.cursor = .{ .block = defs_g };
+    const y = try wip_g.bin(.add, wip_g.arg(0), try b.intValue(.i32, 1), "y");
+    const c = try wip_g.icmp(.eq, y, try b.intValue(.i32, 0), "c");
+    const addr = try wip_g.select(
+        .normal,
+        wip_g.arg(1),
+        try b.blockAddrValue(g, @fromBackingInt(4)),
+        try b.nullValue(.ptr),
+        "addr",
+    );
+    _ = try wip_g.retVoid();
+    wip_g.cursor = .{ .block = cond_br };
+    _ = try wip_g.brCond(c, switch_block, indirect, .none);
+    wip_g.cursor = .{ .block = switch_block };
+    var sw = try wip_g.@"switch"(y, indirect, 1, .none);
+    try sw.addCase(try b.intConst(.i32, 0), defs_g, &wip_g);
+    sw.finish(&wip_g);
+    wip_g.cursor = .{ .block = indirect };
+    _ = try wip_g.indirectbr(addr, &.{defs_g});
+    try wip_g.finish();
+
+    const h = try b.addFunction(try b.fnType(.i32, &.{ .i32, .ptr }, .normal), try b.strtabString("same_block"), .default);
+    var wip_h = try Builder.WipFunction.init(&b, .{ .function = h, .strip = false });
+    defer wip_h.deinit();
+    wip_h.cursor = .{ .block = try wip_h.block(0, "entry") };
+    _ = try wip_h.ret(wip_h.arg(0));
+    wip_h.cursor = .{ .block = try wip_h.block(0, "backwards") };
+    const z = try wip_h.bin(.add, wip_h.arg(0), try b.intValue(.i32, 1), "z");
+    _ = try wip_h.ret(z);
+    wip_h.cursor.instruction = 0;
+    _ = try wip_h.bin(.mul, z, try b.intValue(.i32, 2), "before");
+    _ = try wip_h.store(.normal, z, wip_h.arg(1), .default);
+    try wip_h.finish();
+    return b;
+}
+
 /// Every cast instruction via `cast`.
 pub fn inst_cast(gpa: Allocator) !Builder {
     var b = try common.init(gpa, "inst_cast");

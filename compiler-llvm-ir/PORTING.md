@@ -426,6 +426,18 @@ Phase 2, `bitcode.rs` (`toBitcode`):
   builder, and each defined function is cloned before its block is written
   (upstream iterates over copies of the `Function` structs). Output is
   unchanged.
+- The forward-reference helpers of the reference (a gleamx fix:
+  `pushValueAndType`, `writeFunctionRecord`, `writeCallRecord`) are
+  `Builder` methods there, for `typeOf`; in Rust they are free fns that take
+  `forward_types` instead: the types of the instruction's forward-referenced
+  `pushValueAndType` operands, which the function block loop computes, in
+  record order, before its adapter borrows the builder. The operands come
+  from the Rust-only `value_and_type_operands`, which lists the operands
+  LLVM writes with `pushValueAndType` for each instruction tag. Zig's
+  `[Abbrev.ops.len - 1]?Value` is a slice whose length is asserted, and
+  `writeCallRecord`'s duck-typed `params` is the private trait `CallAbbrev`
+  (implemented by `ModuleBlockFunctionBlockCall` and
+  `ModuleBlockFunctionBlockCallFast`).
 - The loops over variables and functions that write GLOBALVAR and FUNCTION
   records iterate by index: a global's partition (a gleamx fix) interns a
   strtab string, which needs `&mut Builder` inside the loop.

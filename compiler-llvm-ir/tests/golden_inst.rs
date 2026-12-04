@@ -635,6 +635,327 @@ fn inst_freeze() {
 }
 
 #[test]
+fn inst_forward_ref_arith() {
+    use FunctionInstructionTag as T;
+    let mut b = init("inst_forward_ref_arith");
+    let f = add_normal_fn(
+        &mut b,
+        Type::VOID,
+        &[Type::I32, Type::DOUBLE, Type::I1],
+        "arith",
+    );
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    wip.ret_void();
+    let uses = wip.block(0, b"uses");
+    let defs = wip.block(0, b"defs");
+    wip.cursor = at(defs);
+    let (a0, a1, a2) = (wip.arg(0), wip.arg(1), wip.arg(2));
+    let one = wip.builder.int_value(Type::I32, 1);
+    let x = wip.bin(T::Add, a0, one, b"x");
+    let one = wip.builder.double_value(1.0);
+    let d = wip.bin(T::Fadd, a1, one, b"d");
+    let zero = wip.builder.int_value(Type::I32, 0);
+    let c = wip.icmp(IntegerCondition::Eq, a0, zero, b"c");
+    wip.unreachable();
+    wip.cursor = at(uses);
+    let two = wip.builder.int_value(Type::I32, 2);
+    wip.bin(T::Add, x, two, b"add");
+    wip.bin(T::Sub, a0, x, b"rhs_only");
+    let three = wip.builder.int_value(Type::I32, 3);
+    wip.bin(T::UdivExact, x, three, b"exact");
+    let four = wip.builder.int_value(Type::I32, 4);
+    wip.bin(T::AddNuwNsw, x, four, b"nuw_nsw");
+    let two = wip.builder.double_value(2.0);
+    wip.bin(T::FmulFast, d, two, b"fast");
+    wip.cast(T::Trunc, x, Type::I8, b"trunc");
+    wip.cast(T::TruncNuw, x, Type::I8, b"trunc_nuw");
+    wip.cast(T::Sitofp, x, Type::FLOAT, b"sitofp");
+    let five = wip.builder.int_value(Type::I32, 5);
+    wip.icmp(IntegerCondition::Slt, x, five, b"icmp");
+    wip.icmp(IntegerCondition::Ne, a0, x, b"icmp_rhs_only");
+    let zero = wip.builder.double_value(0.0);
+    wip.fcmp(
+        FastMathKind::Fast,
+        FloatCondition::Olt,
+        d,
+        zero,
+        b"fcmp_fast",
+    );
+    wip.un(T::Fneg, d, b"fneg");
+    wip.un(T::FnegFast, d, b"fneg_fast");
+    let zero = wip.builder.int_value(Type::I32, 0);
+    wip.select(FastMathKind::Normal, c, x, zero, b"select");
+    wip.select(FastMathKind::Normal, a2, a0, x, b"select_false_only");
+    wip.select(FastMathKind::Fast, a2, d, a1, b"select_fast");
+    wip.unreachable();
+    finish(wip);
+    check("inst_forward_ref_arith", b);
+}
+
+#[test]
+fn inst_forward_ref_aggregate() {
+    use ConstantGetElementPtrKind::{Inbounds, Normal};
+    let mut b = init("inst_forward_ref_aggregate");
+    let v4 = b.vector_type(TypeVectorKind::Normal, 4, Type::I32);
+    let s_ty = b.struct_type(TypeStructureKind::Normal, &[Type::I32, Type::DOUBLE]);
+    let f = add_normal_fn(
+        &mut b,
+        Type::VOID,
+        &[v4, s_ty, Type::PTR, Type::I64],
+        "aggregates",
+    );
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    wip.ret_void();
+    let uses = wip.block(0, b"uses");
+    let defs = wip.block(0, b"defs");
+    wip.cursor = at(defs);
+    let (a0, a1, a2, a3) = (wip.arg(0), wip.arg(1), wip.arg(2), wip.arg(3));
+    let v = wip.bin(FunctionInstructionTag::Add, a0, a0, b"v");
+    let one = wip.builder.int_value(Type::I32, 1);
+    let agg = wip.insert_value(a1, one, &[0], b"agg");
+    let first = wip.extract_value(a1, &[0], b"first");
+    let one = wip.builder.int_value(Type::I32, 1);
+    let elem = wip.bin(FunctionInstructionTag::Add, first, one, b"elem");
+    let one = wip.builder.int_value(Type::I64, 1);
+    let idx = wip.bin(FunctionInstructionTag::Add, a3, one, b"idx");
+    let eight = wip.builder.int_value(Type::I64, 8);
+    let p = wip.gep(Normal, Type::I8, a2, &[eight], b"p");
+    wip.unreachable();
+    wip.cursor = at(uses);
+    wip.extract_value(agg, &[1], b"extractvalue");
+    wip.insert_value(agg, elem, &[0], b"insertvalue");
+    wip.insert_value(a1, elem, &[0], b"insertvalue_elem");
+    wip.extract_element(v, idx, b"extractelement");
+    wip.extract_element(a0, idx, b"extractelement_index");
+    wip.insert_element(v, elem, idx, b"insertelement");
+    let zero = wip.builder.int_value(Type::I64, 0);
+    wip.insert_element(a0, elem, zero, b"insertelement_elem");
+    let lanes: Vec<Constant> = [0, 4, 1, 5]
+        .into_iter()
+        .map(|lane| wip.builder.int_const(Type::I32, lane))
+        .collect();
+    let mask = wip.builder.vector_value(v4, &lanes);
+    wip.shuffle_vector(v, a0, mask, b"shufflevector");
+    wip.shuffle_vector(a0, v, mask, b"shufflevector_rhs");
+    wip.gep(Inbounds, Type::I32, p, &[idx], b"gep");
+    let one = wip.builder.int_value(Type::I32, 1);
+    wip.gep(Normal, s_ty, a2, &[idx, one], b"gep_index");
+    wip.unreachable();
+    finish(wip);
+    check("inst_forward_ref_aggregate", b);
+}
+
+#[test]
+fn inst_forward_ref_memory() {
+    use AtomicOrdering as O;
+    use MemoryAccessKind::{Normal, Volatile};
+    use SyncScope::{Singlethread, System};
+    let mut b = init("inst_forward_ref_memory");
+    let f = add_normal_fn(&mut b, Type::VOID, &[Type::PTR, Type::I32], "memory");
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    wip.ret_void();
+    let uses = wip.block(0, b"uses");
+    let defs = wip.block(0, b"defs");
+    wip.cursor = at(defs);
+    let (a0, a1) = (wip.arg(0), wip.arg(1));
+    let four = wip.builder.int_value(Type::I64, 4);
+    let p = wip.gep(
+        ConstantGetElementPtrKind::Normal,
+        Type::I8,
+        a0,
+        &[four],
+        b"p",
+    );
+    let one = wip.builder.int_value(Type::I32, 1);
+    let v = wip.bin(FunctionInstructionTag::Add, a1, one, b"v");
+    wip.unreachable();
+    wip.cursor = at(uses);
+    wip.load(Normal, Type::I32, p, Alignment::DEFAULT, b"load");
+    wip.load_atomic(
+        Volatile,
+        Type::I32,
+        p,
+        Singlethread,
+        O::Acquire,
+        align(4),
+        b"load_atomic",
+    );
+    store(&mut wip, v, a0);
+    store(&mut wip, a1, p);
+    wip.store_atomic(Normal, v, p, System, O::Release, align(4));
+    use FunctionInstructionAtomicRmwOperation as Op;
+    wip.atomicrmw(Normal, Op::Add, p, v, System, O::SeqCst, align(4), b"rmw");
+    wip.atomicrmw(
+        Normal,
+        Op::Xchg,
+        a0,
+        v,
+        System,
+        O::Monotonic,
+        align(4),
+        b"rmw_val",
+    );
+    use FunctionInstructionCmpXchgKind::{Strong, Weak};
+    wip.cmpxchg(
+        Strong,
+        Normal,
+        p,
+        v,
+        v,
+        System,
+        O::SeqCst,
+        O::SeqCst,
+        align(4),
+        b"cmpxchg",
+    );
+    wip.cmpxchg(
+        Weak,
+        Normal,
+        a0,
+        a1,
+        v,
+        System,
+        O::Acquire,
+        O::Monotonic,
+        align(4),
+        b"cmpxchg_new",
+    );
+    wip.alloca(
+        FunctionInstructionAllocaKind::Normal,
+        Type::I64,
+        v,
+        Alignment::DEFAULT,
+        AddrSpace::DEFAULT,
+        b"alloca",
+    );
+    wip.unreachable();
+    finish(wip);
+    check("inst_forward_ref_memory", b);
+}
+
+#[test]
+fn inst_forward_ref_control() {
+    use FunctionInstructionCallKind as K;
+    use FunctionInstructionTag as T;
+    let mut b = init("inst_forward_ref_control");
+    let int_fn = b.fn_type(Type::I32, &[Type::I32], TypeFunctionKind::Normal);
+    let float_fn = b.fn_type(Type::DOUBLE, &[Type::DOUBLE], TypeFunctionKind::Normal);
+    let name = s(&mut b, "callee");
+    let callee = b.add_function(int_fn, name, AddrSpace::DEFAULT);
+    let name = s(&mut b, "fcallee");
+    let fcallee = b.add_function(float_fn, name, AddrSpace::DEFAULT);
+    let vararg_ty = b.fn_type(Type::I32, &[Type::PTR], TypeFunctionKind::Vararg);
+    let name = s(&mut b, "printf");
+    let printf = b.add_function(vararg_ty, name, AddrSpace::DEFAULT);
+
+    let f = add_normal_fn(&mut b, Type::I32, &[Type::I32, Type::PTR], "calls");
+    let mut wip = wip_init(&mut b, f);
+    wip.cursor = at(wip.block(0, b"entry"));
+    let (a0, a1) = (wip.arg(0), wip.arg(1));
+    wip.ret(a0);
+    let uses = wip.block(1, b"uses");
+    let defs = wip.block(0, b"defs");
+    wip.cursor = at(defs);
+    let one = wip.builder.int_value(Type::I32, 1);
+    let x = wip.bin(T::Add, a0, one, b"x");
+    let fp = wip.load(
+        MemoryAccessKind::Normal,
+        Type::PTR,
+        a1,
+        Alignment::DEFAULT,
+        b"fp",
+    );
+    let d = wip.cast(T::Sitofp, a0, Type::DOUBLE, b"d");
+    let list = wip.alloca(
+        FunctionInstructionAllocaKind::Normal,
+        Type::PTR,
+        Value::NONE,
+        Alignment::DEFAULT,
+        AddrSpace::DEFAULT,
+        b"list",
+    );
+    wip.br(uses);
+    wip.cursor = at(uses);
+    let ccc = CallConv::CCC;
+    let none = FunctionAttributes::NONE;
+    let callee_val = callee.to_value(wip.builder);
+    wip.call(K::Normal, ccc, none, int_fn, callee_val, &[x], b"fixed_arg");
+    wip.call(K::Normal, ccc, none, int_fn, fp, &[a0], b"callee");
+    wip.call(K::TailFast, ccc, none, float_fn, fp, &[d], b"callee_fast");
+    let fcallee_val = fcallee.to_value(wip.builder);
+    wip.call(
+        K::Fast,
+        ccc,
+        none,
+        float_fn,
+        fcallee_val,
+        &[d],
+        b"fixed_arg_fast",
+    );
+    let printf_val = printf.to_value(wip.builder);
+    wip.call(
+        K::Normal,
+        ccc,
+        none,
+        vararg_ty,
+        printf_val,
+        &[a1, x, d],
+        b"varargs",
+    );
+    wip.va_arg(list, Type::I32, b"va_arg");
+    wip.ret(x);
+    finish(wip);
+
+    let g = add_normal_fn(&mut b, Type::VOID, &[Type::I32, Type::I1], "terminators");
+    let mut wip_g = wip_init(&mut b, g);
+    wip_g.cursor = at(wip_g.block(0, b"entry"));
+    wip_g.ret_void();
+    let cond_br = wip_g.block(0, b"cond_br");
+    let switch_block = wip_g.block(1, b"switch");
+    let indirect = wip_g.block(2, b"indirect");
+    let defs_g = wip_g.block(2, b"defs");
+    wip_g.cursor = at(defs_g);
+    let (g0, g1) = (wip_g.arg(0), wip_g.arg(1));
+    let one = wip_g.builder.int_value(Type::I32, 1);
+    let y = wip_g.bin(T::Add, g0, one, b"y");
+    let zero = wip_g.builder.int_value(Type::I32, 0);
+    let c = wip_g.icmp(IntegerCondition::Eq, y, zero, b"c");
+    let target = wip_g.builder.block_addr_value(g, WipFunctionBlockIndex(4));
+    let null = wip_g.builder.null_value(Type::PTR);
+    let addr = wip_g.select(FastMathKind::Normal, g1, target, null, b"addr");
+    wip_g.ret_void();
+    wip_g.cursor = at(cond_br);
+    wip_g.br_cond(c, switch_block, indirect, WipFunctionBrCondWeights::None);
+    wip_g.cursor = at(switch_block);
+    let mut sw = wip_g.switch(y, indirect, 1, FunctionInstructionBrCondWeights::NONE);
+    let case = wip_g.builder.int_const(Type::I32, 0);
+    sw.add_case(case, defs_g, &mut wip_g);
+    sw.finish(&mut wip_g);
+    wip_g.cursor = at(indirect);
+    wip_g.indirectbr(addr, &[defs_g]);
+    finish(wip_g);
+
+    let h = add_normal_fn(&mut b, Type::I32, &[Type::I32, Type::PTR], "same_block");
+    let mut wip_h = wip_init(&mut b, h);
+    wip_h.cursor = at(wip_h.block(0, b"entry"));
+    let (h0, h1) = (wip_h.arg(0), wip_h.arg(1));
+    wip_h.ret(h0);
+    wip_h.cursor = at(wip_h.block(0, b"backwards"));
+    let one = wip_h.builder.int_value(Type::I32, 1);
+    let z = wip_h.bin(T::Add, h0, one, b"z");
+    wip_h.ret(z);
+    wip_h.cursor.instruction = 0;
+    let two = wip_h.builder.int_value(Type::I32, 2);
+    wip_h.bin(T::Mul, z, two, b"before");
+    store(&mut wip_h, z, h1);
+    finish(wip_h);
+    check("inst_forward_ref_control", b);
+}
+
+#[test]
 fn inst_cast() {
     use FunctionInstructionTag as T;
     let mut b = init("inst_cast");
