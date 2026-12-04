@@ -19,7 +19,7 @@ Do not edit by hand.
 | `bitcode_writer.zig` | 25 | 0 | 1 | 3 | 0 | 0 |
 | **total** | 610 | 0 | 82 | 633 | 0 | 0 |
 
-Roc additions and gleamx fixes (`oracle/reference/`, see `UPSTREAM.md`): 36 reference-only fns ported, 0 missing, 0 local; 11 reference-only decls ported, 0 to check; 40 marked hunks in upstream items.
+Roc additions and gleamx fixes (`oracle/reference/`, see `UPSTREAM.md`): 39 reference-only fns ported, 0 missing, 2 local; 11 reference-only decls ported, 0 to check; 40 marked hunks in upstream items.
 
 Cross-check: `fn` declarations found by `grep` in the Zig sources: `Builder.zig` 666, `ir.zig` 0, `bitcode_writer.zig` 26 (total 692); fns ported + stubbed + local: 692.
 
@@ -72,6 +72,11 @@ Fns and decls only the reference has (line numbers in `oracle/reference/`):
 | `reference/Builder.zig` | 15455 | `appendConstantRangeWords` | fn | `Builder::append_constant_range_words` | ported |
 | `reference/Builder.zig` | 15484 | `partitionStrtab` | fn | `Builder::partition_strtab` | ported |
 | `reference/Builder.zig` | 15493 | `abbrevOperands` | fn | `abbrev_operands` | ported |
+| `reference/Builder.zig` | 15522 | `pushValueAndType` | fn | `push_value_and_type` | ported |
+| `reference/Builder.zig` | 15541 | `writeFunctionRecord` | fn | `write_function_record` | ported |
+| `reference/Builder.zig` | 15568 | `writeCallRecord` | fn | `write_call_record` | ported |
+| `reference/Builder.zig` | 17100 | `FunctionAdapter.isForwardReference` | fn |  | in body of `toBitcode` |
+| `reference/Builder.zig` | 17105 | `FunctionAdapter.hasForwardReference` | fn |  | in body of `toBitcode` |
 | `reference/ir.zig` | 314 | `ModuleBlock.Comdat` | type | `ModuleBlockComdat` | ported |
 | `reference/ir.zig` | 315 | `ModuleBlock.Comdat.ops` | const | `ModuleBlockComdat::OPS` | ported |
 | `reference/ir.zig` | 1487 | `ModuleBlock.FunctionBlock.ValueSymtabBlock.Entry` | type | `ModuleBlockFunctionBlockValueSymtabBlockEntry` | ported |
@@ -116,11 +121,11 @@ Roc and gleamx hunks in upstream items, by reference line:
 | `reference/Builder.zig` | 11676 | `print` | `src/builder/print.rs:209` |  |
 | `reference/Builder.zig` | 11787 | `print` | `src/builder/print.rs:375` |  |
 | `reference/Builder.zig` | 12366 | `print` | `src/builder/print.rs:1134` |  |
-| `reference/Builder.zig` | 16051 | `toBitcode` | `src/builder/bitcode.rs:1093` |  |
-| `reference/Builder.zig` | 16115 | `toBitcode` | `src/builder/bitcode.rs:1172` |  |
-| `reference/Builder.zig` | 16170 | `toBitcode` | `src/builder/bitcode.rs:1238` |  |
-| `reference/Builder.zig` | 16638 | `toBitcode` | `src/builder/bitcode.rs:1808` |  |
-| `reference/Builder.zig` | 17566 | `toBitcode` | `src/builder/bitcode.rs:2882` |  |
+| `reference/Builder.zig` | 16125 | `toBitcode` | `src/builder/bitcode.rs:1462` |  |
+| `reference/Builder.zig` | 16189 | `toBitcode` | `src/builder/bitcode.rs:1541` |  |
+| `reference/Builder.zig` | 16244 | `toBitcode` | `src/builder/bitcode.rs:1607` |  |
+| `reference/Builder.zig` | 16712 | `toBitcode` | `src/builder/bitcode.rs:2177` |  |
+| `reference/Builder.zig` | 17689 | `toBitcode` | `src/builder/bitcode.rs:3492` |  |
 
 ## Items
 

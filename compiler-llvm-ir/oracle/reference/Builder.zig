@@ -15514,6 +15514,80 @@ fn abbrevOperands(comptime Abbrev: type, params: Abbrev) [Abbrev.ops.len - 1]u64
     return operands;
 }
 
+/// gleamx fix: LLVM 22's `pushValueAndType` (`BitcodeWriter.cpp`): appends the
+/// id of `value` relative to the instruction (`InstID - ValID`, wrapping) and,
+/// when it is a forward reference (`ValID >= InstID`), its type, which the
+/// reader needs to create the value (`getValueTypePair`). `adapter` is the
+/// function block's `FunctionAdapter`.
+fn pushValueAndType(
+    self: *Builder,
+    record: *std.ArrayList(u64),
+    adapter: anytype,
+    function: Function.Index,
+    value: Value,
+) Allocator.Error!void {
+    try record.append(self.gpa, adapter.getOffsetValueIndex(value));
+    if (adapter.isForwardReference(value))
+        try record.append(self.gpa, @backingInt(value.typeOf(function, self)));
+}
+
+/// gleamx fix: writes the function block record `params` with its
+/// abbreviation, unless an operand LLVM 22 writes with `pushValueAndType` is a
+/// forward reference. Then the record is written unabbreviated (as LLVM does)
+/// with that operand's type after it (see `pushValueAndType`). `typed` holds,
+/// for each operand of `abbrevOperands(Abbrev, params)`, the value of a
+/// `pushValueAndType` operand, or null for the other operands (including those
+/// LLVM writes with `pushValue`, which never adds a type). `record` is empty.
+fn writeFunctionRecord(
+    self: *Builder,
+    function_block: anytype,
+    record: *std.ArrayList(u64),
+    adapter: anytype,
+    function: Function.Index,
+    comptime Abbrev: type,
+    params: Abbrev,
+    typed: [Abbrev.ops.len - 1]?Value,
+) bitcode_writer.Error!void {
+    for (typed) |value| {
+        if (value) |forward| if (adapter.isForwardReference(forward)) break;
+    } else return function_block.writeAbbrev(params);
+    for (abbrevOperands(Abbrev, params), typed) |operand, value| {
+        try record.append(self.gpa, operand);
+        if (value) |forward| if (adapter.isForwardReference(forward))
+            try record.append(self.gpa, @backingInt(forward.typeOf(function, self)));
+    }
+    try function_block.writeUnabbrev(Abbrev.ops[0].literal, record.items);
+}
+
+/// gleamx fix: writes the call record `params`, a `FunctionBlock.Call` or
+/// `FunctionBlock.CallFast`. LLVM 22 writes the callee and the variadic
+/// arguments with `pushValueAndType` and the fixed arguments with `pushValue`:
+/// `[paramattrs, cc, fmf, fnty, callee, args...]`. When the callee or a
+/// variadic argument is a forward reference, the record is written
+/// unabbreviated with the types (see `writeFunctionRecord`). `record` is empty.
+fn writeCallRecord(
+    self: *Builder,
+    function_block: anytype,
+    record: *std.ArrayList(u64),
+    adapter: anytype,
+    function: Function.Index,
+    comptime Abbrev: type,
+    params: Abbrev,
+) bitcode_writer.Error!void {
+    const fixed_args = params.args[0..params.type_id.functionParameters(self).len];
+    const varargs = params.args[fixed_args.len..];
+    if (!adapter.isForwardReference(params.callee) and !adapter.hasForwardReference(varargs))
+        return function_block.writeAbbrevAdapted(params, adapter);
+    try record.append(self.gpa, adapter.get(params.attributes));
+    try record.append(self.gpa, @as(@Int(.unsigned, @bitSizeOf(@TypeOf(params.call_type))), @bitCast(params.call_type)));
+    if (@hasField(Abbrev, "fast_math")) try record.append(self.gpa, @as(u8, @bitCast(params.fast_math)));
+    try record.append(self.gpa, @backingInt(params.type_id));
+    try self.pushValueAndType(record, adapter, function, params.callee);
+    for (fixed_args) |arg| try record.append(self.gpa, adapter.getOffsetValueIndex(arg));
+    for (varargs) |arg| try self.pushValueAndType(record, adapter, function, arg);
+    try function_block.writeUnabbrev(@backingInt(ir.ModuleBlock.FunctionBlock.Code.INST_CALL), record.items);
+}
+
 pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitcode_writer.Error![]const u32 {
     const BitcodeWriter = bitcode_writer.BitcodeWriter(&.{ Type, FunctionAttributes });
     var bitcode = BitcodeWriter.init(allocator, .{
@@ -17021,6 +17095,20 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     return adapter.offset() -% adapter.getValueIndex(value);
                 }
 
+                /// gleamx fix: whether `value` is a forward reference: LLVM 22's
+                /// `ValID >= InstID` in `pushValueAndType`.
+                pub fn isForwardReference(adapter: @This(), value: Value) bool {
+                    return adapter.getValueIndex(value) >= adapter.offset();
+                }
+
+                /// gleamx fix: whether any of `values` is a forward reference.
+                pub fn hasForwardReference(adapter: @This(), values: []const Value) bool {
+                    for (values) |value| {
+                        if (adapter.isForwardReference(value)) return true;
+                    }
+                    return false;
+                }
+
                 pub fn getOffsetValueSignedIndex(adapter: @This(), value: Value) i32 {
                     const signed_offset: i32 = @intCast(adapter.offset());
                     const signed_value: i32 = @intCast(adapter.getValueIndex(value));
@@ -17060,6 +17148,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                     .func = &func,
                     .instruction_index = @fromBackingInt(0),
                 };
+                // gleamx fix: for the types of forward references (`pushValueAndType`).
+                const function_index: Function.Index = @fromBackingInt(@intCast(func_index));
 
                 // Emit function level metadata block
                 if (!func.strip and func.debug_values.len > 0) {
@@ -17106,7 +17196,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
 
                             const call_conv = extra.data.info.call_conv;
                             const args = extra.trail.next(extra.data.args_len, Value, &func);
-                            try function_block.writeAbbrevAdapted(FunctionBlock.Call{
+                            // gleamx fix: with the types of forward references (`writeCallRecord`).
+                            try self.writeCallRecord(&function_block, &record, adapter, function_index, FunctionBlock.Call, .{
                                 .attributes = extra.data.attributes,
                                 .call_type = switch (kind) {
                                     .call => .{ .call_conv = call_conv },
@@ -17118,7 +17209,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 .type_id = extra.data.ty,
                                 .callee = extra.data.callee,
                                 .args = args,
-                            }, adapter);
+                            });
                         },
                         .@"call fast",
                         .@"musttail call fast",
@@ -17133,7 +17224,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
 
                             const call_conv = extra.data.info.call_conv;
                             const args = extra.trail.next(extra.data.args_len, Value, &func);
-                            try function_block.writeAbbrevAdapted(FunctionBlock.CallFast{
+                            // gleamx fix: with the types of forward references (`writeCallRecord`).
+                            try self.writeCallRecord(&function_block, &record, adapter, function_index, FunctionBlock.CallFast, .{
                                 .attributes = extra.data.attributes,
                                 .call_type = switch (kind) {
                                     .@"call fast" => .{ .call_conv = call_conv },
@@ -17146,7 +17238,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 .type_id = extra.data.ty,
                                 .callee = extra.data.callee,
                                 .args = args,
-                            }, adapter);
+                            });
                         },
                         .add,
                         .@"and",
@@ -17168,11 +17260,12 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .ashr,
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Binary, data);
-                            try function_block.writeAbbrev(FunctionBlock.Binary{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.Binary, .{
                                 .opcode = kind.toBinaryOpcode(),
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
-                            });
+                            }, .{ extra.lhs, null, null });
                         },
                         .@"sdiv exact",
                         .@"udiv exact",
@@ -17180,11 +17273,12 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .@"ashr exact",
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Binary, data);
-                            try function_block.writeAbbrev(FunctionBlock.BinaryExact{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.BinaryExact, .{
                                 .opcode = kind.toBinaryOpcode(),
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
-                            });
+                            }, .{ extra.lhs, null, null, null });
                         },
                         .@"add nsw",
                         .@"add nuw",
@@ -17200,7 +17294,8 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .@"shl nuw nsw",
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Binary, data);
-                            try function_block.writeAbbrev(FunctionBlock.BinaryNoWrap{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.BinaryNoWrap, .{
                                 .opcode = kind.toBinaryOpcode(),
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
@@ -17222,7 +17317,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                     => .{ .no_unsigned_wrap = true, .no_signed_wrap = true },
                                     else => unreachable,
                                 },
-                            });
+                            }, .{ extra.lhs, null, null, null });
                         },
                         .@"fadd fast",
                         .@"fdiv fast",
@@ -17231,12 +17326,13 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .@"fsub fast",
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Binary, data);
-                            try function_block.writeAbbrev(FunctionBlock.BinaryFast{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.BinaryFast, .{
                                 .opcode = kind.toBinaryOpcode(),
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
                                 .fast_math = FastMath.fast,
-                            });
+                            }, .{ extra.lhs, null, null, null });
                         },
                         .alloca,
                         .@"alloca inalloca",
@@ -17271,25 +17367,27 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .zext,
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Cast, data);
-                            try function_block.writeAbbrev(FunctionBlock.Cast{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.Cast, .{
                                 .val = adapter.getOffsetValueIndex(extra.val),
                                 .type_index = extra.type,
                                 .opcode = kind.toCastOpcode(),
-                            });
+                            }, .{ extra.val, null, null });
                         },
                         .@"trunc nuw",
                         .@"trunc nsw",
                         .@"trunc nuw nsw",
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Cast, data);
-                            try function_block.writeAbbrev(FunctionBlock.TruncNoWrap{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.TruncNoWrap, .{
                                 .val = adapter.getOffsetValueIndex(extra.val),
                                 .type_index = extra.type,
                                 .flags = .{
                                     .no_unsigned_wrap = kind == .@"trunc nuw" or kind == .@"trunc nuw nsw",
                                     .no_signed_wrap = kind == .@"trunc nsw" or kind == .@"trunc nuw nsw",
                                 },
-                            });
+                            }, .{ extra.val, null, null, null });
                         },
                         .@"fcmp false",
                         .@"fcmp oeq",
@@ -17319,11 +17417,12 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .@"icmp ult",
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Binary, data);
-                            try function_block.writeAbbrev(FunctionBlock.Cmp{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.Cmp, .{
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
                                 .pred = kind.toCmpPredicate(),
-                            });
+                            }, .{ extra.lhs, null, null });
                         },
                         .@"fcmp fast false",
                         .@"fcmp fast oeq",
@@ -17343,51 +17442,51 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .@"fcmp fast uno",
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.Binary, data);
-                            try function_block.writeAbbrev(FunctionBlock.CmpFast{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.CmpFast, .{
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
                                 .pred = kind.toCmpPredicate(),
                                 .fast_math = FastMath.fast,
-                            });
+                            }, .{ extra.lhs, null, null, null });
                         },
                         // gleamx fix: FUNC_CODE_INST_FREEZE, `[opty, opval]`: LLVM 22's
                         // pushValueAndType, the relative operand id and, for a forward
                         // reference only, its type.
                         .freeze => {
-                            const val: Value = @fromBackingInt(data);
-                            const val_index = adapter.getValueIndex(val);
-                            if (val_index < adapter.offset())
-                                try function_block.writeUnabbrev(
-                                    @backingInt(FunctionBlock.Code.INST_FREEZE),
-                                    &.{adapter.getOffsetValueIndex(val)},
-                                )
-                            else
-                                try function_block.writeUnabbrev(
-                                    @backingInt(FunctionBlock.Code.INST_FREEZE),
-                                    &.{ adapter.getOffsetValueIndex(val), @backingInt(val.typeOf(@fromBackingInt(@intCast(func_index)), self)) },
-                                );
+                            try self.pushValueAndType(&record, adapter, function_index, @fromBackingInt(data));
+                            try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_FREEZE), record.items);
                         },
-                        .fneg => try function_block.writeAbbrev(FunctionBlock.FNeg{
+                        // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                        .fneg => try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.FNeg, .{
                             .val = adapter.getOffsetValueIndex(@fromBackingInt(data)),
-                        }),
-                        .@"fneg fast" => try function_block.writeAbbrev(FunctionBlock.FNegFast{
+                        }, .{ @as(Value, @fromBackingInt(data)), null }),
+                        // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                        .@"fneg fast" => try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.FNegFast, .{
                             .val = adapter.getOffsetValueIndex(@fromBackingInt(data)),
                             .fast_math = FastMath.fast,
-                        }),
+                        }, .{ @as(Value, @fromBackingInt(data)), null, null }),
                         .extractvalue => {
                             var extra = func.extraDataTrail(Function.Instruction.ExtractValue, data);
                             const indices = extra.trail.next(extra.data.indices_len, u32, &func);
-                            try function_block.writeAbbrev(FunctionBlock.ExtractValue{
+                            // gleamx fix: `[val, indices...]`, the aggregate written with LLVM 22's
+                            // `pushValueAndType`, so a forward reference has its type.
+                            if (adapter.isForwardReference(extra.data.val)) {
+                                try self.pushValueAndType(&record, adapter, function_index, extra.data.val);
+                                for (indices) |index| try record.append(self.gpa, index);
+                                try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_EXTRACTVAL), record.items);
+                            } else try function_block.writeAbbrev(FunctionBlock.ExtractValue{
                                 .val = adapter.getOffsetValueIndex(extra.data.val),
                                 .indices = indices,
                             });
                         },
                         .extractelement => {
                             const extra = func.extraData(Function.Instruction.ExtractElement, data);
-                            try function_block.writeAbbrev(FunctionBlock.ExtractElement{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.ExtractElement, .{
                                 .val = adapter.getOffsetValueIndex(extra.val),
                                 .index = adapter.getOffsetValueIndex(extra.index),
-                            });
+                            }, .{ extra.val, extra.index });
                         },
                         .indirectbr => {
                             var extra =
@@ -17405,16 +17504,24 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         },
                         .insertelement => {
                             const extra = func.extraData(Function.Instruction.InsertElement, data);
-                            try function_block.writeAbbrev(FunctionBlock.InsertElement{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.InsertElement, .{
                                 .val = adapter.getOffsetValueIndex(extra.val),
                                 .elem = adapter.getOffsetValueIndex(extra.elem),
                                 .index = adapter.getOffsetValueIndex(extra.index),
-                            });
+                            }, .{ extra.val, null, extra.index });
                         },
                         .insertvalue => {
                             var extra = func.extraDataTrail(Function.Instruction.InsertValue, datas[instr_index]);
                             const indices = extra.trail.next(extra.data.indices_len, u32, &func);
-                            try function_block.writeAbbrev(FunctionBlock.InsertValue{
+                            // gleamx fix: `[val, elem, indices...]`, both values written with
+                            // LLVM 22's `pushValueAndType`, so a forward reference has its type.
+                            if (adapter.isForwardReference(extra.data.val) or adapter.isForwardReference(extra.data.elem)) {
+                                try self.pushValueAndType(&record, adapter, function_index, extra.data.val);
+                                try self.pushValueAndType(&record, adapter, function_index, extra.data.elem);
+                                for (indices) |index| try record.append(self.gpa, index);
+                                try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_INSERTVAL), record.items);
+                            } else try function_block.writeAbbrev(FunctionBlock.InsertValue{
                                 .val = adapter.getOffsetValueIndex(extra.data.val),
                                 .elem = adapter.getOffsetValueIndex(extra.data.elem),
                                 .indices = indices,
@@ -17422,35 +17529,47 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         },
                         .select => {
                             const extra = func.extraData(Function.Instruction.Select, data);
-                            try function_block.writeAbbrev(FunctionBlock.Select{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.Select, .{
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
                                 .cond = adapter.getOffsetValueIndex(extra.cond),
-                            });
+                            }, .{ extra.lhs, null, extra.cond });
                         },
                         .@"select fast" => {
                             const extra = func.extraData(Function.Instruction.Select, data);
-                            try function_block.writeAbbrev(FunctionBlock.SelectFast{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.SelectFast, .{
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
                                 .cond = adapter.getOffsetValueIndex(extra.cond),
                                 .fast_math = FastMath.fast,
-                            });
+                            }, .{ extra.lhs, null, extra.cond, null });
                         },
                         .shufflevector => {
                             const extra = func.extraData(Function.Instruction.ShuffleVector, data);
-                            try function_block.writeAbbrev(FunctionBlock.ShuffleVector{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.ShuffleVector, .{
                                 .lhs = adapter.getOffsetValueIndex(extra.lhs),
                                 .rhs = adapter.getOffsetValueIndex(extra.rhs),
                                 .mask = adapter.getOffsetValueIndex(extra.mask),
-                            });
+                            }, .{ extra.lhs, null, null });
                         },
                         .getelementptr,
                         .@"getelementptr inbounds",
                         => |kind| {
                             var extra = func.extraDataTrail(Function.Instruction.GetElementPtr, data);
                             const indices = extra.trail.next(extra.data.indices_len, Value, &func);
-                            try function_block.writeAbbrevAdapted(
+                            // gleamx fix: `[flags, ty, base, indices...]`, the base and every
+                            // index written with LLVM 22's `pushValueAndType`, so a forward
+                            // reference has its type.
+                            if (adapter.isForwardReference(extra.data.base) or adapter.hasForwardReference(indices)) {
+                                try record.append(self.gpa, @intFromBool(kind == .@"getelementptr inbounds"));
+                                try record.append(self.gpa, @backingInt(extra.data.type));
+                                try self.pushValueAndType(&record, adapter, function_index, extra.data.base);
+                                for (indices) |index| try self.pushValueAndType(&record, adapter, function_index, index);
+                                try function_block.writeUnabbrev(@backingInt(FunctionBlock.Code.INST_GEP), record.items);
+                            } else try function_block.writeAbbrevAdapted(
                                 FunctionBlock.GetElementPtr{
                                     .is_inbounds = kind == .@"getelementptr inbounds",
                                     .type_index = extra.data.type,
@@ -17462,43 +17581,47 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         },
                         .load => {
                             const extra = func.extraData(Function.Instruction.Load, data);
-                            try function_block.writeAbbrev(FunctionBlock.Load{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.Load, .{
                                 .ptr = adapter.getOffsetValueIndex(extra.ptr),
                                 .ty = extra.type,
                                 .alignment = extra.info.alignment.toLlvm(),
                                 .is_volatile = extra.info.access_kind == .@"volatile",
-                            });
+                            }, .{ extra.ptr, null, null, null });
                         },
                         .@"load atomic" => {
                             const extra = func.extraData(Function.Instruction.Load, data);
-                            try function_block.writeAbbrev(FunctionBlock.LoadAtomic{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.LoadAtomic, .{
                                 .ptr = adapter.getOffsetValueIndex(extra.ptr),
                                 .ty = extra.type,
                                 .alignment = extra.info.alignment.toLlvm(),
                                 .is_volatile = extra.info.access_kind == .@"volatile",
                                 .success_ordering = extra.info.success_ordering,
                                 .sync_scope = extra.info.sync_scope,
-                            });
+                            }, .{ extra.ptr, null, null, null, null, null });
                         },
                         .store => {
                             const extra = func.extraData(Function.Instruction.Store, data);
-                            try function_block.writeAbbrev(FunctionBlock.Store{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.Store, .{
                                 .ptr = adapter.getOffsetValueIndex(extra.ptr),
                                 .val = adapter.getOffsetValueIndex(extra.val),
                                 .alignment = extra.info.alignment.toLlvm(),
                                 .is_volatile = extra.info.access_kind == .@"volatile",
-                            });
+                            }, .{ extra.ptr, extra.val, null, null });
                         },
                         .@"store atomic" => {
                             const extra = func.extraData(Function.Instruction.Store, data);
-                            try function_block.writeAbbrev(FunctionBlock.StoreAtomic{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.StoreAtomic, .{
                                 .ptr = adapter.getOffsetValueIndex(extra.ptr),
                                 .val = adapter.getOffsetValueIndex(extra.val),
                                 .alignment = extra.info.alignment.toLlvm(),
                                 .is_volatile = extra.info.access_kind == .@"volatile",
                                 .success_ordering = extra.info.success_ordering,
                                 .sync_scope = extra.info.sync_scope,
-                            });
+                            }, .{ extra.ptr, extra.val, null, null, null, null });
                         },
                         .br => {
                             try function_block.writeAbbrev(FunctionBlock.BrUnconditional{
@@ -17573,13 +17696,15 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
 
                             try function_block.writeUnabbrev(16, record.items);
                         },
-                        .ret => try function_block.writeAbbrev(FunctionBlock.Ret{
+                        // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                        .ret => try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.Ret, .{
                             .val = adapter.getOffsetValueIndex(@fromBackingInt(data)),
-                        }),
+                        }, .{ @as(Value, @fromBackingInt(data)) }),
                         .@"ret void" => try function_block.writeAbbrev(FunctionBlock.RetVoid{}),
                         .atomicrmw => {
                             const extra = func.extraData(Function.Instruction.AtomicRmw, data);
-                            try function_block.writeAbbrev(FunctionBlock.AtomicRmw{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.AtomicRmw, .{
                                 .ptr = adapter.getOffsetValueIndex(extra.ptr),
                                 .val = adapter.getOffsetValueIndex(extra.val),
                                 .operation = extra.info.atomic_rmw_operation,
@@ -17587,14 +17712,15 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 .success_ordering = extra.info.success_ordering,
                                 .sync_scope = extra.info.sync_scope,
                                 .alignment = extra.info.alignment.toLlvm(),
-                            });
+                            }, .{ extra.ptr, extra.val, null, null, null, null, null });
                         },
                         .cmpxchg,
                         .@"cmpxchg weak",
                         => |kind| {
                             const extra = func.extraData(Function.Instruction.CmpXchg, data);
 
-                            try function_block.writeAbbrev(FunctionBlock.CmpXchg{
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            try self.writeFunctionRecord(&function_block, &record, adapter, function_index, FunctionBlock.CmpXchg, .{
                                 .ptr = adapter.getOffsetValueIndex(extra.ptr),
                                 .cmp = adapter.getOffsetValueIndex(extra.cmp),
                                 .new = adapter.getOffsetValueIndex(extra.new),
@@ -17604,7 +17730,7 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                                 .failure_ordering = extra.info.failure_ordering,
                                 .is_weak = kind == .@"cmpxchg weak",
                                 .alignment = extra.info.alignment.toLlvm(),
-                            });
+                            }, .{ extra.ptr, extra.cmp, null, null, null, null, null, null, null });
                         },
                         .fence => {
                             const info: MemoryAccessInfo = @bitCast(data);

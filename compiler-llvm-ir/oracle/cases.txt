@@ -114,6 +114,10 @@ inst_icmp
 inst_fcmp
 inst_fcmp_false_true
 inst_freeze
+inst_forward_ref_arith
+inst_forward_ref_aggregate
+inst_forward_ref_memory
+inst_forward_ref_control
 inst_cast
 inst_conv
 inst_alloca

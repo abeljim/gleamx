@@ -7,7 +7,7 @@ use super::*;
 
 use indexmap::IndexSet;
 
-use crate::bitcode_writer::{AbbrevOp, Adapter, BitcodeWriter, BlockWriter};
+use crate::bitcode_writer::{AbbrevOp, Adapter, BitcodeWriter, BlockAbbrev, BlockWriter};
 use crate::ir;
 use crate::ir::{
     FixedMetadataKind, IdentificationBlock, IdentificationBlockEpoch, IdentificationBlockVersion,
@@ -234,6 +234,24 @@ impl FunctionAdapter<'_> {
         self.offset().wrapping_sub(self.get_value_index(value))
     }
 
+    /// gleamx fix (local to `toBitcode`): `FunctionAdapter.isForwardReference`,
+    /// whether `value` is a forward reference: LLVM 22's `ValID >= InstID` in
+    /// `pushValueAndType`.
+    fn is_forward_reference(&self, value: Value) -> bool {
+        self.get_value_index(value) >= self.offset()
+    }
+
+    /// gleamx fix (local to `toBitcode`): `FunctionAdapter.hasForwardReference`,
+    /// whether any of `values` is a forward reference.
+    fn has_forward_reference(&self, values: &[Value]) -> bool {
+        for &value in values {
+            if self.is_forward_reference(value) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Upstream (local to `toBitcode`): `FunctionAdapter.getOffsetValueSignedIndex`.
     fn get_offset_value_signed_index(&self, value: Value) -> i32 {
         let signed_offset = i32::try_from(self.offset()).unwrap();
@@ -439,6 +457,357 @@ fn abbrev_operands<A: crate::bitcode_writer::Abbrev>(params: &A) -> Vec<u64> {
             _ => unreachable!(),
         })
         .collect()
+}
+
+/// gleamx fix: the type of `value`, a forward reference, from the types the
+/// function block loop computed before its adapter borrowed the builder
+/// (`forward_types`, see `value_and_type_operands`).
+fn forward_type(forward_types: &[(Value, Type)], value: Value) -> Type {
+    forward_types
+        .iter()
+        .find(|&&(forward, _)| forward == value)
+        .expect("a forward reference LLVM writes with pushValueAndType")
+        .1
+}
+
+/// gleamx fix: LLVM 22's `pushValueAndType` (`BitcodeWriter.cpp`): appends the
+/// id of `value` relative to the instruction (`InstID - ValID`, wrapping) and,
+/// when it is a forward reference (`ValID >= InstID`), its type, which the
+/// reader needs to create the value (`getValueTypePair`). Upstream's `self`
+/// (for `typeOf`) is `forward_types`, the types computed before `adapter`
+/// borrowed the builder.
+// zig: reference/Builder.zig:15522 pushValueAndType (gleamx fix)
+fn push_value_and_type(
+    record: &mut Vec<u64>,
+    adapter: &FunctionAdapter<'_>,
+    forward_types: &[(Value, Type)],
+    value: Value,
+) {
+    record.push(adapter.get_offset_value_index(value) as u64);
+    if adapter.is_forward_reference(value) {
+        record.push(forward_type(forward_types, value).0 as u64);
+    }
+}
+
+/// gleamx fix: writes the function block record `params` with its
+/// abbreviation, unless an operand LLVM 22 writes with `pushValueAndType` is a
+/// forward reference. Then the record is written unabbreviated (as LLVM does)
+/// with that operand's type after it (see `pushValueAndType`). `typed` holds,
+/// for each operand of `abbrevOperands(Abbrev, params)`, the value of a
+/// `pushValueAndType` operand, or null for the other operands (including those
+/// LLVM writes with `pushValue`, which never adds a type). `record` is empty.
+/// Upstream's `self` is `forward_types` (see `push_value_and_type`).
+// zig: reference/Builder.zig:15541 writeFunctionRecord (gleamx fix)
+fn write_function_record<A: BlockAbbrev<ModuleBlockFunctionBlock>>(
+    function_block: &mut BlockWriter<'_, ModuleBlockFunctionBlock>,
+    record: &mut Vec<u64>,
+    adapter: &FunctionAdapter<'_>,
+    forward_types: &[(Value, Type)],
+    params: &A,
+    typed: &[Option<Value>],
+) {
+    assert_eq!(typed.len(), A::OPS.len() - 1);
+    if !typed
+        .iter()
+        .flatten()
+        .any(|&forward| adapter.is_forward_reference(forward))
+    {
+        return function_block.write_abbrev(params);
+    }
+    for (operand, value) in abbrev_operands(params).into_iter().zip(typed) {
+        record.push(operand);
+        if let Some(forward) = *value
+            && adapter.is_forward_reference(forward)
+        {
+            record.push(forward_type(forward_types, forward).0 as u64);
+        }
+    }
+    let AbbrevOp::Literal(code) = A::OPS[0] else {
+        unreachable!()
+    };
+    function_block.write_unabbrev(code, record);
+}
+
+/// The fields `writeCallRecord` reads from its `params`, a `FunctionBlock.Call`
+/// or a `FunctionBlock.CallFast` (Zig reads them by name, and `fast_math` only
+/// when the abbreviation has it).
+trait CallAbbrev: BlockAbbrev<ModuleBlockFunctionBlock> {
+    fn attributes(&self) -> FunctionAttributes;
+    fn call_type_bits(&self) -> u64;
+    fn fast_math(&self) -> Option<FastMath>;
+    fn type_id(&self) -> Type;
+    fn callee(&self) -> Value;
+    fn args(&self) -> &[Value];
+}
+
+impl CallAbbrev for ModuleBlockFunctionBlockCall<'_> {
+    fn attributes(&self) -> FunctionAttributes {
+        self.attributes
+    }
+    fn call_type_bits(&self) -> u64 {
+        self.call_type.to_bits() as u64
+    }
+    fn fast_math(&self) -> Option<FastMath> {
+        None
+    }
+    fn type_id(&self) -> Type {
+        self.type_id
+    }
+    fn callee(&self) -> Value {
+        self.callee
+    }
+    fn args(&self) -> &[Value] {
+        self.args
+    }
+}
+
+impl CallAbbrev for ModuleBlockFunctionBlockCallFast<'_> {
+    fn attributes(&self) -> FunctionAttributes {
+        self.attributes
+    }
+    fn call_type_bits(&self) -> u64 {
+        self.call_type.to_bits() as u64
+    }
+    fn fast_math(&self) -> Option<FastMath> {
+        Some(self.fast_math)
+    }
+    fn type_id(&self) -> Type {
+        self.type_id
+    }
+    fn callee(&self) -> Value {
+        self.callee
+    }
+    fn args(&self) -> &[Value] {
+        self.args
+    }
+}
+
+/// gleamx fix: writes the call record `params`, a `FunctionBlock.Call` or
+/// `FunctionBlock.CallFast`. LLVM 22 writes the callee and the variadic
+/// arguments with `pushValueAndType` and the fixed arguments with `pushValue`:
+/// `[paramattrs, cc, fmf, fnty, callee, args...]`. When the callee or a
+/// variadic argument is a forward reference, the record is written
+/// unabbreviated with the types (see `writeFunctionRecord`). `record` is empty.
+/// Upstream's `self` is `forward_types` (see `push_value_and_type`) and the
+/// adapter's builder.
+// zig: reference/Builder.zig:15568 writeCallRecord (gleamx fix)
+fn write_call_record<A: CallAbbrev>(
+    function_block: &mut BlockWriter<'_, ModuleBlockFunctionBlock>,
+    record: &mut Vec<u64>,
+    adapter: &FunctionAdapter<'_>,
+    forward_types: &[(Value, Type)],
+    params: &A,
+) {
+    let builder = adapter.metadata_adapter.constant_adapter.builder;
+    let (fixed_args, varargs) = params
+        .args()
+        .split_at(params.type_id().function_parameters(builder).len());
+    if !adapter.is_forward_reference(params.callee()) && !adapter.has_forward_reference(varargs) {
+        return function_block.write_abbrev_adapted(params, adapter);
+    }
+    record.push(adapter.function_attributes(params.attributes()) as u64);
+    record.push(params.call_type_bits());
+    if let Some(fast_math) = params.fast_math() {
+        record.push(fast_math.to_bits() as u64);
+    }
+    record.push(params.type_id().0 as u64);
+    push_value_and_type(record, adapter, forward_types, params.callee());
+    for &arg in fixed_args {
+        record.push(adapter.get_offset_value_index(arg) as u64);
+    }
+    for &arg in varargs {
+        push_value_and_type(record, adapter, forward_types, arg);
+    }
+    function_block.write_unabbrev(ir::ModuleBlockFunctionBlockCode::InstCall as u32, record);
+}
+
+/// gleamx fix (Rust only): the operands of the instruction `tag`/`data` that
+/// LLVM 22 writes with `pushValueAndType`, in record order (the `typed`
+/// operands of `writeFunctionRecord` and the `pushValueAndType` operands of
+/// `toBitcode`'s function block loop). The loop computes the types of the
+/// forward references among them before its adapter borrows the builder,
+/// since `typeOf` takes `&mut Builder`.
+fn value_and_type_operands(
+    tag: FunctionInstructionTag,
+    data: u32,
+    func: &Function,
+    builder: &Builder,
+) -> Vec<Value> {
+    use FunctionInstructionTag as T;
+    match tag {
+        T::Call
+        | T::MusttailCall
+        | T::NotailCall
+        | T::TailCall
+        | T::CallFast
+        | T::MusttailCallFast
+        | T::NotailCallFast
+        | T::TailCallFast => {
+            let mut extra = func.extra_data_trail::<FunctionInstructionCall>(data);
+            let args = extra.trail.next::<Value>(extra.data.args_len, func);
+            let params_len = extra.data.ty.function_parameters(builder).len();
+            std::iter::once(extra.data.callee)
+                .chain(args[params_len..].iter().copied())
+                .collect()
+        }
+        T::Add
+        | T::AddNsw
+        | T::AddNuw
+        | T::AddNuwNsw
+        | T::And
+        | T::Ashr
+        | T::AshrExact
+        | T::Fadd
+        | T::FaddFast
+        | T::Fdiv
+        | T::FdivFast
+        | T::Fmul
+        | T::FmulFast
+        | T::Frem
+        | T::FremFast
+        | T::Fsub
+        | T::FsubFast
+        | T::Lshr
+        | T::LshrExact
+        | T::Mul
+        | T::MulNsw
+        | T::MulNuw
+        | T::MulNuwNsw
+        | T::Or
+        | T::Sdiv
+        | T::SdivExact
+        | T::Shl
+        | T::ShlNsw
+        | T::ShlNuw
+        | T::ShlNuwNsw
+        | T::Srem
+        | T::Sub
+        | T::SubNsw
+        | T::SubNuw
+        | T::SubNuwNsw
+        | T::Udiv
+        | T::UdivExact
+        | T::Urem
+        | T::Xor
+        | T::FcmpFalse
+        | T::FcmpOeq
+        | T::FcmpOge
+        | T::FcmpOgt
+        | T::FcmpOle
+        | T::FcmpOlt
+        | T::FcmpOne
+        | T::FcmpOrd
+        | T::FcmpTrue
+        | T::FcmpUeq
+        | T::FcmpUge
+        | T::FcmpUgt
+        | T::FcmpUle
+        | T::FcmpUlt
+        | T::FcmpUne
+        | T::FcmpUno
+        | T::FcmpFastFalse
+        | T::FcmpFastOeq
+        | T::FcmpFastOge
+        | T::FcmpFastOgt
+        | T::FcmpFastOle
+        | T::FcmpFastOlt
+        | T::FcmpFastOne
+        | T::FcmpFastOrd
+        | T::FcmpFastTrue
+        | T::FcmpFastUeq
+        | T::FcmpFastUge
+        | T::FcmpFastUgt
+        | T::FcmpFastUle
+        | T::FcmpFastUlt
+        | T::FcmpFastUne
+        | T::FcmpFastUno
+        | T::IcmpEq
+        | T::IcmpNe
+        | T::IcmpSge
+        | T::IcmpSgt
+        | T::IcmpSle
+        | T::IcmpSlt
+        | T::IcmpUge
+        | T::IcmpUgt
+        | T::IcmpUle
+        | T::IcmpUlt => vec![func.extra_data::<FunctionInstructionBinary>(data).lhs],
+        T::Addrspacecast
+        | T::Bitcast
+        | T::Fpext
+        | T::Fptosi
+        | T::Fptoui
+        | T::Fptrunc
+        | T::Inttoptr
+        | T::Ptrtoint
+        | T::Sext
+        | T::Sitofp
+        | T::Trunc
+        | T::TruncNuw
+        | T::TruncNsw
+        | T::TruncNuwNsw
+        | T::Uitofp
+        | T::Zext => vec![func.extra_data::<FunctionInstructionCast>(data).val],
+        T::Freeze | T::Fneg | T::FnegFast | T::Ret => vec![Value(data)],
+        T::Extractvalue => vec![
+            func.extra_data_trail::<FunctionInstructionExtractValue>(data)
+                .data
+                .val,
+        ],
+        T::Insertvalue => {
+            let extra = func
+                .extra_data_trail::<FunctionInstructionInsertValue>(data)
+                .data;
+            vec![extra.val, extra.elem]
+        }
+        T::Extractelement => {
+            let extra = func.extra_data::<FunctionInstructionExtractElement>(data);
+            vec![extra.val, extra.index]
+        }
+        T::Insertelement => {
+            let extra = func.extra_data::<FunctionInstructionInsertElement>(data);
+            vec![extra.val, extra.index]
+        }
+        T::Select | T::SelectFast => {
+            let extra = func.extra_data::<FunctionInstructionSelect>(data);
+            vec![extra.lhs, extra.cond]
+        }
+        T::Shufflevector => vec![
+            func.extra_data::<FunctionInstructionShuffleVector>(data)
+                .lhs,
+        ],
+        T::Getelementptr | T::GetelementptrInbounds => {
+            let mut extra = func.extra_data_trail::<FunctionInstructionGetElementPtr>(data);
+            let indices = extra.trail.next::<Value>(extra.data.indices_len, func);
+            std::iter::once(extra.data.base).chain(indices).collect()
+        }
+        T::Load | T::LoadAtomic => vec![func.extra_data::<FunctionInstructionLoad>(data).ptr],
+        T::Store | T::StoreAtomic => {
+            let extra = func.extra_data::<FunctionInstructionStore>(data);
+            vec![extra.ptr, extra.val]
+        }
+        T::Atomicrmw => {
+            let extra = func.extra_data::<FunctionInstructionAtomicRmw>(data);
+            vec![extra.ptr, extra.val]
+        }
+        T::Cmpxchg | T::CmpxchgWeak => {
+            let extra = func.extra_data::<FunctionInstructionCmpXchg>(data);
+            vec![extra.ptr, extra.cmp]
+        }
+        T::Arg
+        | T::Block
+        | T::Alloca
+        | T::AllocaInalloca
+        | T::Br
+        | T::BrCond
+        | T::Switch
+        | T::Indirectbr
+        | T::Phi
+        | T::PhiFast
+        | T::RetVoid
+        | T::Unreachable
+        | T::VaArg
+        | T::Fence => Vec::new(),
+    }
 }
 
 impl Builder {
@@ -1090,7 +1459,7 @@ impl Builder {
                 globals.insert(alias.global);
             }
 
-            // zig: reference/Builder.zig:16051 toBitcode (Roc addition)
+            // zig: reference/Builder.zig:16125 toBitcode (Roc addition)
             // Comdats
             for comdat in &self.comdats {
                 let name_index = comdat.name.to_index().unwrap();
@@ -1169,7 +1538,7 @@ impl Builder {
                         unnamed_addr: global.unnamed_addr,
                         externally_initialized: global.externally_initialized,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:16115 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:16189 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(variable.comdat),
                         preemption: global.preemption,
                     };
@@ -1235,7 +1604,7 @@ impl Builder {
                         visibility: global.visibility,
                         unnamed_addr: global.unnamed_addr,
                         dllstorageclass: global.dll_storage_class,
-                        // zig: reference/Builder.zig:16170 toBitcode (Roc addition)
+                        // zig: reference/Builder.zig:16244 toBitcode (Roc addition)
                         comdat: Builder::comdat_id(func.comdat),
                         preemption: global.preemption,
                         addr_space: global.addr_space,
@@ -1805,7 +2174,7 @@ impl Builder {
                             let extra = self.metadata_extra_data::<MetadataCompileUnit>(data);
                             metadata_block.write_abbrev_adapted(
                                 &ModuleBlockMetadataBlockCompileUnit {
-                                    // zig: reference/Builder.zig:16638 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:16712 toBitcode (Roc addition)
                                     source_language: self.dwarf_source_language,
                                     file: extra.file,
                                     producer: extra.producer,
@@ -2318,11 +2687,34 @@ impl Builder {
                                 let extra = func.extra_data::<FunctionInstructionVaArg>(data);
                                 extra.list.type_of(function_index, self)
                             }
-                            // gleamx fix: the type a forward-referenced freeze operand needs.
-                            FunctionInstructionTag::Freeze => {
-                                Value(data).type_of(function_index, self)
-                            }
                             _ => Type::NONE,
+                        };
+
+                        // gleamx fix: the types of the operands LLVM 22 writes with
+                        // `pushValueAndType` that are forward references, which
+                        // upstream computes with `typeOf` inside the switch below
+                        // (`pushValueAndType`, `writeFunctionRecord`,
+                        // `writeCallRecord`), in the same order.
+                        let forward_types: Vec<(Value, Type)> = {
+                            let adapter = FunctionAdapter {
+                                metadata_adapter: MetadataAdapter {
+                                    constant_adapter: ConstantAdapter {
+                                        builder: self,
+                                        globals: &globals,
+                                    },
+                                },
+                                func: &func,
+                                instruction_index,
+                            };
+                            let forward: Vec<Value> =
+                                value_and_type_operands(tag, data, &func, self)
+                                    .into_iter()
+                                    .filter(|&value| adapter.is_forward_reference(value))
+                                    .collect();
+                            forward
+                                .into_iter()
+                                .map(|value| (value, value.type_of(function_index, self)))
+                                .collect()
                         };
 
                         let adapter = FunctionAdapter {
@@ -2365,7 +2757,12 @@ impl Builder {
                                     T::NotailCall => (false, false, true),
                                     _ => unreachable!(),
                                 };
-                                function_block.write_abbrev_adapted(
+                                // gleamx fix: with the types of forward references (`writeCallRecord`).
+                                write_call_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
                                     &ModuleBlockFunctionBlockCall {
                                         attributes: extra.data.attributes,
                                         call_type: ModuleBlockFunctionBlockCallCallType {
@@ -2380,7 +2777,6 @@ impl Builder {
                                         callee: extra.data.callee,
                                         args: &args,
                                     },
-                                    &adapter,
                                 );
                             }
                             kind @ (T::CallFast
@@ -2405,7 +2801,12 @@ impl Builder {
                                     T::NotailCallFast => (false, false, true),
                                     _ => unreachable!(),
                                 };
-                                function_block.write_abbrev_adapted(
+                                // gleamx fix: with the types of forward references (`writeCallRecord`).
+                                write_call_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
                                     &ModuleBlockFunctionBlockCallFast {
                                         attributes: extra.data.attributes,
                                         call_type: ModuleBlockFunctionBlockCallFastCallType {
@@ -2422,7 +2823,6 @@ impl Builder {
                                         callee: extra.data.callee,
                                         args: &args,
                                     },
-                                    &adapter,
                                 );
                             }
                             kind @ (T::Add
@@ -2444,19 +2844,35 @@ impl Builder {
                             | T::Srem
                             | T::Ashr) => {
                                 let extra = func.extra_data::<FunctionInstructionBinary>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockBinary {
-                                    opcode: kind.to_binary_opcode(),
-                                    lhs: adapter.get_offset_value_index(extra.lhs),
-                                    rhs: adapter.get_offset_value_index(extra.rhs),
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockBinary {
+                                        opcode: kind.to_binary_opcode(),
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                    },
+                                    &[Some(extra.lhs), None, None],
+                                );
                             }
                             kind @ (T::SdivExact | T::UdivExact | T::LshrExact | T::AshrExact) => {
                                 let extra = func.extra_data::<FunctionInstructionBinary>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockBinaryExact {
-                                    opcode: kind.to_binary_opcode(),
-                                    lhs: adapter.get_offset_value_index(extra.lhs),
-                                    rhs: adapter.get_offset_value_index(extra.rhs),
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockBinaryExact {
+                                        opcode: kind.to_binary_opcode(),
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                    },
+                                    &[Some(extra.lhs), None, None, None],
+                                );
                             }
                             kind @ (T::AddNsw
                             | T::AddNuw
@@ -2471,7 +2887,12 @@ impl Builder {
                             | T::ShlNuw
                             | T::ShlNuwNsw) => {
                                 let extra = func.extra_data::<FunctionInstructionBinary>(data);
-                                function_block.write_abbrev(
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
                                     &ModuleBlockFunctionBlockBinaryNoWrap {
                                         opcode: kind.to_binary_opcode(),
                                         lhs: adapter.get_offset_value_index(extra.lhs),
@@ -2501,6 +2922,7 @@ impl Builder {
                                             _ => unreachable!(),
                                         },
                                     },
+                                    &[Some(extra.lhs), None, None, None],
                                 );
                             }
                             kind @ (T::FaddFast
@@ -2509,12 +2931,20 @@ impl Builder {
                             | T::FremFast
                             | T::FsubFast) => {
                                 let extra = func.extra_data::<FunctionInstructionBinary>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockBinaryFast {
-                                    opcode: kind.to_binary_opcode(),
-                                    lhs: adapter.get_offset_value_index(extra.lhs),
-                                    rhs: adapter.get_offset_value_index(extra.rhs),
-                                    fast_math: FastMath::FAST,
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockBinaryFast {
+                                        opcode: kind.to_binary_opcode(),
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                        fast_math: FastMath::FAST,
+                                    },
+                                    &[Some(extra.lhs), None, None, None],
+                                );
                             }
                             kind @ (T::Alloca | T::AllocaInalloca) => {
                                 let extra = func.extra_data::<FunctionInstructionAlloca>(data);
@@ -2549,24 +2979,40 @@ impl Builder {
                             | T::Sext
                             | T::Zext) => {
                                 let extra = func.extra_data::<FunctionInstructionCast>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockCast {
-                                    val: adapter.get_offset_value_index(extra.val),
-                                    type_index: extra.type_,
-                                    opcode: kind.to_cast_opcode(),
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockCast {
+                                        val: adapter.get_offset_value_index(extra.val),
+                                        type_index: extra.type_,
+                                        opcode: kind.to_cast_opcode(),
+                                    },
+                                    &[Some(extra.val), None, None],
+                                );
                             }
                             kind @ (T::TruncNuw | T::TruncNsw | T::TruncNuwNsw) => {
                                 let extra = func.extra_data::<FunctionInstructionCast>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockTruncNoWrap {
-                                    val: adapter.get_offset_value_index(extra.val),
-                                    type_index: extra.type_,
-                                    flags: ModuleBlockFunctionBlockTruncNoWrapFlags {
-                                        no_unsigned_wrap: kind == T::TruncNuw
-                                            || kind == T::TruncNuwNsw,
-                                        no_signed_wrap: kind == T::TruncNsw
-                                            || kind == T::TruncNuwNsw,
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockTruncNoWrap {
+                                        val: adapter.get_offset_value_index(extra.val),
+                                        type_index: extra.type_,
+                                        flags: ModuleBlockFunctionBlockTruncNoWrapFlags {
+                                            no_unsigned_wrap: kind == T::TruncNuw
+                                                || kind == T::TruncNuwNsw,
+                                            no_signed_wrap: kind == T::TruncNsw
+                                                || kind == T::TruncNuwNsw,
+                                        },
                                     },
-                                });
+                                    &[Some(extra.val), None, None, None],
+                                );
                             }
                             kind @ (T::FcmpFalse
                             | T::FcmpOeq
@@ -2595,11 +3041,19 @@ impl Builder {
                             | T::IcmpUle
                             | T::IcmpUlt) => {
                                 let extra = func.extra_data::<FunctionInstructionBinary>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockCmp {
-                                    lhs: adapter.get_offset_value_index(extra.lhs),
-                                    rhs: adapter.get_offset_value_index(extra.rhs),
-                                    pred: kind.to_cmp_predicate(),
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockCmp {
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                        pred: kind.to_cmp_predicate(),
+                                    },
+                                    &[Some(extra.lhs), None, None],
+                                );
                             }
                             kind @ (T::FcmpFastFalse
                             | T::FcmpFastOeq
@@ -2618,63 +3072,104 @@ impl Builder {
                             | T::FcmpFastUne
                             | T::FcmpFastUno) => {
                                 let extra = func.extra_data::<FunctionInstructionBinary>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockCmpFast {
-                                    lhs: adapter.get_offset_value_index(extra.lhs),
-                                    rhs: adapter.get_offset_value_index(extra.rhs),
-                                    pred: kind.to_cmp_predicate(),
-                                    fast_math: FastMath::FAST,
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockCmpFast {
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                        pred: kind.to_cmp_predicate(),
+                                        fast_math: FastMath::FAST,
+                                    },
+                                    &[Some(extra.lhs), None, None, None],
+                                );
                             }
                             // gleamx fix: FUNC_CODE_INST_FREEZE, `[opty, opval]`: LLVM 22's
                             // pushValueAndType, the relative operand id and, for a forward
                             // reference only, its type.
                             T::Freeze => {
-                                let val = Value(data);
-                                let val_index = adapter.get_value_index(val);
-                                if val_index < adapter.offset() {
-                                    function_block.write_unabbrev(
-                                        ir::ModuleBlockFunctionBlockCode::InstFreeze as u32,
-                                        &[adapter.get_offset_value_index(val) as u64],
-                                    );
-                                } else {
-                                    function_block.write_unabbrev(
-                                        ir::ModuleBlockFunctionBlockCode::InstFreeze as u32,
-                                        &[
-                                            adapter.get_offset_value_index(val) as u64,
-                                            operand_type.0 as u64,
-                                        ],
-                                    );
-                                }
+                                push_value_and_type(
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    Value(data),
+                                );
+                                function_block.write_unabbrev(
+                                    ir::ModuleBlockFunctionBlockCode::InstFreeze as u32,
+                                    &record,
+                                );
                             }
-                            T::Fneg => function_block.write_abbrev(&ModuleBlockFunctionBlockFNeg {
-                                val: adapter.get_offset_value_index(Value(data)),
-                            }),
-                            T::FnegFast => {
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockFNegFast {
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            T::Fneg => write_function_record(
+                                &mut function_block,
+                                &mut record,
+                                &adapter,
+                                &forward_types,
+                                &ModuleBlockFunctionBlockFNeg {
                                     val: adapter.get_offset_value_index(Value(data)),
-                                    fast_math: FastMath::FAST,
-                                })
+                                },
+                                &[Some(Value(data)), None],
+                            ),
+                            T::FnegFast => {
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockFNegFast {
+                                        val: adapter.get_offset_value_index(Value(data)),
+                                        fast_math: FastMath::FAST,
+                                    },
+                                    &[Some(Value(data)), None, None],
+                                )
                             }
                             T::Extractvalue => {
                                 let mut extra =
                                     func.extra_data_trail::<FunctionInstructionExtractValue>(data);
                                 let indices =
                                     extra.trail.next::<u32>(extra.data.indices_len, &func);
-                                function_block.write_abbrev(
-                                    &ModuleBlockFunctionBlockExtractValue {
-                                        val: adapter.get_offset_value_index(extra.data.val),
-                                        indices: &indices,
-                                    },
-                                );
+                                // gleamx fix: `[val, indices...]`, the aggregate written with
+                                // LLVM 22's `pushValueAndType`, so a forward reference has its
+                                // type.
+                                if adapter.is_forward_reference(extra.data.val) {
+                                    push_value_and_type(
+                                        &mut record,
+                                        &adapter,
+                                        &forward_types,
+                                        extra.data.val,
+                                    );
+                                    record.extend(indices.iter().map(|&index| index as u64));
+                                    function_block.write_unabbrev(
+                                        ir::ModuleBlockFunctionBlockCode::InstExtractval as u32,
+                                        &record,
+                                    );
+                                } else {
+                                    function_block.write_abbrev(
+                                        &ModuleBlockFunctionBlockExtractValue {
+                                            val: adapter.get_offset_value_index(extra.data.val),
+                                            indices: &indices,
+                                        },
+                                    );
+                                }
                             }
                             T::Extractelement => {
                                 let extra =
                                     func.extra_data::<FunctionInstructionExtractElement>(data);
-                                function_block.write_abbrev(
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
                                     &ModuleBlockFunctionBlockExtractElement {
                                         val: adapter.get_offset_value_index(extra.val),
                                         index: adapter.get_offset_value_index(extra.index),
                                     },
+                                    &[Some(extra.val), Some(extra.index)],
                                 );
                             }
                             T::Indirectbr => {
@@ -2697,12 +3192,18 @@ impl Builder {
                             T::Insertelement => {
                                 let extra =
                                     func.extra_data::<FunctionInstructionInsertElement>(data);
-                                function_block.write_abbrev(
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
                                     &ModuleBlockFunctionBlockInsertElement {
                                         val: adapter.get_offset_value_index(extra.val),
                                         elem: adapter.get_offset_value_index(extra.elem),
                                         index: adapter.get_offset_value_index(extra.index),
                                     },
+                                    &[Some(extra.val), None, Some(extra.index)],
                                 );
                             }
                             T::Insertvalue => {
@@ -2712,38 +3213,87 @@ impl Builder {
                                     );
                                 let indices =
                                     extra.trail.next::<u32>(extra.data.indices_len, &func);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockInsertValue {
-                                    val: adapter.get_offset_value_index(extra.data.val),
-                                    elem: adapter.get_offset_value_index(extra.data.elem),
-                                    indices: &indices,
-                                });
+                                // gleamx fix: `[val, elem, indices...]`, both values written
+                                // with LLVM 22's `pushValueAndType`, so a forward reference has
+                                // its type.
+                                if adapter.is_forward_reference(extra.data.val)
+                                    || adapter.is_forward_reference(extra.data.elem)
+                                {
+                                    push_value_and_type(
+                                        &mut record,
+                                        &adapter,
+                                        &forward_types,
+                                        extra.data.val,
+                                    );
+                                    push_value_and_type(
+                                        &mut record,
+                                        &adapter,
+                                        &forward_types,
+                                        extra.data.elem,
+                                    );
+                                    record.extend(indices.iter().map(|&index| index as u64));
+                                    function_block.write_unabbrev(
+                                        ir::ModuleBlockFunctionBlockCode::InstInsertval as u32,
+                                        &record,
+                                    );
+                                } else {
+                                    function_block.write_abbrev(
+                                        &ModuleBlockFunctionBlockInsertValue {
+                                            val: adapter.get_offset_value_index(extra.data.val),
+                                            elem: adapter.get_offset_value_index(extra.data.elem),
+                                            indices: &indices,
+                                        },
+                                    );
+                                }
                             }
                             T::Select => {
                                 let extra = func.extra_data::<FunctionInstructionSelect>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockSelect {
-                                    lhs: adapter.get_offset_value_index(extra.lhs),
-                                    rhs: adapter.get_offset_value_index(extra.rhs),
-                                    cond: adapter.get_offset_value_index(extra.cond),
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockSelect {
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                        cond: adapter.get_offset_value_index(extra.cond),
+                                    },
+                                    &[Some(extra.lhs), None, Some(extra.cond)],
+                                );
                             }
                             T::SelectFast => {
                                 let extra = func.extra_data::<FunctionInstructionSelect>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockSelectFast {
-                                    lhs: adapter.get_offset_value_index(extra.lhs),
-                                    rhs: adapter.get_offset_value_index(extra.rhs),
-                                    cond: adapter.get_offset_value_index(extra.cond),
-                                    fast_math: FastMath::FAST,
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockSelectFast {
+                                        lhs: adapter.get_offset_value_index(extra.lhs),
+                                        rhs: adapter.get_offset_value_index(extra.rhs),
+                                        cond: adapter.get_offset_value_index(extra.cond),
+                                        fast_math: FastMath::FAST,
+                                    },
+                                    &[Some(extra.lhs), None, Some(extra.cond), None],
+                                );
                             }
                             T::Shufflevector => {
                                 let extra =
                                     func.extra_data::<FunctionInstructionShuffleVector>(data);
-                                function_block.write_abbrev(
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
                                     &ModuleBlockFunctionBlockShuffleVector {
                                         lhs: adapter.get_offset_value_index(extra.lhs),
                                         rhs: adapter.get_offset_value_index(extra.rhs),
                                         mask: adapter.get_offset_value_index(extra.mask),
                                     },
+                                    &[Some(extra.lhs), None, None],
                                 );
                             }
                             kind @ (T::Getelementptr | T::GetelementptrInbounds) => {
@@ -2751,59 +3301,119 @@ impl Builder {
                                     func.extra_data_trail::<FunctionInstructionGetElementPtr>(data);
                                 let indices =
                                     extra.trail.next::<Value>(extra.data.indices_len, &func);
-                                function_block.write_abbrev_adapted(
-                                    &ModuleBlockFunctionBlockGetElementPtr {
-                                        is_inbounds: kind == T::GetelementptrInbounds,
-                                        type_index: extra.data.type_,
-                                        base: extra.data.base,
-                                        indices: &indices,
-                                    },
-                                    &adapter,
-                                );
+                                // gleamx fix: `[flags, ty, base, indices...]`, the base and
+                                // every index written with LLVM 22's `pushValueAndType`, so a
+                                // forward reference has its type.
+                                if adapter.is_forward_reference(extra.data.base)
+                                    || adapter.has_forward_reference(&indices)
+                                {
+                                    record.push((kind == T::GetelementptrInbounds) as u64);
+                                    record.push(extra.data.type_.0 as u64);
+                                    push_value_and_type(
+                                        &mut record,
+                                        &adapter,
+                                        &forward_types,
+                                        extra.data.base,
+                                    );
+                                    for &index in &indices {
+                                        push_value_and_type(
+                                            &mut record,
+                                            &adapter,
+                                            &forward_types,
+                                            index,
+                                        );
+                                    }
+                                    function_block.write_unabbrev(
+                                        ir::ModuleBlockFunctionBlockCode::InstGep as u32,
+                                        &record,
+                                    );
+                                } else {
+                                    function_block.write_abbrev_adapted(
+                                        &ModuleBlockFunctionBlockGetElementPtr {
+                                            is_inbounds: kind == T::GetelementptrInbounds,
+                                            type_index: extra.data.type_,
+                                            base: extra.data.base,
+                                            indices: &indices,
+                                        },
+                                        &adapter,
+                                    );
+                                }
                             }
                             T::Load => {
                                 let extra = func.extra_data::<FunctionInstructionLoad>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockLoad {
-                                    ptr: adapter.get_offset_value_index(extra.ptr),
-                                    ty: extra.type_,
-                                    alignment: extra.info.alignment.to_llvm(),
-                                    is_volatile: extra.info.access_kind
-                                        == MemoryAccessKind::Volatile,
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockLoad {
+                                        ptr: adapter.get_offset_value_index(extra.ptr),
+                                        ty: extra.type_,
+                                        alignment: extra.info.alignment.to_llvm(),
+                                        is_volatile: extra.info.access_kind
+                                            == MemoryAccessKind::Volatile,
+                                    },
+                                    &[Some(extra.ptr), None, None, None],
+                                );
                             }
                             T::LoadAtomic => {
                                 let extra = func.extra_data::<FunctionInstructionLoad>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockLoadAtomic {
-                                    ptr: adapter.get_offset_value_index(extra.ptr),
-                                    ty: extra.type_,
-                                    alignment: extra.info.alignment.to_llvm(),
-                                    is_volatile: extra.info.access_kind
-                                        == MemoryAccessKind::Volatile,
-                                    success_ordering: extra.info.success_ordering,
-                                    sync_scope: extra.info.sync_scope,
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockLoadAtomic {
+                                        ptr: adapter.get_offset_value_index(extra.ptr),
+                                        ty: extra.type_,
+                                        alignment: extra.info.alignment.to_llvm(),
+                                        is_volatile: extra.info.access_kind
+                                            == MemoryAccessKind::Volatile,
+                                        success_ordering: extra.info.success_ordering,
+                                        sync_scope: extra.info.sync_scope,
+                                    },
+                                    &[Some(extra.ptr), None, None, None, None, None],
+                                );
                             }
                             T::Store => {
                                 let extra = func.extra_data::<FunctionInstructionStore>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockStore {
-                                    ptr: adapter.get_offset_value_index(extra.ptr),
-                                    val: adapter.get_offset_value_index(extra.val),
-                                    alignment: extra.info.alignment.to_llvm(),
-                                    is_volatile: extra.info.access_kind
-                                        == MemoryAccessKind::Volatile,
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockStore {
+                                        ptr: adapter.get_offset_value_index(extra.ptr),
+                                        val: adapter.get_offset_value_index(extra.val),
+                                        alignment: extra.info.alignment.to_llvm(),
+                                        is_volatile: extra.info.access_kind
+                                            == MemoryAccessKind::Volatile,
+                                    },
+                                    &[Some(extra.ptr), Some(extra.val), None, None],
+                                );
                             }
                             T::StoreAtomic => {
                                 let extra = func.extra_data::<FunctionInstructionStore>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockStoreAtomic {
-                                    ptr: adapter.get_offset_value_index(extra.ptr),
-                                    val: adapter.get_offset_value_index(extra.val),
-                                    alignment: extra.info.alignment.to_llvm(),
-                                    is_volatile: extra.info.access_kind
-                                        == MemoryAccessKind::Volatile,
-                                    success_ordering: extra.info.success_ordering,
-                                    sync_scope: extra.info.sync_scope,
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockStoreAtomic {
+                                        ptr: adapter.get_offset_value_index(extra.ptr),
+                                        val: adapter.get_offset_value_index(extra.val),
+                                        alignment: extra.info.alignment.to_llvm(),
+                                        is_volatile: extra.info.access_kind
+                                            == MemoryAccessKind::Volatile,
+                                        success_ordering: extra.info.success_ordering,
+                                        sync_scope: extra.info.sync_scope,
+                                    },
+                                    &[Some(extra.ptr), Some(extra.val), None, None, None, None],
+                                );
                             }
                             T::Br => {
                                 function_block.write_abbrev(
@@ -2879,7 +3489,7 @@ impl Builder {
                                 for (&val, &block) in vals.iter().zip(&blocks) {
                                     let offset_value = adapter.get_offset_value_signed_index(val);
                                     let abs_value = offset_value.unsigned_abs();
-                                    // zig: reference/Builder.zig:17566 toBitcode (Roc addition)
+                                    // zig: reference/Builder.zig:17689 toBitcode (Roc addition)
                                     // A phi naming itself has offset zero, which sign rotation encodes
                                     // as 0: the encoding 1 means the most negative value.
                                     let signed_vbr = if offset_value >= 0 {
@@ -2899,40 +3509,82 @@ impl Builder {
 
                                 function_block.write_unabbrev(16, &record);
                             }
-                            T::Ret => function_block.write_abbrev(&ModuleBlockFunctionBlockRet {
-                                val: adapter.get_offset_value_index(Value(data)),
-                            }),
+                            // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                            T::Ret => write_function_record(
+                                &mut function_block,
+                                &mut record,
+                                &adapter,
+                                &forward_types,
+                                &ModuleBlockFunctionBlockRet {
+                                    val: adapter.get_offset_value_index(Value(data)),
+                                },
+                                &[Some(Value(data))],
+                            ),
                             T::RetVoid => {
                                 function_block.write_abbrev(&ModuleBlockFunctionBlockRetVoid {})
                             }
                             T::Atomicrmw => {
                                 let extra = func.extra_data::<FunctionInstructionAtomicRmw>(data);
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockAtomicRmw {
-                                    ptr: adapter.get_offset_value_index(extra.ptr),
-                                    val: adapter.get_offset_value_index(extra.val),
-                                    operation: extra.info.atomic_rmw_operation,
-                                    is_volatile: extra.info.access_kind
-                                        == MemoryAccessKind::Volatile,
-                                    success_ordering: extra.info.success_ordering,
-                                    sync_scope: extra.info.sync_scope,
-                                    alignment: extra.info.alignment.to_llvm(),
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockAtomicRmw {
+                                        ptr: adapter.get_offset_value_index(extra.ptr),
+                                        val: adapter.get_offset_value_index(extra.val),
+                                        operation: extra.info.atomic_rmw_operation,
+                                        is_volatile: extra.info.access_kind
+                                            == MemoryAccessKind::Volatile,
+                                        success_ordering: extra.info.success_ordering,
+                                        sync_scope: extra.info.sync_scope,
+                                        alignment: extra.info.alignment.to_llvm(),
+                                    },
+                                    &[
+                                        Some(extra.ptr),
+                                        Some(extra.val),
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                    ],
+                                );
                             }
                             kind @ (T::Cmpxchg | T::CmpxchgWeak) => {
                                 let extra = func.extra_data::<FunctionInstructionCmpXchg>(data);
 
-                                function_block.write_abbrev(&ModuleBlockFunctionBlockCmpXchg {
-                                    ptr: adapter.get_offset_value_index(extra.ptr),
-                                    cmp: adapter.get_offset_value_index(extra.cmp),
-                                    new: adapter.get_offset_value_index(extra.new),
-                                    is_volatile: extra.info.access_kind
-                                        == MemoryAccessKind::Volatile,
-                                    success_ordering: extra.info.success_ordering,
-                                    sync_scope: extra.info.sync_scope,
-                                    failure_ordering: extra.info.failure_ordering,
-                                    is_weak: kind == T::CmpxchgWeak,
-                                    alignment: extra.info.alignment.to_llvm(),
-                                });
+                                // gleamx fix: with the types of forward references (`writeFunctionRecord`).
+                                write_function_record(
+                                    &mut function_block,
+                                    &mut record,
+                                    &adapter,
+                                    &forward_types,
+                                    &ModuleBlockFunctionBlockCmpXchg {
+                                        ptr: adapter.get_offset_value_index(extra.ptr),
+                                        cmp: adapter.get_offset_value_index(extra.cmp),
+                                        new: adapter.get_offset_value_index(extra.new),
+                                        is_volatile: extra.info.access_kind
+                                            == MemoryAccessKind::Volatile,
+                                        success_ordering: extra.info.success_ordering,
+                                        sync_scope: extra.info.sync_scope,
+                                        failure_ordering: extra.info.failure_ordering,
+                                        is_weak: kind == T::CmpxchgWeak,
+                                        alignment: extra.info.alignment.to_llvm(),
+                                    },
+                                    &[
+                                        Some(extra.ptr),
+                                        Some(extra.cmp),
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                    ],
+                                );
                             }
                             T::Fence => {
                                 let info = MemoryAccessInfo::from_bits(data);
