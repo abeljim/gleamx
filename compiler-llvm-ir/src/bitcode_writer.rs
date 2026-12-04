@@ -139,11 +139,25 @@ impl BitcodeWriter {
     /// Like upstream, bits of `value` above `bits` are not masked off; they
     /// spill into the bit buffer. Callers never pass such values.
     // zig: bitcode_writer.zig:53 writeBits
+    #[inline]
     pub fn write_bits(&mut self, value: u64, bits: u16) {
         if bits == 0 {
             return;
         }
+        // Fast path: the bits fit in the bit buffer without completing a
+        // word. This is what upstream's body does in that case (with an
+        // empty buffer, `bit_buffer` is 0, so `|=` is its assignment).
+        if (self.bit_count as u16) + bits < 32 {
+            self.bit_buffer |= (value as u32) << self.bit_count;
+            self.bit_count += bits as u8;
+            return;
+        }
+        self.write_bits_slow(value, bits);
+    }
 
+    /// The rest of `writeBits`, for writes that complete at least one word.
+    #[inline(never)]
+    fn write_bits_slow(&mut self, value: u64, bits: u16) {
         let mut in_buffer = value;
         let mut in_bits = bits;
 
@@ -184,6 +198,7 @@ impl BitcodeWriter {
     /// `writeVbr`: variable bit rate encoding in chunks of `vbr_bits` bits,
     /// the top bit of each chunk flagging a continuation.
     // zig: bitcode_writer.zig:91 writeVbr
+    #[inline]
     pub fn write_vbr(&mut self, value: u64, vbr_bits: u16) {
         assert!(vbr_bits > 1);
 

@@ -2721,7 +2721,13 @@ impl Builder {
                                 instruction_index,
                             };
                             value_and_type_operands(tag, data, &func, self, &mut forward_operands);
-                            forward_operands.retain(|&value| adapter.is_forward_reference(value));
+                            // A constant's id is below `firstInstr`, so it is
+                            // never a forward reference; skipping it avoids a
+                            // global lookup.
+                            forward_operands.retain(|&value| {
+                                !matches!(value.unwrap(), ValueUnwrapResult::Constant(_))
+                                    && adapter.is_forward_reference(value)
+                            });
                         }
                         forward_types.clear();
                         for &value in &forward_operands {
