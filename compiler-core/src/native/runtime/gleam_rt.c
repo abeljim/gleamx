@@ -366,6 +366,11 @@ static size_t format_float(double x, char *out) {
   return (size_t)(p - out);
 }
 
+gleam_value gleam_rt_float_to_string(double x) {
+  char digits[40];
+  return gleam_string_new(digits, format_float(x, digits));
+}
+
 /* The length of the UTF-8 sequence at `bytes` and its code point, or 0 if
  * it is not valid UTF-8 (overlong, a surrogate, above U+10FFFF, cut). */
 static size_t utf8_decode(const unsigned char *bytes, size_t length, uint32_t *code_point) {

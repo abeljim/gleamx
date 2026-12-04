@@ -141,6 +141,41 @@ gleam_value gleam_rt_int_to_string(gleam_value value);
  * one. */
 gleam_value gleam_rt_int_from_string(const char *text, size_t length);
 
+/* Ints: bitwise operations, bases and Floats (gleam_rt_int.c), with
+ * Erlang's semantics. Arguments are borrowed, results owned. */
+/* `band`, `bor`, `bxor` and `bnot`: on the two's complement, infinitely
+ * sign extended (so negative Ints have infinitely many 1 bits). */
+gleam_value gleam_rt_int_and(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_or(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_xor(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_not(gleam_value a);
+/* `bsl` and `bsr`: a * 2^shift, and floor(a / 2^shift) (rounding towards
+ * negative infinity); a negative shift shifts the other way. Shifting a
+ * non-zero Int left by more than 2^32 bits panics (a system limit). */
+gleam_value gleam_rt_int_shift_left(gleam_value a, int64_t shift);
+gleam_value gleam_rt_int_shift_right(gleam_value a, int64_t shift);
+/* `integer_to_binary(N, Base)` for a base from 2 to 36: uppercase digits,
+ * with a `-` if negative (an owned String). */
+gleam_value gleam_rt_int_to_base_string(gleam_value value, unsigned base);
+/* `binary_to_integer(Text, Base)`: the Int written in base `base` (2 to 36)
+ * in `length` bytes of `text` (an optional `-` or `+`, then at least one
+ * digit, letters in either case), or 0 (not a valid word) when it is not
+ * one. */
+gleam_value gleam_rt_int_from_base_string(const char *text, size_t length, unsigned base);
+/* `float/1`: stores the Int as a double in `*result` and returns 1, or
+ * returns 0 when it is beyond the finite doubles (Erlang raises `badarg`).
+ * Rounds like Erlang, which is not always to the nearest double for Ints
+ * above 2^64. */
+int gleam_rt_int_to_double(gleam_value value, double *result);
+/* `trunc/1`: the Int of `x` truncated towards zero, exactly. Panics when
+ * `x` is infinite or NaN. */
+gleam_value gleam_rt_int_from_double(double x);
+
+/* `x` like Erlang's `float_to_binary(X, [short])`, as `string.inspect`
+ * prints it (an owned String; see "Output format" in
+ * docs/native-backend.md). */
+gleam_value gleam_rt_float_to_string(double x);
+
 /* --- Type descriptors and inspection ----------------------------------- */
 
 /* A type descriptor says how to print a value of a type: the compiler emits
@@ -497,6 +532,16 @@ gleam_value gleam_rt_bits_slice(gleam_value bits, uint64_t offset, uint64_t leng
 
 /* Whether two bit arrays (borrowed) hold the same bits. */
 int gleam_rt_bits_equal(gleam_value a, gleam_value b);
+
+/* Copies the first `count` bits of `source` (borrowed) to bit `cursor` of
+ * `bits`, a new bit array from `gleam_bits_alloc`. Returns Nil. */
+gleam_value gleam_rt_bits_put_bits(gleam_value bits, uint64_t cursor, gleam_value source,
+                                   uint64_t count);
+
+/* The `size` bits of `bits` (borrowed) from bit `offset`, which must be
+ * within it, as an unsigned big endian Int when `flags` is 0 (owned). */
+gleam_value gleam_rt_bits_read_int(gleam_value bits, uint64_t offset, uint64_t size,
+                                   uint64_t flags);
 
 /* FIELDS objects: custom type values with fields, tuples, list cells. */
 
