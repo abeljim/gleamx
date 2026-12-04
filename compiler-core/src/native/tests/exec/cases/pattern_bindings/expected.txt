@@ -1,0 +1,7 @@
+[small 1, small 2, minus -7, hex 16, other 3]
+[escaped: [tab	here], face 😀, empty [], a newline, other x]
+[one and a half 1.500000, a thousand 1000.000000, negative quarter -0.250000, one 1.000000, other]
+empty
+one 8
+first and second 4 5
+1[1, 2]True []False

@@ -35,7 +35,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use ecow::EcoString;
 use gleam_llvm_ir::compile::driver::{Tool, ToolKind};
 
@@ -45,7 +45,7 @@ use crate::build::{Origin, Target};
 use crate::config::PackageConfig;
 use crate::line_numbers::LineNumbers;
 use crate::metadata::{ModuleDecoder, ModuleEncoder};
-use crate::native::interp::{Heap, InterpError, Program, Word};
+use crate::native::interp::{InterpError, Program, Word};
 use crate::native::nir::{self, PanicKind};
 use crate::native::{ModuleConfig, llvm, module_nir, runtime};
 use crate::type_::{PRELUDE_MODULE_NAME, build_prelude};
@@ -72,13 +72,17 @@ cases!(
     captures_and_pipes,
     case_guards,
     closures,
+    closures_in_patterns,
     constants,
     constructors_as_values,
     deep_recursion,
+    deep_structures,
     equality,
+    expressions_in_odd_places,
     float_arithmetic,
     generics,
     hello,
+    imported_types,
     int_arithmetic,
     int_overflow_add,
     int_overflow_div,
@@ -88,15 +92,19 @@ cases!(
     let_assert_fails,
     let_assert_message,
     long_lists,
+    main_returns_value,
     modules,
     panic_default,
+    panic_in_branch,
     panic_in_closure,
     panic_message,
+    pattern_bindings,
     patterns,
     records,
     reference_counting,
     shadowing,
     strings,
+    tail_calls,
     todo_default,
     todo_message,
     tuples_blocks_bools,
@@ -111,8 +119,8 @@ const EXEC_FFI_C: &str = include_str!("exec/support/exec_ffi.c");
 const INT_OVERFLOW: &str =
     "Int overflow: arbitrary precision integers are not yet supported on the native target";
 
-fn cases_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/native/tests/exec/cases")
+fn cases_dir() -> Utf8PathBuf {
+    Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/native/tests/exec/cases")
 }
 
 #[test]
@@ -171,27 +179,26 @@ impl Case {
     }
 }
 
-fn gleam_files(root: &Path, dir: &Path, modules: &mut Vec<(EcoString, String)>) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+fn gleam_files(root: &Utf8Path, dir: &Utf8Path, modules: &mut Vec<(EcoString, String)>) {
+    let mut entries: Vec<(Utf8PathBuf, bool)> = std::fs::read_dir(dir)
         .expect("read case directory")
-        .map(|entry| entry.expect("directory entry").path())
+        .map(|entry| {
+            let entry = entry.expect("directory entry");
+            let is_dir = entry.file_type().expect("file type").is_dir();
+            let path = Utf8PathBuf::try_from(entry.path()).expect("UTF-8 path");
+            (path, is_dir)
+        })
         .collect();
     entries.sort();
-    for path in entries {
-        if path.is_dir() {
+    for (path, is_dir) in entries {
+        if is_dir {
             gleam_files(root, &path, modules);
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "gleam")
-        {
+        } else if path.extension() == Some("gleam") {
             let relative = path
                 .strip_prefix(root)
                 .expect("inside the case")
                 .with_extension("");
-            let name = relative
-                .to_str()
-                .expect("UTF-8 module path")
-                .replace('\\', "/");
+            let name = relative.as_str().replace('\\', "/");
             let src = std::fs::read_to_string(&path).expect("read module");
             modules.push((name.into(), src));
         }
@@ -434,33 +441,42 @@ fn interpreter_panic(error: &InterpError) -> String {
     }
 }
 
-/// The externals of `exec_io`, printing to `stdout`.
+/// The externals of `exec_io`, printing to `stdout`. Each takes one
+/// argument.
 fn add_externals(program: &mut Program, stdout: &Rc<RefCell<String>>) {
-    fn string(heap: &mut Heap, text: &str) -> Result<Word, String> {
-        Ok(heap.string(text))
+    fn argument(args: &[Word]) -> Result<Word, String> {
+        match args {
+            [arg] => Ok(*arg),
+            _ => Err(format!("expected one argument, got {}", args.len())),
+        }
     }
     let out = stdout.clone();
     let _ = program
         .external("exec_print", move |heap, args| {
-            let text = heap.read_string(args[0]).map_err(|e| e.to_string())?;
-            out.borrow_mut().push_str(text);
+            let text = heap.read_string(argument(args)?);
+            out.borrow_mut().push_str(text.map_err(|e| e.to_string())?);
             Ok(Word::NIL)
         })
         .external("exec_int_to_string", |heap, args| {
-            let value = heap.read_int(args[0]).map_err(|e| e.to_string())?;
-            string(heap, &value.to_string())
+            let value = heap.read_int(argument(args)?).map_err(|e| e.to_string())?;
+            Ok(heap.string(&value.to_string()))
         })
         .external("exec_float_to_string", |heap, args| {
-            let value = heap.read_float(args[0]).map_err(|e| e.to_string())?;
-            string(heap, &format!("{value:.6}"))
+            let value = heap
+                .read_float(argument(args)?)
+                .map_err(|e| e.to_string())?;
+            Ok(heap.string(&format!("{value:.6}")))
         })
         .external("exec_float_exact", |heap, args| {
-            let value = heap.read_float(args[0]).map_err(|e| e.to_string())?;
-            string(heap, &c_scientific(value))
+            let value = heap
+                .read_float(argument(args)?)
+                .map_err(|e| e.to_string())?;
+            Ok(heap.string(&c_scientific(value)))
         })
         .external("exec_identity", |heap, args| {
-            heap.dup(args[0]).map_err(|e| e.to_string())?;
-            Ok(args[0])
+            let value = argument(args)?;
+            heap.dup(value).map_err(|e| e.to_string())?;
+            Ok(value)
         });
 }
 
