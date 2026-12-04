@@ -18,6 +18,16 @@ fn separate_section(need_newline: &mut bool, w: &mut dyn std::fmt::Write) -> std
     }
 }
 
+/// Zig's `{d}` of an integer: the decimal digits, written with one
+/// `write_str` (no `core::fmt` machinery, like Zig's comptime-specialised
+/// `printInt`).
+pub(crate) fn write_int<I: itoa::Integer>(
+    w: &mut dyn std::fmt::Write,
+    value: I,
+) -> std::fmt::Result {
+    w.write_str(itoa::Buffer::new().format(value))
+}
+
 /// Zig's `{s}` of a byte slice, through `from_utf8_lossy` (see `PORTING.md`).
 fn lossy(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     std::string::String::from_utf8_lossy(bytes)
@@ -1002,7 +1012,8 @@ impl Builder {
                     }
 
                     if let Some(dbg_index) = maybe_dbg_index {
-                        write!(w, ", !dbg !{dbg_index}")?;
+                        w.write_str(", !dbg !")?;
+                        write_int(w, dbg_index)?;
                     }
                     w.write_char('\n')?;
                 }
@@ -1064,7 +1075,9 @@ impl Builder {
             separate_section(&mut need_newline, w)?;
             let mut metadata_index: usize = 0;
             while metadata_index < metadata_formatter.map.borrow().len() {
-                write!(w, "!{metadata_index} = ")?;
+                w.write_char('!')?;
+                write_int(w, metadata_index)?;
+                w.write_str(" = ")?;
                 metadata_formatter.need_comma.set(false);
 
                 let key = *metadata_formatter

@@ -585,6 +585,7 @@ dependencies = [
  "foldhash",
  "hashbrown 0.15.3",
  "indexmap",
+ "itoa",
  "num-bigint",
  "pretty_assertions",
  "proptest",

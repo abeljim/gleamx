@@ -1039,7 +1039,7 @@ impl MetadataFormatter {
         MetadataFormatter::format_node(
             data.formatter,
             &mut builder_ref,
-            data.prefix,
+            MetadataFormatterPrefix::Bytes(data.prefix),
             data.node,
             data.specialized,
             w,
@@ -1051,7 +1051,7 @@ impl MetadataFormatter {
     fn format_node(
         formatter: &MetadataFormatter,
         builder: &mut Builder,
-        prefix: &[u8],
+        prefix: MetadataFormatterPrefix<'_>,
         node: MetadataFormatterFormatDataNode<'_>,
         specialized: Option<FormatFlags>,
         w: &mut dyn std::fmt::Write,
@@ -1068,7 +1068,16 @@ impl MetadataFormatter {
         }
         // `defer data.formatter.need_comma = true;`
         let result = (|| -> std::fmt::Result {
-            w.write_str(&std::string::String::from_utf8_lossy(prefix))?;
+            match prefix {
+                MetadataFormatterPrefix::Bytes(b"") => {}
+                MetadataFormatterPrefix::Bytes(prefix) => {
+                    w.write_str(&std::string::String::from_utf8_lossy(prefix))?
+                }
+                MetadataFormatterPrefix::Field(name) => {
+                    w.write_str(name)?;
+                    w.write_str(": ")?;
+                }
+            }
 
             match node {
                 Node::None => unreachable!(),
@@ -1090,7 +1099,7 @@ impl MetadataFormatter {
                                     MetadataFormatter::format_node(
                                         formatter,
                                         builder,
-                                        b"",
+                                        MetadataFormatterPrefix::Bytes(b""),
                                         Node::U64(element as u64),
                                         Some(FormatFlags {
                                             percent: true,
@@ -1116,7 +1125,10 @@ impl MetadataFormatter {
                     formatter.need_comma.set(needed_comma);
                     result
                 }
-                Node::Index(node) => write!(w, "!{node}"),
+                Node::Index(node) => {
+                    w.write_char('!')?;
+                    write_int(w, node)
+                }
                 Node::LocalValue(value_data) | Node::LocalMetadata(value_data) => Value::format(
                     &ValueFormatData {
                         value: value_data.value,
@@ -1148,7 +1160,7 @@ impl MetadataFormatter {
                     MetadataFormatter::format_node(
                         formatter,
                         builder,
-                        b"",
+                        MetadataFormatterPrefix::Bytes(b""),
                         match node {
                             Node::LocalInline(node) => Node::Inline(node),
                             Node::LocalIndex(node) => Node::Index(node),
@@ -1168,9 +1180,9 @@ impl MetadataFormatter {
                     }
                     write!(w, "{}", s.fmt(builder))
                 }
-                Node::Bool(node) => write!(w, "{node}"),
-                Node::U32(node) => write!(w, "{node}"),
-                Node::U64(node) => write!(w, "{node}"),
+                Node::Bool(node) => w.write_str(if node { "true" } else { "false" }),
+                Node::U32(node) => write_int(w, node),
+                Node::U64(node) => write_int(w, node),
                 Node::DiFlags(node) => write!(w, "{node}"),
                 Node::SpFlags(node) => write!(w, "{node}"),
                 Node::Raw(node) => w.write_str(&std::string::String::from_utf8_lossy(node)),
@@ -1310,8 +1322,10 @@ impl MetadataFormatter {
     }
 
     /// `nodes` is upstream's anonymous struct of named nodes, as
-    /// `(field name, node)` pairs in field order. Takes `builder` (upstream's
-    /// `formatter.builder`) as a parameter; see [`MetadataFormatter`].
+    /// `(field name, node)` pairs in field order (at most
+    /// [`MetadataFormatter::MAX_SPECIALIZED_FIELDS`]). Takes `builder`
+    /// (upstream's `formatter.builder`) as a parameter; see
+    /// [`MetadataFormatter`].
     // zig: Builder.zig:9903 specialized
     pub(crate) fn specialized(
         &self,
@@ -1323,9 +1337,14 @@ impl MetadataFormatter {
     ) -> std::fmt::Result {
         // Upstream evaluates every `formatter.fmt(name ++ ": ", ...)` argument
         // (numbering the referenced nodes, in field order) before printing.
-        let fmt_args: Vec<(std::string::String, MetadataFormatterFormatDataNode<'_>)> = nodes
-            .iter()
-            .map(|&(name, field)| {
+        // Like upstream's comptime-sized argument struct, the resolved nodes
+        // live on the stack; the `name ++ ": "` prefixes are written as the
+        // name followed by `": "`.
+        assert!(nodes.len() <= MetadataFormatter::MAX_SPECIALIZED_FIELDS);
+        let mut fmt_args =
+            [MetadataFormatterFormatDataNode::None; MetadataFormatter::MAX_SPECIALIZED_FIELDS];
+        for (fmt_arg, &(name, field)) in fmt_args.iter_mut().zip(nodes) {
+            *fmt_arg = {
                 let mut fmt_node = self.fmt_node(builder, field);
                 // gleamx fix: LLVM's parser requires these fields
                 // (`REQUIRED(...)` in `LLParser`) even when they are null, so a
@@ -1345,15 +1364,35 @@ impl MetadataFormatter {
                 {
                     fmt_node = MetadataFormatterFormatDataNode::Raw(text);
                 }
-                (format!("{name}: "), fmt_node)
-            })
-            .collect();
-        write!(w, "{}{}(", distinct.name(), node.name())?;
-        for (prefix, node) in fmt_args {
-            MetadataFormatter::format_node(self, builder, prefix.as_bytes(), node, None, w)?;
+                fmt_node
+            };
+        }
+        w.write_str(distinct.name())?;
+        w.write_str(node.name())?;
+        w.write_char('(')?;
+        for (&(name, _), &fmt_arg) in nodes.iter().zip(&fmt_args) {
+            MetadataFormatter::format_node(
+                self,
+                builder,
+                MetadataFormatterPrefix::Field(name),
+                fmt_arg,
+                None,
+                w,
+            )?;
         }
         w.write_str(")\n")
     }
+
+    /// The most fields any `specialized` node has (`DICompileUnit` has 20).
+    pub(crate) const MAX_SPECIALIZED_FIELDS: usize = 24;
+}
+
+/// The prefix `Metadata.Formatter.format` writes before a node: `FormatData`'s
+/// `prefix`, or the `name ++ ": "` that `specialized` passes for a field.
+#[derive(Clone, Copy, Debug)]
+enum MetadataFormatterPrefix<'a> {
+    Bytes(&'a [u8]),
+    Field(&'a str),
 }
 
 impl std::fmt::Display for MetadataFormatterFormatData<'_> {

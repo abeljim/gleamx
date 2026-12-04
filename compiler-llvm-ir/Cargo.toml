@@ -16,6 +16,8 @@ hashbrown = { version = "0.15", default-features = false, features = ["default-h
 # Fixed-seed hasher of every hash map (`intern::FastHashBuilder`); hashbrown
 # already depends on it
 foldhash = { version = "0.1", default-features = false }
+# Integer formatting for textual IR (`print::write_int`)
+itoa = "1"
 # Arbitrary-precision integer constants (std.math.big.int)
 num-bigint = "0.4"
 # Error types of the compile step (`compile::driver`, `compile::llvm`)
