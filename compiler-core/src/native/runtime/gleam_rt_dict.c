@@ -76,6 +76,13 @@ static gleam_value *dict_values(gleam_header *header, size_t *count) {
   return node->values;
 }
 
+/* For gleam_rt.c: the size of a DICT object, as `node_alloc` allocated it. */
+static size_t dict_node_bytes(const gleam_header *header) {
+  const dict_node *node = (const dict_node *)header;
+  size_t value_count = node->header.tag == DICT_COLLISION ? 2 * (size_t)node->size : header->count;
+  return sizeof(dict_node) + sizeof(gleam_value) * value_count;
+}
+
 /* A new node with `value_count` value words, to be filled in. */
 static dict_node *node_alloc(uint16_t tag, size_t value_count, uint64_t size, uint32_t datamap,
                              uint32_t nodemap) {

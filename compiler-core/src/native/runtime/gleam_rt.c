@@ -19,8 +19,9 @@ static char **stored_argv;
 int gleam_rt_argc(void) { return stored_argc; }
 char **gleam_rt_argv(void) { return stored_argv; }
 
-/* Objects allocated and not yet freed. */
-static int64_t live_objects;
+/* Objects allocated and not yet freed. Generated code increments it when
+ * it allocates inline (see `gleam_rt_size_classes`). */
+int64_t gleam_rt_live_objects;
 
 /* Whether a caught panic abandoned objects, so leaks are not reported. */
 static int panic_caught;
@@ -35,14 +36,381 @@ static void out_of_memory(void) {
   abort();
 }
 
-void *gleam_rt_alloc(size_t size) {
+/* Dicts, in gleam_rt_dict.c (the same translation unit). */
+static gleam_value *dict_values(gleam_header *header, size_t *count);
+static size_t dict_node_bytes(const gleam_header *header);
+static int dict_equal(gleam_value a, gleam_value b);
+
+/* The size in bytes of a heap object, from its header and length fields.
+ * Invariant: it is exactly the size the object was allocated with (the
+ * allocation helpers in gleam_rt.h ensure it), since freeing tells small
+ * objects from large ones this way. */
+static size_t object_size(const gleam_header *header) {
+  const char *object = (const char *)header;
+  uint64_t length;
+  switch (header->kind) {
+  case GLEAM_KIND_FIELDS:
+    return 8 + 8 * (size_t)header->count;
+  case GLEAM_KIND_CLOSURE:
+    return 16 + 8 * (size_t)header->count;
+  case GLEAM_KIND_FLOAT:
+    return 16;
+  case GLEAM_KIND_STRING:
+    /* The byte length, the bytes and a NUL. */
+    memcpy(&length, object + 8, sizeof(length));
+    return 16 + (size_t)length + 1;
+  case GLEAM_KIND_BITS:
+    if (header->count == 1) {
+      return 32; /* a slice: length, data pointer, owner */
+    }
+    memcpy(&length, object + 8, sizeof(length));
+    return 24 + (size_t)((length + 7) / 8);
+  case GLEAM_KIND_INT:
+    /* The limb count, then the limbs. */
+    memcpy(&length, object + 8, sizeof(length));
+    return 16 + 8 * (size_t)length;
+  case GLEAM_KIND_DICT:
+    return dict_node_bytes(header);
+  default:
+    fputs("gleam_rt: freeing an object of unknown kind\n", stderr);
+    abort();
+  }
+}
+
+/* The largest small object, in words (see below). */
+#define SMALL_WORDS 32
+#define SMALL_MAX (8 * SMALL_WORDS)
+
+typedef struct free_block {
+  struct free_block *next;
+} free_block;
+
+/* The caches of recently freed blocks of the small-object size classes
+ * (`recent` below): class n, of blocks of 8 * n bytes, at index n. Generated
+ * code pops them inline for objects of known size (llvm/body.rs,
+ * `alloc_small`, which also increments gleam_rt_live_objects), so their
+ * layout is fixed: 16 bytes per class, `recent` at offset 0, `recent_count`
+ * at 8. Always empty with GLEAM_RT_SYSTEM_MALLOC, so that generated code
+ * then calls gleam_rt_alloc. */
+typedef struct {
+  free_block *recent;    /* the last blocks of the class freed */
+  uint64_t recent_count; /* how many (at most RECENT_MAX) */
+} gleam_rt_size_class;
+
+_Static_assert(sizeof(gleam_rt_size_class) == 16 && offsetof(gleam_rt_size_class, recent_count) == 8,
+               "llvm/body.rs relies on this layout");
+
+gleam_rt_size_class gleam_rt_size_classes[SMALL_WORDS + 1];
+
+#ifndef GLEAM_RT_SYSTEM_MALLOC
+
+/* Small objects (at most SMALL_MAX bytes) come from size classes of 8-byte
+ * granularity: class n holds blocks of 8 * n bytes, n from 1 to SMALL_WORDS
+ * (a Float is class 2, a list cell or 2-field record class 3). Larger
+ * objects use malloc and free. See "Allocation" in docs/native-backend.md.
+ *
+ * The blocks of a class are in pages: PAGE_BYTES-aligned regions of
+ * PAGE_BYTES bytes, each holding blocks of one class after a `page` header.
+ * Each page has its own free list (free list sharding, as in mimalloc), so
+ * the blocks a class hands out next are near each other, and a page whose
+ * blocks are all free is reset, to hand out its blocks in address order
+ * again (or to serve another class). With one free list per class, the
+ * order of freed blocks spreads over the whole heap over time, and so do
+ * the cells of lists built from them: walking them misses the cache at
+ * every cell.
+ *
+ * Allocating a block of class n takes, in order:
+ * 1. the last block freed into the class's `recent` list, a cache of up
+ *    to RECENT_MAX blocks of the class freed recently (likely in the CPU's
+ *    cache, and an object freed and another allocated in turn, like a
+ *    tree's path being copied, reuse the same blocks; the pages count these
+ *    blocks as used),
+ * 2. a block from the free list of the class's current page,
+ * 3. a block from the never used rest of the current page ([bump, end)),
+ * 4. after the current page is full: a page of the class with room
+ *    (`available[n]`: a page goes there when a block of it is freed while
+ *    it is full), else an empty page (`pool`), else a new page.
+ * Freeing puts a block in its class's `recent` list, or when that is full,
+ * on its page's free list.
+ *
+ * Invariants:
+ * - Every block is 8-aligned, which is all objects need (their fields are
+ *   8-byte words or doubles): pages are PAGE_BYTES-aligned, the header takes
+ *   PAGE_HEADER bytes and block sizes are multiples of 8.
+ * - A free block's first word links it to the next block of its class's
+ *   `recent` list or of its page's free list.
+ * - The page of a block is the block's address rounded down to PAGE_BYTES.
+ * - A page's `used` counts its blocks not on its free list or unused rest;
+ *   when it drops to 0, the page is reset (`page_emptied`).
+ * - A page is in exactly one PAGE_* state; `available[n]` lists exactly the
+ *   AVAILABLE pages of class n, and `pool` the EMPTY pages.
+ * - Freeing finds an object's class from its header (`object_size`); for a
+ *   small object, only whether it is small matters, since its block's
+ *   class is its page's.
+ *
+ * Pages are never returned to the system: the memory a program holds is
+ * its peak small-object usage, in whole pages (plus what malloc holds for
+ * large objects). Empty pages are reused by any class.
+ *
+ * Single-threaded, like the rest of the runtime. Building the runtime with
+ * -DGLEAM_RT_SYSTEM_MALLOC allocates every object with malloc instead (for
+ * AddressSanitizer and Valgrind; see below). */
+#if defined(__GNUC__)
+#define GLEAM_RT_NOINLINE __attribute__((noinline))
+#else
+#define GLEAM_RT_NOINLINE
+#endif
+
+#define PAGE_BYTES ((size_t)64 * 1024)
+#define PAGE_HEADER 64
+
+/* Pages are taken from arenas: the first holds ARENA_MIN_PAGES pages, each
+ * next one twice as many as the previous one, up to ARENA_MAX_PAGES, so a
+ * small program needs little memory and a large heap few arenas. */
+#define ARENA_MIN_PAGES 4
+#define ARENA_MAX_PAGES 512
+
+enum {
+  PAGE_CURRENT,   /* its class allocates from it: current_pages[words] */
+  PAGE_FULL,      /* it had no room left when it was current */
+  PAGE_AVAILABLE, /* not current, with room: in available[words] */
+  PAGE_EMPTY      /* no blocks in use and no class: in the pool */
+};
+
+typedef struct page {
+  free_block *free; /* the free blocks */
+  char *bump;       /* [bump, end): blocks never used yet */
+  char *end;
+  struct page *previous; /* in available[words] or the pool */
+  struct page *next;
+  uint32_t used;  /* blocks holding objects */
+  uint32_t words; /* the size class (0 for an EMPTY page) */
+  uint32_t state; /* PAGE_* */
+} page;
+
+_Static_assert(sizeof(page) <= PAGE_HEADER, "page header too large");
+
+/* The page every class starts with: full, so the first allocation takes a
+ * real page. It is never freed into (it has no blocks). */
+static page no_page = {NULL, NULL, NULL, NULL, NULL, 0, 0, PAGE_CURRENT};
+
+#define NO_PAGE4 &no_page, &no_page, &no_page, &no_page
+#define NO_PAGE32 NO_PAGE4, NO_PAGE4, NO_PAGE4, NO_PAGE4, NO_PAGE4, NO_PAGE4, NO_PAGE4, NO_PAGE4
+_Static_assert(SMALL_WORDS == 32, "update current_pages' initializer");
+
+/* current_pages[n]: the page class n allocates from (index 0 unused). */
+static page *current_pages[SMALL_WORDS + 1] = {&no_page, NO_PAGE32};
+
+/* available[n]: the AVAILABLE pages of class n (doubly linked). */
+static page *available[SMALL_WORDS + 1];
+
+/* The most blocks `gleam_rt_size_classes[n].recent` holds. */
+#define RECENT_MAX 64
+
+/* The EMPTY pages (linked by `next`). */
+static page *pool;
+
+/* The rest of the current arena: pages never used yet. */
+static char *arena_next;
+static char *arena_end;
+static size_t arena_pages;
+
+static page *page_of(const void *block) {
+  return (page *)((uintptr_t)block & ~(uintptr_t)(PAGE_BYTES - 1));
+}
+
+/* Makes `p` an empty page of class `words` with all its blocks unused. */
+static void page_reset(page *p, uint32_t words) {
+  size_t bytes = 8 * (size_t)words;
+  p->free = NULL;
+  p->bump = (char *)p + PAGE_HEADER;
+  p->end = p->bump + (PAGE_BYTES - PAGE_HEADER) / bytes * bytes;
+  p->used = 0;
+  p->words = words;
+}
+
+static void available_remove(page *p) {
+  if (p->previous != NULL) {
+    p->previous->next = p->next;
+  } else {
+    available[p->words] = p->next;
+  }
+  if (p->next != NULL) {
+    p->next->previous = p->previous;
+  }
+}
+
+/* A page for class `words` to allocate from, which has room. */
+static page *page_take(uint32_t words) {
+  page *p = available[words];
+  if (p != NULL) {
+    available_remove(p);
+    return p;
+  }
+  p = pool;
+  if (p != NULL) {
+    pool = p->next;
+  } else {
+    if (arena_next == arena_end) {
+      arena_pages = arena_pages == 0               ? ARENA_MIN_PAGES
+                    : arena_pages < ARENA_MAX_PAGES ? 2 * arena_pages
+                                                    : ARENA_MAX_PAGES;
+      arena_next = (char *)aligned_alloc(PAGE_BYTES, arena_pages * PAGE_BYTES);
+      if (arena_next == NULL) {
+        out_of_memory();
+      }
+      arena_end = arena_next + arena_pages * PAGE_BYTES;
+    }
+    p = (page *)arena_next;
+    arena_next += PAGE_BYTES;
+  }
+  page_reset(p, words);
+  return p;
+}
+
+/* A block of `words` words (1 to SMALL_WORDS) when its class's `recent` is
+ * empty: from the current page of its class, else from another page. Out of
+ * line, so that the fast path saves no registers. */
+GLEAM_RT_NOINLINE static void *small_alloc(size_t words) {
+  page *p = current_pages[words];
+  free_block *block = p->free;
+  if (block == NULL && p->bump == p->end) {
+    if (p != &no_page) {
+      p->state = PAGE_FULL;
+    }
+    p = page_take((uint32_t)words);
+    p->state = PAGE_CURRENT;
+    current_pages[words] = p;
+    block = p->free;
+  }
+  p->used++;
+  if (block != NULL) {
+    p->free = block->next;
+    return block;
+  }
+  /* [bump, end) is a whole number of blocks, at least one. */
+  void *fresh = p->bump;
+  p->bump += 8 * words;
+  return fresh;
+}
+
+GLEAM_RT_NOINLINE static void *large_alloc(size_t size) {
   void *object = malloc(size);
   if (object == NULL) {
     out_of_memory();
   }
-  live_objects++;
   return object;
 }
+
+void *gleam_rt_alloc(size_t size) {
+  gleam_rt_live_objects++;
+  size_t words = (size + 7) / 8; /* at least 1: an object has a header */
+  if (words > SMALL_WORDS) {
+    return large_alloc(size);
+  }
+  gleam_rt_size_class *class = &gleam_rt_size_classes[words];
+  free_block *block = class->recent;
+  if (block == NULL) {
+    return small_alloc(words);
+  }
+  class->recent = block->next;
+  class->recent_count--;
+  return block;
+}
+
+/* `p`'s last block in use was just freed. */
+static void page_emptied(page *p) {
+  switch (p->state) {
+  case PAGE_CURRENT:
+    /* Allocate from the start of the page again, in address order. */
+    page_reset(p, p->words);
+    return;
+  case PAGE_AVAILABLE:
+    available_remove(p);
+    break;
+  default:
+    break;
+  }
+  p->words = 0;
+  p->state = PAGE_EMPTY;
+  p->next = pool;
+  pool = p;
+}
+
+/* Returns a block to its page. */
+GLEAM_RT_NOINLINE static void page_release(free_block *block) {
+  page *p = page_of(block);
+  block->next = p->free;
+  p->free = block;
+  if (--p->used == 0) {
+    page_emptied(p);
+  } else if (p->state == PAGE_FULL) {
+    /* It has room again. */
+    p->state = PAGE_AVAILABLE;
+    p->previous = NULL;
+    p->next = available[p->words];
+    if (p->next != NULL) {
+      p->next->previous = p;
+    }
+    available[p->words] = p;
+  }
+}
+
+/* Releases the memory of an object being freed (whose fields are dropped
+ * already, or being dropped). */
+static inline void object_release(gleam_header *header) {
+  gleam_rt_live_objects--;
+  size_t words = (object_size(header) + 7) / 8;
+  if (words > SMALL_WORDS) {
+    free(header);
+    return;
+  }
+  free_block *block = (free_block *)(void *)header;
+  gleam_rt_size_class *class = &gleam_rt_size_classes[words];
+  if (class->recent_count == RECENT_MAX) {
+    page_release(block);
+    return;
+  }
+  block->next = class->recent;
+  class->recent = block;
+  class->recent_count++;
+}
+
+#else
+
+/* GLEAM_RT_SYSTEM_MALLOC: every object is malloc'ed after ALLOC_PREFIX
+ * bytes holding its size, and freed with free(), so AddressSanitizer and
+ * Valgrind see each object's lifetime (use after free, double free, leaks).
+ * Freeing checks the invariant the size classes rely on: the object's
+ * header gives the size it was allocated with. */
+#define ALLOC_PREFIX 16
+
+void *gleam_rt_alloc(size_t size) {
+  char *block = (char *)malloc(ALLOC_PREFIX + size);
+  if (block == NULL) {
+    out_of_memory();
+  }
+  uint64_t size64 = size;
+  memcpy(block, &size64, sizeof(size64));
+  gleam_rt_live_objects++;
+  return block + ALLOC_PREFIX;
+}
+
+static void object_release(gleam_header *header) {
+  char *block = (char *)header - ALLOC_PREFIX;
+  uint64_t allocated;
+  memcpy(&allocated, block, sizeof(allocated));
+  size_t size = object_size(header);
+  if (size != allocated) {
+    fprintf(stderr, "gleam_rt: an object of kind %u was allocated with %llu bytes, freed with %llu\n",
+            (unsigned)header->kind, (unsigned long long)allocated, (unsigned long long)size);
+    abort();
+  }
+  free(block);
+  gleam_rt_live_objects--;
+}
+
+#endif
 
 /* A growable stack of words, reused between calls (the runtime never
  * re-enters a function using one). */
@@ -66,10 +434,6 @@ static void work_push(work_list *list, gleam_value value) {
 }
 
 static work_list free_list;
-
-/* Dicts, in gleam_rt_dict.c (the same translation unit). */
-static gleam_value *dict_values(gleam_header *header, size_t *count);
-static int dict_equal(gleam_value a, gleam_value b);
 
 /* The value words an object holds: fields, captures, or a dict node's keys,
  * values and children. */
@@ -119,8 +483,7 @@ void gleam_rt_free(gleam_value value) {
         child_header->rc--;
       }
     }
-    free(header);
-    live_objects--;
+    object_release(header);
     if (next != 0) {
       current = next;
     } else if (free_list.length != 0) {
@@ -1029,9 +1392,9 @@ int main(int argc, char **argv) {
   gleam_main();
   fflush(stdout);
   const char *check_leaks = getenv("GLEAM_RT_CHECK_LEAKS");
-  if (check_leaks != NULL && strcmp(check_leaks, "1") == 0 && live_objects != 0 &&
+  if (check_leaks != NULL && strcmp(check_leaks, "1") == 0 && gleam_rt_live_objects != 0 &&
       !panic_caught) {
-    fprintf(stderr, "gleam_rt: %lld objects leaked\n", (long long)live_objects);
+    fprintf(stderr, "gleam_rt: %lld objects leaked\n", (long long)gleam_rt_live_objects);
     return 3;
   }
   return 0;

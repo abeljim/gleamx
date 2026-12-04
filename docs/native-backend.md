@@ -115,6 +115,77 @@ so a long list does not overflow the C stack.
 Planned (not in the first slice): Perceus reuse of freed cells, borrow
 inference for parameters, unboxed `Int`/`Float` locals.
 
+## Allocation
+
+Objects are allocated with `gleam_rt_alloc(size)` and freed by
+`gleam_rt_free` (`runtime/gleam_rt.c`, whose comments state the invariants).
+Objects of more than 256 bytes use malloc and free. Smaller ones come from
+the runtime's allocator, in size classes of 8-byte granularity: class n
+holds blocks of 8 * n bytes, n from 1 to 32 (a `Float` is 16 bytes, a list
+cell or 2-field record 24, a 4-field record 40).
+
+- Blocks are in 64 KiB pages, aligned to their size, each holding blocks of
+  one class after a 64-byte header, and each with its own free list (free
+  list sharding, as in mimalloc). A class allocates from its current page's
+  free list, then from the page's never used rest; when the page is full it
+  takes another page of the class with free blocks, else an empty page,
+  else a new one (pages come from `aligned_alloc`ed arenas of 4 to 512
+  pages). Freeing pushes a block onto its own page's free list (the page is
+  the block's address rounded down to 64 KiB), and a page whose blocks are
+  all free is reset, to hand out its blocks in address order again, or
+  goes to the pool of empty pages any class can take.
+- Each class also caches its last 64 freed blocks (`recent`), reused first:
+  they are likely in the cache, and an object freed and another allocated
+  in turn (copying the path of a tree, rebuilding a list) reuse the same
+  blocks without touching page headers.
+- Code generation pops `recent` inline for objects of a known small size
+  (`alloc_small` in `llvm/body.rs`), calling `gleam_rt_alloc` only when it
+  is empty, so it relies on the layout of `gleam_rt_size_classes` (16 bytes
+  per class: the list, then its length) and increments
+  `gleam_rt_live_objects` itself.
+- Freeing needs to know whether an object is small. It computes the
+  object's size from its header and length fields (`object_size`): 8 + 8 *
+  count for `FIELDS`, 16 + 8 * count for `CLOSURE`, 16 for `FLOAT`, 16 +
+  length + 1 for `STRING`, 24 + ceil(bits / 8) for a `BITS` holding its
+  bytes and 32 for a slice, 16 + 8 * limbs for `INT`, 24 + 8 * value words
+  for `DICT`. So an object must be allocated with exactly that size (the
+  helpers in `gleam_rt.h` are; C externals should use them). Static objects
+  (rc 0) are never freed. Reusing a block for another object (Perceus) is
+  sound when both are small and the new one fits the block's class, or both
+  are large, but the `GLEAM_RT_SYSTEM_MALLOC` check below wants equal sizes.
+- Memory is never returned to the system: freed small blocks stay in their
+  pages, so a program holds its peak small-object usage in whole pages
+  (empty pages are reused by any class). Large objects are freed with free.
+- Single-threaded, like the reference counts.
+
+A single free list per class (last freed, first reused) scrambles the
+order of the blocks it hands out over time, and so the order of the cells
+of the lists built from them: the `lists` benchmark (map, filter, reverse
+and fold over a million-element list, 20 rounds) took 185 ms for 1 round,
+1.6 s for 5 and 10.9 s for 20 with glibc's malloc, which misses the cache at
+nearly every cell, and takes 111 ms, 354 ms and 1.26 s with pages. The
+inline fast path saves a quarter of the time of `float_loop` (boxed
+`Float`s) and 5% of `lists`.
+
+Debugging: building the runtime with `-DGLEAM_RT_SYSTEM_MALLOC` allocates
+every object with malloc after a 16-byte prefix holding its size, frees it
+with free (the inline path then always finds `recent` empty), and checks
+when freeing that the header implies the size it was allocated with. Use
+it with AddressSanitizer, which cannot see use after free inside pages:
+link with a wrapper as `GLEAM_CLANG`, such as
+
+```sh
+#!/bin/sh
+exec clang "$@" -DGLEAM_RT_SYSTEM_MALLOC -g -fsanitize=address,undefined
+```
+
+and run with `ASAN_OPTIONS=detect_leaks=0` (a caught panic leaks on
+purpose; `GLEAM_RT_CHECK_LEAKS=1` counts leaks either way).
+`tests/runtime_stress.c` allocates and frees objects of every kind and
+size, checking that live objects never change; `cargo test` runs it with
+and without `GLEAM_RT_SYSTEM_MALLOC`, and its header says how to run it
+under the sanitizers.
+
 ## Ints
 
 An `Int` is a fixnum `(n << 1) | 1` when n is in [-2^62, 2^62), and
@@ -625,7 +696,8 @@ closely to the Erlang target as that allows:
 `cargo test -p gleam-core native::` runs:
 
 - `native/tests/{lower,rc,validate,interp,llvm}.rs`: snapshot and unit tests of
-  each stage; `llvm.rs` links hand-written NIR with the runtime.
+  each stage; `llvm.rs` links hand-written NIR with the runtime, and runs
+  the allocator stress test `runtime_stress.c` (see [Allocation](#allocation)).
 - `native/tests/exec.rs`: whole programs. Each directory of
   `native/tests/exec/cases/` is a program (`main.gleam` and any other
   modules, which can `import exec_io` to print) with its expected stdout,
