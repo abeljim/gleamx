@@ -1,0 +1,42 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.f\"(v0:x, v1:y) {\n  let v2:s* = string_concat(v0, v1)\n  let v3* = #0(v2, v0)\n  return v3\n}\n\nfn \"t.main\"() {\n  let v0* = \"a\"\n  let v1* = \"b\"\n  let v2* = string_concat(v0, v1)\n  let v3* = string_concat(v1, v0)\n  let v4* = call \"t.f\"(v2, v3)\n  return v4\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.f"(v0:x, v1:y) {
+  let v2:s* = string_concat(v0, v1)
+  let v3* = #0(v2, v0)
+  return v3
+}
+
+fn "t.main"() {
+  let v0* = "a"
+  let v1* = "b"
+  let v2* = string_concat(v0, v1)
+  let v3* = string_concat(v1, v0)
+  let v4* = call "t.f"(v2, v3)
+  return v4
+}
+----- AFTER RC
+module t
+
+fn "t.f"(v0:x, v1:y) {
+  let v2:s* = string_concat(v0:x, v1:y)
+  drop v1:y
+  let v3* = #0(v2:s*, v0:x)
+  return v3*
+}
+
+fn "t.main"() {
+  let v0* = "a"
+  let v1* = "b"
+  let v2* = string_concat(v0*, v1*)
+  let v3* = string_concat(v1*, v0*)
+  drop v0*
+  drop v1*
+  let v4* = call "t.f"(v2*, v3*)
+  return v4*
+}

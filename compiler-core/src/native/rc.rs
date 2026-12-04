@@ -1,8 +1,434 @@
 //! Reference counting: inserts `Dup`/`Drop` so every counted variable is
 //! consumed exactly once (owned calling convention).
+//!
+//! This is the "precise" reference counting of Perceus (Reinking et al.,
+//! PLDI 2021) without reuse, with join points handled like Lean's
+//! `ExplicitRC` (Ullrich and de Moura, IFL 2019).
+//!
+//! Every counted variable (`Repr` other than `Immediate`) in scope is *owned*:
+//! the code after its definition must consume it exactly once on every path
+//! that does not panic. The pass works bottom up: the rewrite of a statement
+//! assumes it owns exactly the statement's counted free variables, and the
+//! enclosing statement drops whatever else it owns at the start of the child
+//! ("as early as possible"):
+//!
+//! - `let x = e`: an operand that `e` consumes is dupped once for each extra
+//!   use (used again later, or several times in `e`). Owned variables dead
+//!   after `e` (operands `e` only borrows, or `x` itself when unused) are
+//!   dropped at the start of the body. A `Field` result is borrowed from its
+//!   object, so it is dupped right after the `let` when it is used (and left
+//!   alone when it is not).
+//! - Branches drop, first thing, the owned variables they do not use.
+//! - A join point's body owns its parameters and its free variables: at a
+//!   `Jump` the live variables are exactly the arguments and the join's free
+//!   variables, so everything else is dropped before the jump.
+//! - A path ending in `Panic` needs no drops: the program exits.
+//!
+//! Drops are only ever placed at the start of a statement, so in
+//! `let x = call f(..); return x` nothing comes between the call and the
+//! return and tail calls stay tail calls.
 
-use super::nir;
+use super::nir::{Expr, Function, JoinId, Module, Stmt, Var};
+use std::collections::{BTreeSet, HashMap};
 
-pub fn module(module: nir::Module) -> nir::Module {
+/// A set of counted variables, ordered so the output is deterministic.
+pub type VarSet = BTreeSet<Var>;
+
+pub fn module(mut module: Module) -> Module {
+    for function in &mut module.functions {
+        function_rc(function);
+    }
     module
+}
+
+fn function_rc(function: &mut Function) {
+    let joins = join_free_vars(function);
+    let body = std::mem::replace(&mut function.body, Stmt::Return(Var(0)));
+    let rc = Rc {
+        function: &*function,
+        joins,
+    };
+    let params: VarSet = function
+        .params
+        .iter()
+        .copied()
+        .filter(|param| rc.counted(*param))
+        .collect();
+    let (body, used) = rc.stmt(body);
+    let body = rc.drop_unused(&params, &used, body);
+    function.body = body;
+}
+
+struct Rc<'a> {
+    function: &'a Function,
+    /// The counted free variables of each join point's body, minus its
+    /// parameters: what a jump to it hands over.
+    joins: HashMap<JoinId, VarSet>,
+}
+
+impl Rc<'_> {
+    fn counted(&self, var: Var) -> bool {
+        self.function.repr(var).is_counted()
+    }
+
+    /// The rewritten statement, and its counted free variables (which the
+    /// rewritten statement owns and consumes).
+    fn stmt(&self, stmt: Stmt) -> (Stmt, VarSet) {
+        match stmt {
+            Stmt::Let { var, expr, body } => self.let_(var, expr, *body),
+
+            Stmt::Return(var) => {
+                let free = self.counted_set([var]);
+                (Stmt::Return(var), free)
+            }
+
+            Stmt::Switch {
+                value,
+                on,
+                cases,
+                default,
+            } => {
+                let cases: Vec<_> = cases
+                    .into_iter()
+                    .map(|(key, case)| (key, self.stmt(case)))
+                    .collect();
+                let default = self.stmt(*default);
+                let mut free = self.counted_set([value]);
+                for (_, (_, used)) in &cases {
+                    free.extend(used.iter().copied());
+                }
+                free.extend(default.1.iter().copied());
+                let cases = cases
+                    .into_iter()
+                    .map(|(key, (case, used))| (key, self.drop_unused(&free, &used, case)))
+                    .collect();
+                let default = Box::new(self.drop_unused(&free, &default.1, default.0));
+                let stmt = Stmt::Switch {
+                    value,
+                    on,
+                    cases,
+                    default,
+                };
+                (stmt, free)
+            }
+
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let (then, then_used) = self.stmt(*then);
+                let (otherwise, otherwise_used) = self.stmt(*otherwise);
+                let mut free = self.counted_set([condition]);
+                free.extend(then_used.iter().copied());
+                free.extend(otherwise_used.iter().copied());
+                let stmt = Stmt::If {
+                    condition,
+                    then: Box::new(self.drop_unused(&free, &then_used, then)),
+                    otherwise: Box::new(self.drop_unused(&free, &otherwise_used, otherwise)),
+                };
+                (stmt, free)
+            }
+
+            Stmt::Join {
+                id,
+                params,
+                body,
+                rest,
+            } => {
+                let (body, body_used) = self.stmt(*body);
+                let mut owned = self.handed_over(id);
+                owned.extend(params.iter().copied().filter(|var| self.counted(*var)));
+                debug_assert!(body_used.is_subset(&owned));
+                let body = self.drop_unused(&owned, &body_used, body);
+                let (rest, free) = self.stmt(*rest);
+                let stmt = Stmt::Join {
+                    id,
+                    params,
+                    body: Box::new(body),
+                    rest: Box::new(rest),
+                };
+                (stmt, free)
+            }
+
+            Stmt::Jump { id, args } => {
+                let handed_over = self.handed_over(id);
+                let consumed = self.counted_vec(&args);
+                let mut free = handed_over.clone();
+                free.extend(consumed.iter().copied());
+                let stmt = self.dup_consumed(&consumed, &handed_over, Stmt::Jump { id, args });
+                (stmt, free)
+            }
+
+            Stmt::Panic {
+                kind,
+                message,
+                function,
+                line,
+            } => {
+                let free = self.counted_set(message);
+                let stmt = Stmt::Panic {
+                    kind,
+                    message,
+                    function,
+                    line,
+                };
+                (stmt, free)
+            }
+
+            Stmt::Dup { .. } | Stmt::Drop { .. } => panic!(
+                "rc: function {} already has reference counting",
+                self.function.symbol
+            ),
+        }
+    }
+
+    fn let_(&self, var: Var, expr: Expr, body: Stmt) -> (Stmt, VarSet) {
+        let (body, body_used) = self.stmt(body);
+        let field = matches!(expr, Expr::Field { .. });
+        let var_counted = self.counted(var);
+        let (consumed, borrowed) = match Operands::of_let(&expr, var_counted) {
+            Operands::Consumed(vars) => (self.counted_vec(&vars), vec![]),
+            Operands::Borrowed(vars) => (vec![], self.counted_vec(&vars)),
+        };
+
+        let mut free = body_used.clone();
+        let _ = free.remove(&var);
+        free.extend(consumed.iter().copied());
+        free.extend(borrowed.iter().copied());
+
+        // What the body owns: everything not consumed by `expr`, the
+        // consumed variables it uses again (dupped below), and the result.
+        let mut body_owned: VarSet = free
+            .iter()
+            .copied()
+            .filter(|v| !consumed.contains(v) || body_used.contains(v))
+            .collect();
+        let dup_result = field && var_counted && body_used.contains(&var);
+        if var_counted && (!field || dup_result) {
+            let _ = body_owned.insert(var);
+        }
+
+        let mut body = self.drop_unused(&body_owned, &body_used, body);
+        if dup_result {
+            body = Stmt::Dup {
+                var,
+                body: Box::new(body),
+            };
+        }
+        let stmt = Stmt::Let {
+            var,
+            expr,
+            body: Box::new(body),
+        };
+        (self.dup_consumed(&consumed, &body_used, stmt), free)
+    }
+
+    /// Dups each consumed variable once per extra use: once per repeated
+    /// occurrence in `consumed`, and once more if `live_after` holds it.
+    fn dup_consumed(&self, consumed: &[Var], live_after: &VarSet, mut stmt: Stmt) -> Stmt {
+        let distinct: VarSet = consumed.iter().copied().collect();
+        for var in distinct.into_iter().rev() {
+            let uses = consumed.iter().filter(|v| **v == var).count();
+            let dups = uses - 1 + usize::from(live_after.contains(&var));
+            for _ in 0..dups {
+                stmt = Stmt::Dup {
+                    var,
+                    body: Box::new(stmt),
+                };
+            }
+        }
+        stmt
+    }
+
+    /// Drops the owned variables `stmt` does not use at its start, unless
+    /// `stmt` always panics.
+    fn drop_unused(&self, owned: &VarSet, used: &VarSet, mut stmt: Stmt) -> Stmt {
+        if always_panics(&stmt) {
+            return stmt;
+        }
+        let unused: Vec<Var> = owned.difference(used).copied().collect();
+        for var in unused.into_iter().rev() {
+            stmt = Stmt::Drop {
+                var,
+                body: Box::new(stmt),
+            };
+        }
+        stmt
+    }
+
+    /// What a jump to `id` hands over besides its arguments.
+    fn handed_over(&self, id: JoinId) -> VarSet {
+        self.joins.get(&id).cloned().unwrap_or_default()
+    }
+
+    fn counted_set(&self, vars: impl IntoIterator<Item = Var>) -> VarSet {
+        vars.into_iter().filter(|var| self.counted(*var)).collect()
+    }
+
+    fn counted_vec(&self, vars: &[Var]) -> Vec<Var> {
+        vars.iter()
+            .copied()
+            .filter(|var| self.counted(*var))
+            .collect()
+    }
+}
+
+/// The variables an expression reads, and whether it consumes them.
+#[derive(Debug)]
+pub enum Operands {
+    Consumed(Vec<Var>),
+    Borrowed(Vec<Var>),
+}
+
+impl Operands {
+    pub fn of(expr: &Expr) -> Operands {
+        match expr {
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::String(_)
+            | Expr::Nullary { .. }
+            | Expr::Constant(_)
+            | Expr::FunctionRef { .. } => Operands::Consumed(vec![]),
+            Expr::Var(var) => Operands::Consumed(vec![*var]),
+            Expr::Call { args, .. } => Operands::Consumed(args.clone()),
+            Expr::CallClosure { closure, args } => Operands::Consumed(
+                std::iter::once(*closure)
+                    .chain(args.iter().copied())
+                    .collect(),
+            ),
+            Expr::Construct { fields, .. } => Operands::Consumed(fields.clone()),
+            Expr::MakeClosure { captures, .. } => Operands::Consumed(captures.clone()),
+            Expr::CallExternal { args, .. } | Expr::Prim { args, .. } => {
+                Operands::Borrowed(args.clone())
+            }
+            Expr::Field { object, .. } => Operands::Borrowed(vec![*object]),
+        }
+    }
+
+    /// The operands of `let x = expr`. `let x = y` moves `y` into `x`,
+    /// unless `x` is not counted: then nothing owns the word and `y` is only
+    /// read.
+    pub fn of_let(expr: &Expr, result_counted: bool) -> Operands {
+        match (expr, Operands::of(expr)) {
+            (Expr::Var(_), Operands::Consumed(vars)) if !result_counted => Operands::Borrowed(vars),
+            (_, operands) => operands,
+        }
+    }
+
+    pub fn vars(&self) -> &[Var] {
+        match self {
+            Operands::Consumed(vars) | Operands::Borrowed(vars) => vars,
+        }
+    }
+}
+
+/// Whether every path through `stmt` ends in a `Panic` (conservatively: a
+/// jump counts as not panicking).
+fn always_panics(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Panic { .. } => true,
+        Stmt::Return(_) | Stmt::Jump { .. } => false,
+        Stmt::Let { body, .. } | Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => {
+            always_panics(body)
+        }
+        Stmt::Switch { cases, default, .. } => {
+            always_panics(default) && cases.iter().all(|(_, case)| always_panics(case))
+        }
+        Stmt::If {
+            then, otherwise, ..
+        } => always_panics(then) && always_panics(otherwise),
+        Stmt::Join { rest, .. } => always_panics(rest),
+    }
+}
+
+/// The counted free variables of every join point's body, minus its
+/// parameters. A jump to a join point uses its arguments and these variables
+/// (the body consumes them), so the sets of join points that jump to each
+/// other depend on each other: they are computed to a fixpoint.
+///
+/// `Dup` and `Drop` count as uses, so this works before and after `rc`.
+pub fn join_free_vars(function: &Function) -> HashMap<JoinId, VarSet> {
+    let mut joins = HashMap::new();
+    loop {
+        let mut changed = false;
+        let _ = free_vars(function, &function.body, &mut joins, &mut changed);
+        if !changed {
+            return joins;
+        }
+    }
+}
+
+fn free_vars(
+    function: &Function,
+    stmt: &Stmt,
+    joins: &mut HashMap<JoinId, VarSet>,
+    changed: &mut bool,
+) -> VarSet {
+    let counted = |var: &Var| {
+        function
+            .vars
+            .get(var.0 as usize)
+            .is_some_and(|info| info.repr.is_counted())
+    };
+    match stmt {
+        Stmt::Let { var, expr, body } => {
+            let mut free = free_vars(function, body, joins, changed);
+            let _ = free.remove(var);
+            free.extend(Operands::of(expr).vars().iter().filter(|v| counted(v)));
+            free
+        }
+        Stmt::Return(var) => std::iter::once(*var).filter(counted).collect(),
+        Stmt::Switch {
+            value,
+            cases,
+            default,
+            ..
+        } => {
+            let mut free = free_vars(function, default, joins, changed);
+            for (_, case) in cases {
+                free.extend(free_vars(function, case, joins, changed));
+            }
+            free.extend(std::iter::once(*value).filter(counted));
+            free
+        }
+        Stmt::If {
+            condition,
+            then,
+            otherwise,
+        } => {
+            let mut free = free_vars(function, then, joins, changed);
+            free.extend(free_vars(function, otherwise, joins, changed));
+            free.extend(std::iter::once(*condition).filter(counted));
+            free
+        }
+        Stmt::Join {
+            id,
+            params,
+            body,
+            rest,
+        } => {
+            let mut body_free = free_vars(function, body, joins, changed);
+            for param in params {
+                let _ = body_free.remove(param);
+            }
+            let known = joins.entry(*id).or_default();
+            if *known != body_free {
+                *known = body_free;
+                *changed = true;
+            }
+            free_vars(function, rest, joins, changed)
+        }
+        Stmt::Jump { id, args } => {
+            let mut free = joins.get(id).cloned().unwrap_or_default();
+            free.extend(args.iter().filter(|v| counted(v)));
+            free
+        }
+        Stmt::Dup { var, body } | Stmt::Drop { var, body } => {
+            let mut free = free_vars(function, body, joins, changed);
+            free.extend(std::iter::once(*var).filter(counted));
+            free
+        }
+        Stmt::Panic { message, .. } => message.iter().copied().filter(counted).collect(),
+    }
 }

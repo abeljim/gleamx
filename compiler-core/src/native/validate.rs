@@ -1,0 +1,483 @@
+//! Checks that NIR is well formed, and after `rc` that reference counting is
+//! balanced.
+//!
+//! Before and after `rc`:
+//!
+//! - every variable is defined once (as a parameter, by a `let`, or as a join
+//!   point parameter), exists in `vars`, and is only used in its scope;
+//! - every join point is defined once and every `Jump` targets a join point
+//!   in scope (its own body, for loops) with the right number of arguments;
+//! - primitive operations, calls to functions of the same module and calls
+//!   to the module's externals have the right number of arguments; objects
+//!   have at most 255 fields, constructed ones at least one; field indices are
+//!   within the layout; switch keys are distinct.
+//!
+//! Before `rc` there is no `Dup` or `Drop`. After `rc`, an abstract
+//! interpretation of every path checks linearity: each counted variable is
+//! consumed exactly once. It tracks how many references each variable owns;
+//! a `Field` result owns none but is valid while its object is alive. A
+//! consuming use or `Drop` takes a reference, `Dup` adds one. At a `Return`
+//! nothing may be left; at a `Jump` exactly the join point's free variables
+//! may be left, one reference each (its body consumes them). A join body is
+//! checked once, owning its parameters and its free variables. A `Panic`
+//! path may leak (the program exits).
+
+use super::nir::{Expr, Function, JoinId, Module, ObjectLayout, Stmt, SwitchOn, Var};
+use super::rc::{Operands, VarSet, join_free_vars};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The output of `lower`: no `Dup` or `Drop`.
+    BeforeRc,
+    /// The output of `rc`: reference counting must balance.
+    AfterRc,
+}
+
+/// The most value fields an object can have.
+const MAX_FIELDS: u32 = 255;
+
+pub fn module(module: &Module, phase: Phase) -> Result<(), Vec<String>> {
+    let mut errors = vec![];
+    let mut symbols = HashSet::new();
+    for function in &module.functions {
+        if !symbols.insert(&function.symbol) {
+            errors.push(format!("function {} is defined twice", function.symbol));
+        }
+    }
+    for function in &module.functions {
+        errors.extend(self::function(module, function, phase));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+pub fn function(module: &Module, function: &Function, phase: Phase) -> Vec<String> {
+    let mut checker = Checker {
+        module,
+        function,
+        phase,
+        errors: vec![],
+        defined: HashSet::new(),
+        in_scope: HashSet::new(),
+        joins_defined: HashSet::new(),
+        joins_in_scope: HashMap::new(),
+        join_free: join_free_vars(function),
+    };
+    for param in &function.params {
+        checker.define(*param);
+    }
+    checker.stmt(&function.body);
+    if checker.errors.is_empty() && phase == Phase::AfterRc {
+        let mut state = State::default();
+        for param in &function.params {
+            if checker.counted(*param) {
+                state.add(*param);
+            }
+        }
+        checker.linear(&function.body, state);
+    }
+    checker
+        .errors
+        .into_iter()
+        .map(|error| format!("{}: {error}", function.symbol))
+        .collect()
+}
+
+struct Checker<'a> {
+    module: &'a Module,
+    function: &'a Function,
+    phase: Phase,
+    errors: Vec<String>,
+    defined: HashSet<Var>,
+    in_scope: HashSet<Var>,
+    joins_defined: HashSet<JoinId>,
+    /// Join points in scope, with their arity.
+    joins_in_scope: HashMap<JoinId, usize>,
+    join_free: HashMap<JoinId, VarSet>,
+}
+
+impl Checker<'_> {
+    fn error(&mut self, error: String) {
+        self.errors.push(error);
+    }
+
+    fn exists(&self, var: Var) -> bool {
+        (var.0 as usize) < self.function.vars.len()
+    }
+
+    fn counted(&self, var: Var) -> bool {
+        self.exists(var) && self.function.repr(var).is_counted()
+    }
+
+    fn define(&mut self, var: Var) {
+        if !self.exists(var) {
+            self.error(format!("v{} is not in the variable table", var.0));
+            return;
+        }
+        if !self.defined.insert(var) {
+            self.error(format!("v{} is defined twice", var.0));
+        }
+        let _ = self.in_scope.insert(var);
+    }
+
+    fn leave(&mut self, var: Var) {
+        let _ = self.in_scope.remove(&var);
+    }
+
+    fn use_(&mut self, var: Var) {
+        if !self.exists(var) {
+            self.error(format!("v{} is not in the variable table", var.0));
+        } else if !self.in_scope.contains(&var) {
+            self.error(format!("v{} is used out of scope", var.0));
+        }
+    }
+
+    // --- Structure and scope --------------------------------------------
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { var, expr, body } => {
+                self.expr(expr);
+                self.define(*var);
+                self.stmt(body);
+                self.leave(*var);
+            }
+            Stmt::Return(var) => self.use_(*var),
+            Stmt::Switch {
+                value,
+                on,
+                cases,
+                default,
+            } => {
+                self.use_(*value);
+                let mut keys = HashSet::new();
+                for (key, case) in cases {
+                    if !keys.insert(*key) {
+                        self.error(format!("switch on v{} has case {key} twice", value.0));
+                    }
+                    if *on == SwitchOn::Tag && *key < 0 {
+                        self.error(format!("switch on v{} has negative tag {key}", value.0));
+                    }
+                    self.stmt(case);
+                }
+                self.stmt(default);
+            }
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.use_(*condition);
+                self.stmt(then);
+                self.stmt(otherwise);
+            }
+            Stmt::Join {
+                id,
+                params,
+                body,
+                rest,
+            } => {
+                if !self.joins_defined.insert(*id) {
+                    self.error(format!("join point j{} is defined twice", id.0));
+                }
+                let shadowed = self.joins_in_scope.insert(*id, params.len());
+                for param in params {
+                    self.define(*param);
+                }
+                self.stmt(body);
+                for param in params {
+                    self.leave(*param);
+                }
+                self.stmt(rest);
+                match shadowed {
+                    Some(arity) => _ = self.joins_in_scope.insert(*id, arity),
+                    None => _ = self.joins_in_scope.remove(id),
+                }
+            }
+            Stmt::Jump { id, args } => {
+                for arg in args {
+                    self.use_(*arg);
+                }
+                match self.joins_in_scope.get(id) {
+                    None => self.error(format!("jump to j{} which is not in scope", id.0)),
+                    Some(arity) if *arity != args.len() => self.error(format!(
+                        "jump to j{} with {} arguments, it takes {arity}",
+                        id.0,
+                        args.len()
+                    )),
+                    Some(_) => {}
+                }
+            }
+            Stmt::Dup { var, body } | Stmt::Drop { var, body } => {
+                let what = if matches!(stmt, Stmt::Dup { .. }) {
+                    "dup"
+                } else {
+                    "drop"
+                };
+                if self.phase == Phase::BeforeRc {
+                    self.error(format!("{what} of v{} before rc", var.0));
+                }
+                self.use_(*var);
+                if self.exists(*var) && !self.counted(*var) {
+                    self.error(format!("{what} of immediate v{}", var.0));
+                }
+                self.stmt(body);
+            }
+            Stmt::Panic { message, .. } => {
+                if let Some(message) = message {
+                    self.use_(*message);
+                }
+            }
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        for var in Operands::of(expr).vars() {
+            self.use_(*var);
+        }
+        match expr {
+            Expr::Prim { op, args } => {
+                if args.len() != op.arity() {
+                    self.error(format!(
+                        "{} with {} arguments, it takes {}",
+                        op.name(),
+                        args.len(),
+                        op.arity()
+                    ));
+                }
+            }
+            Expr::Call { symbol, args } => {
+                let callee = self.module.functions.iter().find(|f| &f.symbol == symbol);
+                if let Some(callee) = callee
+                    && callee.params.len() != args.len()
+                {
+                    self.error(format!(
+                        "call to {symbol} with {} arguments, it takes {}",
+                        args.len(),
+                        callee.params.len()
+                    ));
+                }
+            }
+            Expr::CallExternal { symbol, args } => {
+                match self.module.externals.iter().find(|e| &e.symbol == symbol) {
+                    None => self.error(format!("call to undeclared external {symbol}")),
+                    Some(external) if external.arity as usize != args.len() => self.error(format!(
+                        "call to external {symbol} with {} arguments, it takes {}",
+                        args.len(),
+                        external.arity
+                    )),
+                    Some(_) => {}
+                }
+            }
+            Expr::Construct { fields, .. } => {
+                if fields.is_empty() {
+                    self.error("construct without fields".into());
+                }
+                if fields.len() > MAX_FIELDS as usize {
+                    self.error(format!("construct with {} fields", fields.len()));
+                }
+            }
+            Expr::MakeClosure { captures, .. } => {
+                if captures.len() > MAX_FIELDS as usize {
+                    self.error(format!("closure with {} captures", captures.len()));
+                }
+            }
+            Expr::Field {
+                object,
+                index,
+                layout,
+            } => {
+                let count = match layout {
+                    ObjectLayout::Fields(count) | ObjectLayout::Closure(count) => *count,
+                };
+                if count > MAX_FIELDS || *index >= count {
+                    self.error(format!(
+                        "field {index} of v{} with layout of {count} fields",
+                        object.0
+                    ));
+                }
+            }
+            Expr::Var(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::String(_)
+            | Expr::Nullary { .. }
+            | Expr::Constant(_)
+            | Expr::FunctionRef { .. }
+            | Expr::CallClosure { .. } => {}
+        }
+    }
+
+    // --- Linearity ------------------------------------------------------
+
+    fn linear(&mut self, stmt: &Stmt, mut state: State) {
+        match stmt {
+            Stmt::Let { var, expr, body } => {
+                let var_counted = self.counted(*var);
+                match Operands::of_let(expr, var_counted) {
+                    Operands::Consumed(vars) => {
+                        for operand in vars {
+                            self.consume(&mut state, operand, "consumed");
+                        }
+                    }
+                    Operands::Borrowed(vars) => {
+                        for operand in vars {
+                            self.borrow(&state, operand);
+                        }
+                    }
+                }
+                if var_counted {
+                    match expr {
+                        Expr::Field { object, .. } => {
+                            let _ = state.borrowed_from.insert(*var, *object);
+                        }
+                        _ => state.add(*var),
+                    }
+                }
+                self.linear(body, state)
+            }
+            Stmt::Return(var) => {
+                self.consume(&mut state, *var, "returned");
+                self.leaks(&state, &VarSet::new(), "return");
+            }
+            Stmt::Switch {
+                value,
+                cases,
+                default,
+                ..
+            } => {
+                self.borrow(&state, *value);
+                for (_, case) in cases {
+                    self.linear(case, state.clone());
+                }
+                self.linear(default, state);
+            }
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.borrow(&state, *condition);
+                self.linear(then, state.clone());
+                self.linear(otherwise, state);
+            }
+            Stmt::Join {
+                id,
+                params,
+                body,
+                rest,
+            } => {
+                let mut body_state = State::default();
+                let handed_over = self.handed_over(*id);
+                for var in params.iter().chain(&handed_over) {
+                    if self.counted(*var) {
+                        body_state.add(*var);
+                    }
+                }
+                self.linear(body, body_state);
+                self.linear(rest, state);
+            }
+            Stmt::Jump { id, args } => {
+                for arg in args {
+                    self.consume(&mut state, *arg, "passed to a join point");
+                }
+                let handed_over = self.handed_over(*id);
+                self.leaks(&state, &handed_over, &format!("jump to j{}", id.0));
+            }
+            Stmt::Dup { var, body } => {
+                if self.alive(&state, *var) {
+                    state.add(*var);
+                } else {
+                    self.error(format!("dup of v{} which is not alive", var.0));
+                }
+                self.linear(body, state)
+            }
+            Stmt::Drop { var, body } => {
+                self.consume(&mut state, *var, "dropped");
+                self.linear(body, state)
+            }
+            Stmt::Panic { message, .. } => {
+                if let Some(message) = message {
+                    self.borrow(&state, *message);
+                }
+            }
+        }
+    }
+
+    fn handed_over(&self, id: JoinId) -> VarSet {
+        self.join_free.get(&id).cloned().unwrap_or_default()
+    }
+
+    fn alive(&self, state: &State, var: Var) -> bool {
+        let mut var = var;
+        loop {
+            if state.owned(var) > 0 {
+                return true;
+            }
+            match state.borrowed_from.get(&var) {
+                Some(object) => var = *object,
+                None => return false,
+            }
+        }
+    }
+
+    fn borrow(&mut self, state: &State, var: Var) {
+        if self.counted(var) && !self.alive(state, var) {
+            self.error(format!("v{} is read but not alive", var.0));
+        }
+    }
+
+    fn consume(&mut self, state: &mut State, var: Var, how: &str) {
+        if !self.counted(var) {
+            return;
+        }
+        if let Some(owned) = state.owned.get_mut(&var)
+            && *owned > 0
+        {
+            *owned -= 1;
+        } else if state.borrowed_from.contains_key(&var) {
+            self.error(format!("v{} is {how} but is a borrowed field", var.0));
+        } else {
+            self.error(format!("v{} is {how} but not owned", var.0));
+        }
+    }
+
+    /// Checks that `state` owns one reference to each of `expected`, and
+    /// nothing else.
+    fn leaks(&mut self, state: &State, expected: &VarSet, at: &str) {
+        let mut vars: VarSet = state.owned.keys().copied().collect();
+        vars.extend(expected.iter().copied());
+        for var in vars {
+            let owned = state.owned(var);
+            let expected = u32::from(expected.contains(&var));
+            if owned != expected {
+                self.error(format!(
+                    "v{} has {owned} references at {at}, expected {expected}",
+                    var.0
+                ));
+            }
+        }
+    }
+}
+
+/// The references each variable owns on one path.
+#[derive(Clone, Default)]
+struct State {
+    owned: HashMap<Var, u32>,
+    /// For a `Field` result: the object it is borrowed from.
+    borrowed_from: HashMap<Var, Var>,
+}
+
+impl State {
+    fn owned(&self, var: Var) -> u32 {
+        self.owned.get(&var).copied().unwrap_or(0)
+    }
+
+    fn add(&mut self, var: Var) {
+        *self.owned.entry(var).or_default() += 1;
+    }
+}

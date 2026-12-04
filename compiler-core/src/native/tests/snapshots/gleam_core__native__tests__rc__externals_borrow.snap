@@ -1,0 +1,60 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\nexternal string_length/1 from \"ffi.c\"\nexternal string_copy/1 from \"ffi.c\"\n\nfn \"t.length\"(v0:s*) {\n  let v1! = call_external \"string_length\"(v0)\n  return v1\n}\n\nfn \"t.length_and_copy\"(v0:s*) {\n  let v1! = call_external \"string_length\"(v0)\n  let v2* = call_external \"string_copy\"(v0)\n  let v3* = #0(v1, v2)\n  return v3\n}\n\nfn \"t.main\"() {\n  let v0* = \"abc\"\n  let v1* = call_external \"string_copy\"(v0)\n  let v2! = call \"t.length\"(v1)\n  let v3* = call_external \"string_copy\"(v0)\n  let v4* = call \"t.length_and_copy\"(v3)\n  let v5* = #0(v2, v4)\n  return v5\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+external string_length/1 from "ffi.c"
+external string_copy/1 from "ffi.c"
+
+fn "t.length"(v0:s*) {
+  let v1! = call_external "string_length"(v0)
+  return v1
+}
+
+fn "t.length_and_copy"(v0:s*) {
+  let v1! = call_external "string_length"(v0)
+  let v2* = call_external "string_copy"(v0)
+  let v3* = #0(v1, v2)
+  return v3
+}
+
+fn "t.main"() {
+  let v0* = "abc"
+  let v1* = call_external "string_copy"(v0)
+  let v2! = call "t.length"(v1)
+  let v3* = call_external "string_copy"(v0)
+  let v4* = call "t.length_and_copy"(v3)
+  let v5* = #0(v2, v4)
+  return v5
+}
+----- AFTER RC
+module t
+external string_length/1 from "ffi.c"
+external string_copy/1 from "ffi.c"
+
+fn "t.length"(v0:s*) {
+  let v1! = call_external "string_length"(v0:s*)
+  drop v0:s*
+  return v1!
+}
+
+fn "t.length_and_copy"(v0:s*) {
+  let v1! = call_external "string_length"(v0:s*)
+  let v2* = call_external "string_copy"(v0:s*)
+  drop v0:s*
+  let v3* = #0(v1!, v2*)
+  return v3*
+}
+
+fn "t.main"() {
+  let v0* = "abc"
+  let v1* = call_external "string_copy"(v0*)
+  let v2! = call "t.length"(v1*)
+  let v3* = call_external "string_copy"(v0*)
+  drop v0*
+  let v4* = call "t.length_and_copy"(v3*)
+  let v5* = #0(v2!, v4*)
+  return v5*
+}

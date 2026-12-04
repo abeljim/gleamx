@@ -1,0 +1,54 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.sum\"(v0:n!, v1:boxed*) {\n  switch int v0 {\n    0 ->\n      let v2! = v1.0 (fields/1)\n      return v2\n    _ ->\n      let v3! = 1\n      let v4! = int_sub(v0, v3)\n      let v5! = call \"t.sum\"(v4, v1)\n      let v6! = int_add(v0, v5)\n      return v6\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1000000\n  let v1! = 0\n  let v2* = #0(v1)\n  let v3! = call \"t.sum\"(v0, v2)\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.sum"(v0:n!, v1:boxed*) {
+  switch int v0 {
+    0 ->
+      let v2! = v1.0 (fields/1)
+      return v2
+    _ ->
+      let v3! = 1
+      let v4! = int_sub(v0, v3)
+      let v5! = call "t.sum"(v4, v1)
+      let v6! = int_add(v0, v5)
+      return v6
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1000000
+  let v1! = 0
+  let v2* = #0(v1)
+  let v3! = call "t.sum"(v0, v2)
+  return v3
+}
+----- AFTER RC
+module t
+
+fn "t.sum"(v0:n!, v1:boxed*) {
+  switch int v0:n! {
+    0 ->
+      let v2! = v1:boxed*.0 (fields/1)
+      drop v1:boxed*
+      return v2!
+    _ ->
+      let v3! = 1
+      let v4! = int_sub(v0:n!, v3!)
+      let v5! = call "t.sum"(v4!, v1:boxed*)
+      let v6! = int_add(v0:n!, v5!)
+      return v6!
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1000000
+  let v1! = 0
+  let v2* = #0(v1!)
+  let v3! = call "t.sum"(v0!, v2*)
+  return v3!
+}
