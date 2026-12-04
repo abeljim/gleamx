@@ -118,17 +118,19 @@ entry allocas and open phis in `wip.rs`, ...).
   would `@intCast`.
 - `std.MultiArrayList(T)` → `Vec<T>` (same semantics, different memory layout).
 - `std.ArrayList(T)` → `Vec<T>`.
-- `std.array_hash_map.Auto(K, V)` with real keys → `indexmap::IndexMap<K, V>`
-  (insertion order, index access, `swap_remove`/`shift_remove` match Zig's
-  `swapRemove`/`orderedRemove`).
+- `std.array_hash_map.Auto(K, V)` with real keys → `crate::intern::IndexMap<K, V>`
+  (`indexmap::IndexMap` with the crate's fixed-seed hasher; insertion order,
+  index access, `swap_remove`/`shift_remove` match Zig's
+  `swapRemove`/`orderedRemove`). Construct with `default()`, not `new()`.
 - `std.array_hash_map.Auto(void, void)` used with `getOrPutAdapted` (interning
   where the key lives in side tables) → `crate::intern::InternMap`, a thin
   wrapper over `hashbrown::HashTable<u32>` whose callers pass a hash and an
   equality closure over the index. Its index order is insertion order, exactly
   like the Zig map. Hash values never affect output; any deterministic hasher is
   fine.
-- `std.AutoHashMapUnmanaged` → `std::collections::HashMap` (only where its
-  iteration order is never observed; otherwise `IndexMap`).
+- `std.AutoHashMapUnmanaged` → `crate::intern::HashMap` (`std`'s `HashMap`
+  with the same hasher; only where its iteration order is never observed;
+  otherwise `IndexMap`).
 - `std.math.big.Limb` storage → `Vec<u64>` (always 64-bit limbs, independent of
   host pointer width). Big-int formatting and arithmetic via `num-bigint`.
 - `Allocator.Error!T` → `T`. The port is infallible on allocation, like the rest
@@ -248,8 +250,10 @@ General:
   as `[T]` without `unsafe`. Likewise fns that return `[]const T` views of an
   extra array (`Type.functionParameters`, `Type.structFields`,
   `Attributes.slice`, ...) return `Vec<T>`.
-- Interning hashes use `crate::intern::hash_of` (64-bit SipHash) instead of
-  truncated Wyhash. Distinct metadata nodes added with
+- Every hash map hashes with `crate::intern::FastHashBuilder` (foldhash with
+  its fixed seed) instead of Zig's Wyhash/`AutoContext` hashes, and interning
+  hashes use `crate::intern::hash_of` (64-bit foldhash) instead of truncated
+  Wyhash. Hash values never reach the output. Distinct metadata nodes added with
   `metadata_map.entries.addOneAssumeCapacity()` are never findable by lookup
   (in Zig their stored hash is undefined).
 - Formatters: Zig format data holding a mutable `*Builder` (constants,

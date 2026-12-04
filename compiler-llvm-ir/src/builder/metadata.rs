@@ -81,7 +81,7 @@ crate::impl_packed_newtype!(MetadataStringOptional => 32);
 
 use std::cell::{Cell, RefCell};
 
-use indexmap::IndexMap;
+use crate::intern::IndexMap;
 
 use crate::intern::{ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord};
 

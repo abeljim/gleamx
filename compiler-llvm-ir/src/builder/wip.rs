@@ -5,12 +5,11 @@
 
 use super::*;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use indexmap::IndexMap;
-
-use crate::intern::{ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord};
+use crate::intern::{
+    ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord, HashMap, IndexMap,
+};
 
 /// `WipFunction`: a function body under construction. Instructions are
 /// appended at the cursor; `finish` moves the result into the builder's
@@ -263,8 +262,8 @@ impl<'a> WipFunction<'a> {
             instructions: Vec::new(),
             names: Vec::new(),
             strip: options.strip,
-            debug_locations: IndexMap::new(),
-            debug_values: IndexMap::new(),
+            debug_locations: IndexMap::default(),
+            debug_values: IndexMap::default(),
             extra: Vec::new(),
             entry_allocas: Vec::new(),
             abandoned_extra_len: 0,
@@ -1855,7 +1854,7 @@ impl<'a> WipFunction<'a> {
         let mut value_indices = vec![0u32; final_instructions_len];
 
         let mut debug_locations: HashMap<FunctionInstructionIndex, DebugLocation> =
-            HashMap::with_capacity(self.debug_locations.len());
+            HashMap::with_capacity_and_hasher(self.debug_locations.len(), Default::default());
 
         let mut debug_values = vec![FunctionInstructionIndex(0); self.debug_values.len()];
 
@@ -1868,7 +1867,7 @@ impl<'a> WipFunction<'a> {
         let function = self.function.ptr(self.builder);
         function.blocks = Vec::new();
         function.names = Vec::new();
-        function.debug_locations = HashMap::new();
+        function.debug_locations = HashMap::default();
         function.debug_values = Vec::new();
         function.extra = Vec::new();
 
@@ -1896,7 +1895,7 @@ impl<'a> WipFunction<'a> {
 
         let mut wip_name = WipFunctionFinishWipName {
             next_name: String(0),
-            next_unique_name: HashMap::new(),
+            next_unique_name: HashMap::default(),
         };
 
         let mut value_index: u32 = 0;
@@ -2287,8 +2286,8 @@ impl<'a> WipFunction<'a> {
         // zig: reference/Builder.zig:8546 deinit (Roc addition)
         self.entry_allocas = Vec::new();
         self.extra = Vec::new();
-        self.debug_values = IndexMap::new();
-        self.debug_locations = IndexMap::new();
+        self.debug_values = IndexMap::default();
+        self.debug_locations = IndexMap::default();
         self.names = Vec::new();
         self.instructions = Vec::new();
         for b in &mut self.blocks {

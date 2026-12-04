@@ -5,7 +5,7 @@
 
 use super::*;
 
-use indexmap::IndexSet;
+use crate::intern::IndexSet;
 
 use crate::bitcode_writer::{AbbrevOp, Adapter, BitcodeWriter, BlockAbbrev, BlockWriter};
 use crate::ir;
@@ -1109,7 +1109,7 @@ impl Builder {
             }
 
             // `attributes_set`: (attributes, index) pairs, in group id order.
-            let mut attributes_set: IndexSet<(Attributes, u32)> = IndexSet::new();
+            let mut attributes_set: IndexSet<(Attributes, u32)> = IndexSet::default();
 
             // PARAMATTR_GROUP_BLOCK
             {
@@ -1410,7 +1410,7 @@ impl Builder {
                 paramattr_block.end();
             }
 
-            let mut globals: IndexSet<GlobalIndex> = IndexSet::new();
+            let mut globals: IndexSet<GlobalIndex> = IndexSet::default();
             globals.reserve(self.variables.len() + self.functions.len() + self.aliases.len());
 
             for (variable_i, variable) in self.variables.iter().enumerate() {
@@ -1470,7 +1470,7 @@ impl Builder {
 
             // Globals
             {
-                let mut section_map: IndexSet<String> = IndexSet::new();
+                let mut section_map: IndexSet<String> = IndexSet::default();
                 section_map.reserve(globals.len());
 
                 // Indexed loops: the partition interns a strtab string.

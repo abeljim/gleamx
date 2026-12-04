@@ -7,11 +7,7 @@
 //! (see `PORTING.md`). Every public item of every submodule is re-exported
 //! here, mirroring Zig's `Builder.Name` namespace.
 
-use std::collections::HashMap;
-
-use indexmap::IndexMap;
-
-use crate::intern::InternMap;
+use crate::intern::{HashMap, IndexMap, InternMap};
 
 pub mod attribute;
 pub mod bitcode;
@@ -159,24 +155,24 @@ impl Builder {
             string_indices: Vec::new(),
             string_bytes: Vec::new(),
 
-            types: IndexMap::new(),
+            types: IndexMap::default(),
             next_unnamed_type: String(0),
-            next_unique_type_id: HashMap::new(),
+            next_unique_type_id: HashMap::default(),
             type_map: InternMap::new(),
             type_items: Vec::new(),
             type_extra: Vec::new(),
 
-            attributes: IndexMap::new(),
+            attributes: IndexMap::default(),
             attributes_map: InternMap::new(),
             attributes_indices: Vec::new(),
             attributes_extra: Vec::new(),
 
-            function_attributes_set: IndexMap::new(),
+            function_attributes_set: IndexMap::default(),
 
-            globals: IndexMap::new(),
+            globals: IndexMap::default(),
             next_unnamed_global: StrtabString(0),
             next_replaced_global: StrtabString::NONE,
-            next_unique_global_id: HashMap::new(),
+            next_unique_global_id: HashMap::default(),
             // gleamx fix: Zig default `&.{}`.
             print_global_slots: Vec::new(),
             aliases: Vec::new(),
@@ -201,7 +197,7 @@ impl Builder {
             metadata_extra: Vec::new(),
             metadata_limbs: Vec::new(),
             metadata_forward_references: Vec::new(),
-            metadata_named: IndexMap::new(),
+            metadata_named: IndexMap::default(),
             metadata_string_map: InternMap::new(),
             metadata_string_indices: Vec::new(),
             metadata_string_bytes: Vec::new(),
@@ -293,21 +289,21 @@ impl Builder {
         clear_and_free_vec(&mut self.string_indices);
         clear_and_free_vec(&mut self.string_bytes);
 
-        self.types = IndexMap::new();
-        self.next_unique_type_id = HashMap::new();
+        self.types = IndexMap::default();
+        self.next_unique_type_id = HashMap::default();
         self.type_map.clear_and_free();
         clear_and_free_vec(&mut self.type_items);
         clear_and_free_vec(&mut self.type_extra);
 
-        self.attributes = IndexMap::new();
+        self.attributes = IndexMap::default();
         self.attributes_map.clear_and_free();
         clear_and_free_vec(&mut self.attributes_indices);
         clear_and_free_vec(&mut self.attributes_extra);
 
-        self.function_attributes_set = IndexMap::new();
+        self.function_attributes_set = IndexMap::default();
 
-        self.globals = IndexMap::new();
-        self.next_unique_global_id = HashMap::new();
+        self.globals = IndexMap::default();
+        self.next_unique_global_id = HashMap::default();
         clear_and_free_vec(&mut self.aliases);
         clear_and_free_vec(&mut self.variables);
         for function in &mut self.functions {
@@ -331,7 +327,7 @@ impl Builder {
         clear_and_free_vec(&mut self.metadata_extra);
         clear_and_free_vec(&mut self.metadata_limbs);
         clear_and_free_vec(&mut self.metadata_forward_references);
-        self.metadata_named = IndexMap::new();
+        self.metadata_named = IndexMap::default();
 
         self.metadata_string_map.clear_and_free();
         clear_and_free_vec(&mut self.metadata_string_indices);

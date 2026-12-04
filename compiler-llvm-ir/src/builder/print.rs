@@ -5,7 +5,7 @@
 
 use super::*;
 
-use indexmap::IndexMap;
+use crate::intern::IndexMap;
 
 /// `if (need_newline) try w.writeByte('\n') else need_newline = true;`: the
 /// blank line `print` writes between non-empty sections.
@@ -267,7 +267,7 @@ impl Builder {
             }
         }
 
-        let mut attribute_groups: IndexMap<Attributes, ()> = IndexMap::new();
+        let mut attribute_groups: IndexMap<Attributes, ()> = IndexMap::default();
 
         for function_i in 0..self.functions.len() {
             // Skip the function if its global has been repurposed for something else.

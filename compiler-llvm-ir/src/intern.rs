@@ -14,17 +14,28 @@
 //! - [`ExtraDataTrail`] models the `trail.next(len, T, ...)` iteration over the
 //!   variable-length data stored after an extra struct.
 
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash};
 
 use hashbrown::HashTable;
 
-/// Hashes a key for an [`InternMap`] lookup. Hash values never affect output
-/// (only lookup speed), so any deterministic hasher works; this one is
-/// SipHash with fixed keys.
+/// The hasher of every hash map in the crate: foldhash with its fixed seed.
+/// Hash values never affect output (only lookup speed), so any hasher works;
+/// this one is deterministic and much cheaper than std's SipHash-1-3, like
+/// the Wyhash/`AutoContext` hashes upstream uses.
+pub type FastHashBuilder = foldhash::fast::FixedState;
+
+/// `std.AutoHashMapUnmanaged` (see `PORTING.md`), with [`FastHashBuilder`].
+pub type HashMap<K, V> = std::collections::HashMap<K, V, FastHashBuilder>;
+
+/// `std.array_hash_map.Auto` with real keys, with [`FastHashBuilder`].
+pub type IndexMap<K, V> = indexmap::IndexMap<K, V, FastHashBuilder>;
+
+/// `std.array_hash_map.Auto(K, void)`, with [`FastHashBuilder`].
+pub type IndexSet<K> = indexmap::IndexSet<K, FastHashBuilder>;
+
+/// Hashes a key for an [`InternMap`] lookup with [`FastHashBuilder`].
 pub fn hash_of<T: Hash + ?Sized>(value: &T) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
+    FastHashBuilder::default().hash_one(value)
 }
 
 #[derive(Clone, Copy, Debug)]

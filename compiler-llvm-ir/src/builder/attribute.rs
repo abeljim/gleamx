@@ -5,7 +5,7 @@
 
 use super::*;
 
-use indexmap::IndexMap;
+use crate::intern::IndexMap;
 
 /// `Attribute = union(Kind)`: an LLVM attribute with its payload.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1864,7 +1864,10 @@ impl FunctionAttributes {
         wip.maps.reserve_exact(attributes_slice.len());
         for attributes in attributes_slice {
             let attribute_slice = attributes.slice(builder);
-            let mut map = FunctionAttributesWipMap::with_capacity(attribute_slice.len());
+            let mut map = FunctionAttributesWipMap::with_capacity_and_hasher(
+                attribute_slice.len(),
+                Default::default(),
+            );
             for attribute in attributes.slice(builder) {
                 let previous = map.insert(attribute.get_kind(builder), attribute);
                 assert!(previous.is_none());

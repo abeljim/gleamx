@@ -13,6 +13,9 @@ name = "gleam_llvm_ir"
 indexmap = "2"
 # Raw hash tables for adapted (index-keyed) interning, mirroring getOrPutAdapted
 hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
+# Fixed-seed hasher of every hash map (`intern::FastHashBuilder`); hashbrown
+# already depends on it
+foldhash = { version = "0.1", default-features = false }
 # Arbitrary-precision integer constants (std.math.big.int)
 num-bigint = "0.4"
 # Error types of the compile step (`compile::driver`, `compile::llvm`)

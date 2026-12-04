@@ -5,7 +5,7 @@
 
 use super::*;
 
-use std::collections::HashMap;
+use crate::intern::HashMap;
 
 use crate::intern::{ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord};
 
@@ -52,7 +52,7 @@ impl Function {
             names: Vec::new(),
             value_indices: Vec::new(),
             strip,
-            debug_locations: HashMap::new(),
+            debug_locations: HashMap::default(),
             debug_values: Vec::new(),
             extra: Vec::new(),
         }
@@ -1301,7 +1301,7 @@ impl Function {
     pub fn deinit(&mut self) {
         self.extra = Vec::new();
         self.debug_values = Vec::new();
-        self.debug_locations = HashMap::new();
+        self.debug_locations = HashMap::default();
         self.value_indices = Vec::new();
         self.names = Vec::new();
         self.instructions = Vec::new();
