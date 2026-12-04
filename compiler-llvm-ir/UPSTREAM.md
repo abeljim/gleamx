@@ -199,6 +199,7 @@ Bitcode (`toBitcode`) bugs:
 | `constants_bfloat` | `bfloat` constants write the low 16 bits of the stored `f32`, which are always zero; every `bfloat` constant reads back as `0xR0000`. |
 | `constants_binary_flags` | CE_BINOP records drop `nsw`/`nuw` on `add`/`sub` constant expressions. |
 | `inst_phi_fast` | The phi record always carries empty fast-math flags, so `phi fast` loses `fast`. |
+| (no case; found by `tests/proptest_builder.rs`) | The TYPE block is written in interning order, so a named struct whose field types are interned after it (`opaqueType`, then the field types, then `namedTypeSetBody`) forward-references non-struct types: LLVM rejects the bitcode with "Only named structs can be forward referenced". The text is fine. |
 
 Rejected by LLVM 22 in both forms:
 
@@ -226,6 +227,11 @@ Reference bugs that panic, so no golden can exist:
   .toValue()`) makes `print` assert; tuples work.
 - `initializes`, `dead_on_return` and `range` attributes `@panic("TODO")` in
   `attr`, `print` and `toBitcode`.
+- `Type.isSized` never removes a struct from its `visited` set, so a struct
+  that contains the same struct type twice (`{ {i8}, {i8} }`) is reported as
+  unsized, and `phi`/`openPhi` assert on that valid type (found by
+  `tests/proptest_builder.rs`; the port pins the behaviour in
+  `is_sized_visited_reports_revisits_as_unsized`).
 
 Limitations that are not LLVM-visible bugs:
 
