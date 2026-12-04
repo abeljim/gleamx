@@ -1068,11 +1068,7 @@ impl Builder {
                         // LLVM reads a record without the third operand as a fixed vector.
                         TypeTag::ScalableVector => type_block.write_unabbrev(
                             ModuleBlockTypeBlockCode::Vector as u32,
-                            &[
-                                ty.aggregate_len_u64(self),
-                                ty.child_type(self).0 as u64,
-                                1,
-                            ],
+                            &[ty.aggregate_len_u64(self), ty.child_type(self).0 as u64, 1],
                         ),
                         TypeTag::Pointer => type_block.write_abbrev(&ModuleBlockTypeBlockPointer {
                             addr_space: ty.pointer_addr_space(self),

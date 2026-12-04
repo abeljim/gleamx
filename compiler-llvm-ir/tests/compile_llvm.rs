@@ -122,9 +122,12 @@ fn compile_to_files_writes_every_output() {
     assert!(assembly.contains("main:"), "{assembly}");
     let ir = std::fs::read_to_string(dir.path("hello.ll")).unwrap();
     assert!(ir.contains("define") && ir.contains("@puts"), "{ir}");
-    assert_eq!(
-        &std::fs::read(dir.path("hello-opt.bc")).unwrap()[..4],
-        b"BC\xc0\xde"
+    // Darwin targets put the bitcode in LLVM's wrapper header (magic
+    // 0x0B17C0DE, little-endian); everything else writes it bare.
+    let magic = &std::fs::read(dir.path("hello-opt.bc")).unwrap()[..4];
+    assert!(
+        magic == b"BC\xc0\xde" || magic == [0xde, 0xc0, 0x17, 0x0b],
+        "{magic:?}"
     );
     let object = std::fs::read(dir.path("hello.o")).unwrap();
     let Some(exe) = link(&dir, "hello", &[&object]) else {
