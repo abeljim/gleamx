@@ -65,13 +65,13 @@ impl String {
     }
 
     // zig: Builder.zig:885 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: StringFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         assert!(data.string != String::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {
-            return write!(w, "{}", data.string.0);
+            return write_int(w, data.string.0);
         };
         let Some(quote_behavior) = data.quote_behavior else {
             return w.write_str(&std::string::String::from_utf8_lossy(string_slice));
@@ -175,13 +175,13 @@ impl StrtabString {
     }
 
     // zig: Builder.zig:3294 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: StrtabStringFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         assert!(data.string != StrtabString::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {
-            return write!(w, "{}", data.string.0);
+            return write_int(w, data.string.0);
         };
         let Some(quote_behavior) = data.quote_behavior else {
             return w.write_str(&std::string::String::from_utf8_lossy(string_slice));

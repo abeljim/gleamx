@@ -14,17 +14,28 @@
 //! - [`ExtraDataTrail`] models the `trail.next(len, T, ...)` iteration over the
 //!   variable-length data stored after an extra struct.
 
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash};
 
 use hashbrown::HashTable;
 
-/// Hashes a key for an [`InternMap`] lookup. Hash values never affect output
-/// (only lookup speed), so any deterministic hasher works; this one is
-/// SipHash with fixed keys.
+/// The hasher of every hash map in the crate: foldhash with its fixed seed.
+/// Hash values never affect output (only lookup speed), so any hasher works;
+/// this one is deterministic and much cheaper than std's SipHash-1-3, like
+/// the Wyhash/`AutoContext` hashes upstream uses.
+pub type FastHashBuilder = foldhash::fast::FixedState;
+
+/// `std.AutoHashMapUnmanaged` (see `PORTING.md`), with [`FastHashBuilder`].
+pub type HashMap<K, V> = std::collections::HashMap<K, V, FastHashBuilder>;
+
+/// `std.array_hash_map.Auto` with real keys, with [`FastHashBuilder`].
+pub type IndexMap<K, V> = indexmap::IndexMap<K, V, FastHashBuilder>;
+
+/// `std.array_hash_map.Auto(K, void)`, with [`FastHashBuilder`].
+pub type IndexSet<K> = indexmap::IndexSet<K, FastHashBuilder>;
+
+/// Hashes a key for an [`InternMap`] lookup with [`FastHashBuilder`].
 pub fn hash_of<T: Hash + ?Sized>(value: &T) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
+    FastHashBuilder::default().hash_one(value)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -136,6 +147,61 @@ impl InternMap {
     /// `clearAndFree`.
     pub fn clear_and_free(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// `std.array_hash_map.Auto(K, void)` laid out like Zig's: the keys in
+/// insertion order, plus a table of `u32` indices into them (Zig's index
+/// header). An entry costs its key and a 4-byte slot, where an
+/// [`IndexMap`] also stores a 64-bit hash per entry and a `usize` per slot;
+/// hashes are recomputed from the keys when the table grows.
+#[derive(Clone, Debug)]
+pub struct ArraySet<K> {
+    keys: Vec<K>,
+    table: HashTable<u32>,
+}
+
+impl<K> Default for ArraySet<K> {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            table: HashTable::new(),
+        }
+    }
+}
+
+impl<K: Hash + Eq> ArraySet<K> {
+    /// `count()`.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// `getOrPut(key)`: the index of `key`, adding it at the end if it is
+    /// new, and whether it was already present (`found_existing`).
+    pub fn get_or_put(&mut self, key: K) -> (usize, bool) {
+        let hash = hash_of(&key);
+        let keys = &self.keys;
+        if let Some(&index) = self.table.find(hash, |&index| keys[index as usize] == key) {
+            return (index as usize, true);
+        }
+        let index = self.keys.len();
+        let keys = &self.keys;
+        self.table.insert_unique(
+            hash,
+            u32::try_from(index).expect("array set index overflow"),
+            |&index| hash_of(&keys[index as usize]),
+        );
+        self.keys.push(key);
+        (index, false)
+    }
+
+    /// `keys()[index]`.
+    pub fn get_index(&self, index: usize) -> Option<&K> {
+        self.keys.get(index)
     }
 }
 
@@ -285,6 +351,20 @@ impl ExtraDataTrail {
             .collect();
         self.index += len;
         items
+    }
+
+    /// [`ExtraDataTrail::next`] into a reused buffer: clears `out` and fills
+    /// it with the next `len` words as `T`s (upstream's `next` returns a
+    /// slice of `extra`, so it never allocates either).
+    pub fn next_into<T: ExtraWord>(&mut self, len: u32, extra: &[u32], out: &mut Vec<T>) {
+        let start = self.index as usize;
+        out.clear();
+        out.extend(
+            extra[start..start + len as usize]
+                .iter()
+                .map(|&word| T::from_word(word)),
+        );
+        self.index += len;
     }
 
     /// `trail.nextMut(len, T, ...)`: the next `len` raw words, writable in

@@ -614,7 +614,10 @@ impl Constant {
     }
 
     // zig: Builder.zig:8848 format
-    pub(crate) fn format(data: &ConstantFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
+        data: &ConstantFormatData<'_>,
+        w: &mut W,
+    ) -> fmt::Result {
         let mut builder_ref = data.builder.borrow_mut();
         let builder: &mut Builder = &mut builder_ref;
         if data.flags.comma {
@@ -631,7 +634,8 @@ impl Constant {
         }
         if data.flags.percent {
             let ty = data.constant.type_of(builder);
-            write!(w, "{} ", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+            Type::format(ty.fmt(builder, TypeFormatDataMode::Percent), w)?;
+            w.write_char(' ')?;
         }
         assert!(data.constant != Constant::NO_INIT);
         if let Some(name) = data.constant.tag_name() {
@@ -655,7 +659,7 @@ impl Constant {
                             ConstantTag::NegativeInteger => false,
                             _ => unreachable!(),
                         };
-                        w.write_str(&format_big_int_decimal(limbs, positive))?;
+                        write_big_int_decimal(limbs, positive, w)?;
                     }
                     tag @ (ConstantTag::Half | ConstantTag::Bfloat) => write!(
                         w,
@@ -727,7 +731,7 @@ impl Constant {
                             if index > 0 {
                                 w.write_str(", ")?;
                             }
-                            write!(w, "{}", val.fmt(builder, percent))?;
+                            put!(w; val.fmt(builder, percent))?;
                         }
                         w.write_str(match tag {
                             ConstantTag::Structure => " }",
@@ -745,33 +749,24 @@ impl Constant {
                             if index > 0 {
                                 w.write_str(", ")?;
                             }
-                            write!(w, "{}", extra.value.fmt(builder, percent))?;
+                            put!(w; extra.value.fmt(builder, percent))?;
                         }
                         w.write_char('>')?;
                     }
                     ConstantTag::String => {
-                        write!(w, "c{}", String(item.data).fmt_q(builder))?;
+                        put!(w; "c", String(item.data).fmt_q(builder))?;
                     }
                     tag @ ConstantTag::Blockaddress => {
                         let extra = builder.constant_extra_data::<ConstantBlockAddress>(item.data);
                         let function = extra.function.ptr_const(builder);
                         let global = function.global;
                         let block = extra.block.to_inst(function);
-                        write!(w, "{}({}, ", tag.name(), global.fmt(builder))?;
-                        write!(
-                            w,
-                            "{})",
-                            block.fmt(extra.function, builder, FormatFlags::default())
-                        )?;
+                        put!(w; tag.name(), "(", global.fmt(builder), ", ")?;
+                        put!(w; block.fmt(extra.function, builder, FormatFlags::default()), ")")?;
                     }
                     tag @ (ConstantTag::DsoLocalEquivalent | ConstantTag::NoCfi) => {
                         let function = FunctionIndex(item.data);
-                        write!(
-                            w,
-                            "{} {}",
-                            tag.name(),
-                            function.ptr_const(builder).global.fmt(builder)
-                        )?;
+                        put!(w; tag.name(), " ", function.ptr_const(builder).global.fmt(builder))?;
                     }
                     tag @ (ConstantTag::Trunc
                     | ConstantTag::Ptrtoint
@@ -779,11 +774,12 @@ impl Constant {
                     | ConstantTag::Bitcast
                     | ConstantTag::Addrspacecast) => {
                         let extra = builder.constant_extra_data::<ConstantCast>(item.data);
-                        write!(w, "{} ({}", tag.name(), extra.val.fmt(builder, percent))?;
-                        write!(
-                            w,
-                            " to {})",
-                            extra.type_.fmt(builder, TypeFormatDataMode::Percent)
+                        put!(w; tag.name(), " (", extra.val.fmt(builder, percent))?;
+                        put!(
+                            w;
+                            " to ",
+                            extra.type_.fmt(builder, TypeFormatDataMode::Percent),
+                            ")",
                         )?;
                     }
                     tag @ (ConstantTag::Getelementptr | ConstantTag::GetelementptrInbounds) => {
@@ -795,16 +791,17 @@ impl Constant {
                         w.write_str(tag.name())?;
                         // gleamx fix: LLVM 22 prints `inrange(start, end)` after the flags.
                         if let Some(range) = ConstantGetElementPtr::in_range(item.data, builder) {
-                            write!(w, " inrange({}, {})", range.start, range.end)?;
+                            put!(w; " inrange(", range.start, ", ", range.end, ")")?;
                         }
-                        write!(
-                            w,
-                            " ({}, ",
-                            extra.data.type_.fmt(builder, TypeFormatDataMode::Percent)
+                        put!(
+                            w;
+                            " (",
+                            extra.data.type_.fmt(builder, TypeFormatDataMode::Percent),
+                            ", ",
                         )?;
-                        write!(w, "{}", extra.data.base.fmt(builder, percent))?;
+                        put!(w; extra.data.base.fmt(builder, percent))?;
                         for index in indices {
-                            write!(w, ", {}", index.fmt(builder, percent))?;
+                            put!(w; ", ", index.fmt(builder, percent))?;
                         }
                         w.write_char(')')?;
                     }
@@ -817,8 +814,8 @@ impl Constant {
                     // gleamx fix: no `shl` constant tag (see `ConstantTag`).
                     | ConstantTag::Xor) => {
                         let extra = builder.constant_extra_data::<ConstantBinary>(item.data);
-                        write!(w, "{} ({}, ", tag.name(), extra.lhs.fmt(builder, percent))?;
-                        write!(w, "{})", extra.rhs.fmt(builder, percent))?;
+                        put!(w; tag.name(), " (", extra.lhs.fmt(builder, percent), ", ")?;
+                        put!(w; extra.rhs.fmt(builder, percent), ")")?;
                     }
                     tag @ (ConstantTag::Asm
                     | ConstantTag::AsmSideeffect
@@ -837,17 +834,18 @@ impl Constant {
                     | ConstantTag::AsmAlignstackInteldialectUnwind
                     | ConstantTag::AsmSideeffectAlignstackInteldialectUnwind) => {
                         let extra = builder.constant_extra_data::<ConstantAssembly>(item.data);
-                        write!(
-                            w,
-                            "{} {}, {}",
+                        put!(
+                            w;
                             tag.name(),
+                            " ",
                             extra.assembly.fmt_q(builder),
+                            ", ",
                             extra.constraints.fmt_q(builder),
                         )?;
                     }
                 }
             }
-            ConstantUnwrapResult::Global(global) => write!(w, "{}", global.fmt(builder))?,
+            ConstantUnwrapResult::Global(global) => put!(w; global.fmt(builder))?,
         }
         Ok(())
     }
@@ -941,7 +939,10 @@ impl Value {
     }
 
     // zig: Builder.zig:9176 format
-    pub(crate) fn format(data: &ValueFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
+        data: &ValueFormatData<'_>,
+        w: &mut W,
+    ) -> fmt::Result {
         let mut builder_ref = data.builder.borrow_mut();
         let builder: &mut Builder = &mut builder_ref;
         match data.value.unwrap() {
@@ -1034,6 +1035,25 @@ impl ConstantExtraDataTrail {
         let items = trail.next(len, &builder.constant_extra);
         self.index = trail.index;
         items
+    }
+}
+
+/// Writes `std.math.big.int.Const{ .limbs = limbs, .positive = positive }`
+/// in decimal, like [`format_big_int_decimal`] but without allocating when
+/// the magnitude fits in 64 bits.
+pub(crate) fn write_big_int_decimal<W: std::fmt::Write + ?Sized>(
+    limbs: &[u64],
+    positive: bool,
+    w: &mut W,
+) -> fmt::Result {
+    match *limbs {
+        [limb] => {
+            if !positive && limb != 0 {
+                w.write_char('-')?;
+            }
+            write_int(w, limb)
+        }
+        _ => w.write_str(&format_big_int_decimal(limbs, positive)),
     }
 }
 
@@ -1154,6 +1174,93 @@ fn constant_canonical_big_int(value: &BigInt, bits: u32) -> BigInt {
     canonical_value
 }
 
+/// The `value: anytype` of `intConst`/`intValue`: a Rust integer, kept as a
+/// sign and a 128-bit magnitude (Zig's stack-allocated `big.int.Mutable`), or
+/// a big integer.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum IntConstValue {
+    Small { negative: bool, magnitude: u128 },
+    Big(BigInt),
+}
+
+macro_rules! int_const_value_from_unsigned {
+    ($($t:ty),*) => {$(
+        impl From<$t> for IntConstValue {
+            fn from(value: $t) -> Self {
+                IntConstValue::Small {
+                    negative: false,
+                    magnitude: value as u128,
+                }
+            }
+        }
+    )*};
+}
+
+macro_rules! int_const_value_from_signed {
+    ($($t:ty),*) => {$(
+        impl From<$t> for IntConstValue {
+            fn from(value: $t) -> Self {
+                IntConstValue::Small {
+                    negative: value < 0,
+                    magnitude: (value as i128).unsigned_abs(),
+                }
+            }
+        }
+    )*};
+}
+
+int_const_value_from_unsigned!(u8, u16, u32, u64, u128, usize);
+int_const_value_from_signed!(i8, i16, i32, i64, i128, isize);
+
+impl From<BigInt> for IntConstValue {
+    fn from(value: BigInt) -> Self {
+        IntConstValue::Big(value)
+    }
+}
+
+impl From<num_bigint::BigUint> for IntConstValue {
+    fn from(value: num_bigint::BigUint) -> Self {
+        IntConstValue::Big(value.into())
+    }
+}
+
+/// `constant_canonical_big_int` followed by `constant_zig_big_int_parts` for
+/// a value given as sign and 128-bit magnitude, without heap allocation:
+/// returns `positive` and the canonical value's limbs (`[0]` for zero) with
+/// their count.
+fn constant_canonical_small_int(
+    negative: bool,
+    magnitude: u128,
+    bits: u32,
+) -> (bool, [u64; 2], usize) {
+    // `fitsInTwosComp(.signed, bits)`.
+    let fits_signed = magnitude == 0
+        || (bits != 0
+            && (bits > 128
+                || if negative {
+                    magnitude <= 1u128 << (bits - 1)
+                } else {
+                    magnitude < 1u128 << (bits - 1)
+                }));
+    let (positive, magnitude) = if fits_signed {
+        (!negative || magnitude == 0, magnitude)
+    } else {
+        // `fitsInTwosComp(.unsigned, bits)`; then `truncate(.signed, bits)`
+        // of a value in `[2^(bits-1), 2^bits)` is `value - 2^bits`, so
+        // `bits <= 128` here.
+        assert!(!negative && (bits >= 128 || magnitude < 1u128 << bits));
+        let complement = if bits == 128 {
+            magnitude.wrapping_neg()
+        } else {
+            (1u128 << bits) - magnitude
+        };
+        (false, complement)
+    };
+    let limbs = [magnitude as u64, (magnitude >> 64) as u64];
+    let len = if limbs[1] == 0 { 1 } else { 2 };
+    (positive, limbs, len)
+}
+
 /// The local `VectorInfo` struct of `gepConstAssumeCapacity`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct GepConstVectorInfo {
@@ -1172,14 +1279,27 @@ impl GepConstVectorInfo {
 }
 
 impl Builder {
+    /// A Rust integer takes the allocation-free path
+    /// ([`IntConstValue::Small`]), like upstream's stack-allocated limbs; a
+    /// [`BigInt`] goes through [`Builder::big_int_const`].
     // zig: Builder.zig:10560 intConst
-    pub fn int_const(&mut self, ty: Type, value: impl Into<BigInt>) -> Constant {
-        let int_value: BigInt = value.into();
-        self.big_int_const(ty, &int_value)
+    pub fn int_const(&mut self, ty: Type, value: impl Into<IntConstValue>) -> Constant {
+        match value.into() {
+            IntConstValue::Small {
+                negative,
+                magnitude,
+            } => {
+                self.constant_map.ensure_unused_capacity(1);
+                self.constant_items.reserve(1);
+                self.constant_limbs.reserve(ConstantInteger::LIMBS + 2);
+                self.small_int_const_assume_capacity(ty, negative, magnitude)
+            }
+            IntConstValue::Big(int_value) => self.big_int_const(ty, &int_value),
+        }
     }
 
     // zig: Builder.zig:10576 intValue
-    pub fn int_value(&mut self, ty: Type, value: impl Into<BigInt>) -> Value {
+    pub fn int_value(&mut self, ty: Type, value: impl Into<IntConstValue>) -> Value {
         self.int_const(ty, value).to_value()
     }
 
@@ -1187,9 +1307,9 @@ impl Builder {
     pub fn big_int_const(&mut self, ty: Type, value: &BigInt) -> Constant {
         self.constant_map.ensure_unused_capacity(1);
         self.constant_items.reserve(1);
-        let (_, limbs) = constant_zig_big_int_parts(value);
+        let limbs_len = value.magnitude().iter_u64_digits().len().max(1);
         self.constant_limbs
-            .reserve(ConstantInteger::LIMBS + limbs.len());
+            .reserve(ConstantInteger::LIMBS + limbs_len);
         self.big_int_const_assume_capacity(ty, value)
     }
 
@@ -1660,7 +1780,35 @@ impl Builder {
 
         let canonical_value = constant_canonical_big_int(value, bits);
         let (positive, limbs) = constant_zig_big_int_parts(&canonical_value);
+        self.int_limbs_const_assume_capacity(ty, positive, &limbs)
+    }
 
+    /// `bigIntConstAssumeCapacity` for a value given as sign and 128-bit
+    /// magnitude (`intConst` of a Rust integer): canonicalizes it without
+    /// heap allocation and interns the same limbs.
+    pub(crate) fn small_int_const_assume_capacity(
+        &mut self,
+        ty: Type,
+        negative: bool,
+        magnitude: u128,
+    ) -> Constant {
+        let type_item = self.type_items[ty.0 as usize];
+        assert!(type_item.tag == TypeTag::Integer);
+        let bits = type_item.data;
+
+        let (positive, limbs, len) = constant_canonical_small_int(negative, magnitude, bits);
+        self.int_limbs_const_assume_capacity(ty, positive, &limbs[..len])
+    }
+
+    /// The second half of `bigIntConstAssumeCapacity`: interns the integer
+    /// constant of type `ty` whose canonical value has sign `positive` and
+    /// magnitude `limbs` (normalized: no leading zero limbs, zero is `[0]`).
+    fn int_limbs_const_assume_capacity(
+        &mut self,
+        ty: Type,
+        positive: bool,
+        limbs: &[u64],
+    ) -> Constant {
         let tag = if positive {
             ConstantTag::PositiveInteger
         } else {
@@ -1669,7 +1817,7 @@ impl Builder {
         let constant_items = &self.constant_items;
         let constant_limbs = &self.constant_limbs;
         let gop = self.constant_map.get_or_put_assume_capacity_adapted(
-            hash_of(&(tag, ty, limbs.as_slice())),
+            hash_of(&(tag, ty, limbs)),
             |rhs_index| {
                 let rhs_item = constant_items[rhs_index];
                 if tag != rhs_item.tag {
@@ -1680,7 +1828,7 @@ impl Builder {
                 let rhs_start = rhs_data + ConstantInteger::LIMBS;
                 let rhs_limbs =
                     &constant_limbs[rhs_start..rhs_start + rhs_extra.limbs_len as usize];
-                ty == rhs_extra.type_ && limbs.as_slice() == rhs_limbs
+                ty == rhs_extra.type_ && limbs == rhs_limbs
             },
         );
         if !gop.found_existing {
@@ -1693,7 +1841,7 @@ impl Builder {
                 limbs_len: u32::try_from(limbs.len()).unwrap(),
             };
             self.constant_limbs.push(extra.to_bits());
-            self.constant_limbs.extend_from_slice(&limbs);
+            self.constant_limbs.extend_from_slice(limbs);
         }
         Constant(u32::try_from(gop.index).unwrap())
     }
@@ -2029,7 +2177,7 @@ impl Builder {
             _ => match self.type_items[ty.0 as usize].tag {
                 TypeTag::Simple | TypeTag::Function | TypeTag::VarargFunction => unreachable!(),
                 TypeTag::Integer => {
-                    return self.big_int_const_assume_capacity(ty, &BigInt::from(0u8));
+                    return self.small_int_const_assume_capacity(ty, false, 0);
                 }
                 TypeTag::Pointer => return self.null_const_assume_capacity(ty),
                 TypeTag::Target
@@ -2666,6 +2814,81 @@ mod tests {
         assert_eq!(constant_zig_big_int_parts(&wide), (true, vec![u64::MAX]));
         let big = BigInt::from(1u128 << 64 | 5);
         assert_eq!(constant_zig_big_int_parts(&big), (true, vec![5, 1]));
+    }
+
+    /// The allocation-free path of `intConst` agrees with the big-integer one.
+    #[test]
+    fn small_int_canonicalization_matches_big_int() {
+        let values: Vec<i128> = vec![
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            127,
+            128,
+            -128,
+            -129,
+            255,
+            256,
+            i64::MAX as i128,
+            i64::MIN as i128,
+            u64::MAX as i128,
+            1 << 64,
+            -(1 << 64),
+            i128::MAX,
+            i128::MIN,
+        ];
+        let mut inputs: Vec<(bool, u128)> = values
+            .iter()
+            .map(|&value| (value < 0, value.unsigned_abs()))
+            .collect();
+        inputs.extend([(false, u128::MAX), (false, 1u128 << 127)]);
+        for (negative, magnitude) in inputs {
+            let big = if negative {
+                -BigInt::from(magnitude)
+            } else {
+                BigInt::from(magnitude)
+            };
+            for bits in [
+                1,
+                2,
+                7,
+                8,
+                9,
+                16,
+                32,
+                63,
+                64,
+                65,
+                127,
+                128,
+                129,
+                200,
+                1 << 20,
+            ] {
+                let fits = constant_big_int_fits_in_twos_comp(&big, true, bits)
+                    || constant_big_int_fits_in_twos_comp(&big, false, bits);
+                if !fits {
+                    continue;
+                }
+                let expected = constant_zig_big_int_parts(&constant_canonical_big_int(&big, bits));
+                let (positive, limbs, len) =
+                    constant_canonical_small_int(negative, magnitude, bits);
+                assert_eq!(
+                    (positive, limbs[..len].to_vec()),
+                    expected,
+                    "{big} at {bits} bits"
+                );
+            }
+        }
+        assert_eq!(constant_canonical_small_int(false, 0, 0), (true, [0, 0], 1));
+    }
+
+    #[test]
+    #[should_panic]
+    fn small_int_canonicalization_rejects_out_of_range() {
+        let _ = constant_canonical_small_int(false, 256, 8);
     }
 
     #[test]

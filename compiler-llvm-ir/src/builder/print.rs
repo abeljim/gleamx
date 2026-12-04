@@ -5,17 +5,156 @@
 
 use super::*;
 
-use indexmap::IndexMap;
+use crate::intern::IndexMap;
 
 /// `if (need_newline) try w.writeByte('\n') else need_newline = true;`: the
 /// blank line `print` writes between non-empty sections.
-fn separate_section(need_newline: &mut bool, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+fn separate_section<W: std::fmt::Write + ?Sized>(
+    need_newline: &mut bool,
+    w: &mut W,
+) -> std::fmt::Result {
     if *need_newline {
         w.write_char('\n')
     } else {
         *need_newline = true;
         Ok(())
     }
+}
+
+/// Zig's `{d}` of an integer: the decimal digits, written with one
+/// `write_str` (no `core::fmt` machinery, like Zig's comptime-specialised
+/// `printInt`).
+pub(crate) fn write_int<I: itoa::Integer, W: std::fmt::Write + ?Sized>(
+    w: &mut W,
+    value: I,
+) -> std::fmt::Result {
+    w.write_str(itoa::Buffer::new().format(value))
+}
+
+/// One argument of [`put!`]: a value that writes its text to a writer
+/// directly. Every formatter (`fmt` result) of the builder implements it by
+/// calling the same `format` fn as its `Display` impl, so `put!` skips
+/// `core::fmt`'s runtime argument handling.
+pub(crate) trait FormatTo {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result;
+}
+
+/// `w.print(fmt, args)` with the format string split at its placeholders:
+/// `put!(w; "  %", name.fmt(self), " = ", tag.name())` writes each piece in
+/// order through [`FormatTo`], stopping at the first error. It evaluates to a
+/// `std::fmt::Result`.
+macro_rules! put {
+    ($w:expr; $($item:expr),+ $(,)?) => {{
+        let w = &mut *$w;
+        'put: {
+            $(
+                if let Err(error) = $crate::builder::print::FormatTo::format_to(&$item, w) {
+                    break 'put Err(error);
+                }
+            )+
+            Ok(())
+        }
+    }};
+}
+pub(crate) use put;
+
+impl FormatTo for str {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+        w.write_str(self)
+    }
+}
+
+impl<T: FormatTo + ?Sized> FormatTo for &T {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+        (**self).format_to(w)
+    }
+}
+
+impl FormatTo for std::borrow::Cow<'_, str> {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+        w.write_str(self)
+    }
+}
+
+impl FormatTo for std::string::String {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+        w.write_str(self)
+    }
+}
+
+impl FormatTo for char {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+        w.write_char(*self)
+    }
+}
+
+impl FormatTo for bool {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+        w.write_str(if *self { "true" } else { "false" })
+    }
+}
+
+macro_rules! impl_format_to_int {
+    ($($ty:ty),*) => {$(
+        impl FormatTo for $ty {
+            fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+                write_int(w, *self)
+            }
+        }
+    )*};
+}
+impl_format_to_int!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+
+impl FormatTo for num_bigint::BigInt {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
+        write!(w, "{self}")
+    }
+}
+
+/// Implements [`FormatTo`] with the body of the type's `Display` impl.
+macro_rules! impl_format_to {
+    ($($ty:ty: |$this:ident, $w:ident| $body:expr;)*) => {$(
+        impl FormatTo for $ty {
+            fn format_to<W: std::fmt::Write + ?Sized>(&self, $w: &mut W) -> std::fmt::Result {
+                let $this = self;
+                $body
+            }
+        }
+    )*};
+}
+impl_format_to! {
+    FunctionInstructionIndexFormatData<'_>: |this, w| FunctionInstructionIndex::format(this, w);
+    MemoryAccessKind: |this, w| MemoryAccessKind::format(*this, w);
+    MemoryAccessKindPrefixed<'_>: |this, w| MemoryAccessKindPrefixed::format(*this, w);
+    SyncScope: |this, w| SyncScope::format(*this, w);
+    SyncScopePrefixed<'_>: |this, w| SyncScopePrefixed::format(*this, w);
+    AtomicOrdering: |this, w| AtomicOrdering::format(*this, w);
+    AtomicOrderingPrefixed<'_>: |this, w| AtomicOrderingPrefixed::format(*this, w);
+    AttributeIndexFormatData<'_>: |this, w| AttributeIndex::format(*this, w);
+    AttributesFormatData<'_>: |this, w| Attributes::format(*this, w);
+    TypeFormatData<'_>: |this, w| Type::format(*this, w);
+    Linkage: |this, w| this.format(w);
+    LinkageFmtOptionalResult: |this, w| Linkage::format_optional(this.data, w);
+    Preemption: |this, w| this.format(w);
+    Visibility: |this, w| this.format(w);
+    DllStorageClass: |this, w| this.format(w);
+    ThreadLocal: |this, w| this.format(w);
+    ThreadLocalPrefixed<'_>: |this, w| this.format(w);
+    UnnamedAddr: |this, w| this.format(w);
+    AddrSpace: |this, w| this.format(w);
+    AddrSpacePrefixed<'_>: |this, w| this.format(w);
+    ExternallyInitialized: |this, w| this.format(w);
+    AlignmentPrefixed<'_>: |this, w| this.format(w);
+    CallConv: |this, w| this.format(w);
+    GlobalIndexFormatData<'_>: |this, w| GlobalIndex::format(*this, w);
+    StringFormatData<'_>: |this, w| String::format(*this, w);
+    StrtabStringFormatData<'_>: |this, w| StrtabString::format(*this, w);
+    ConstantFormatData<'_>: |this, w| Constant::format(this, w);
+    ValueFormatData<'_>: |this, w| Value::format(this, w);
+    MetadataStringFormatData<'_>: |this, w| MetadataString::format(this, w);
+    MetadataDIFlags: |this, w| this.format(w);
+    MetadataSubprogramDISPFlags: |this, w| this.format(w);
+    MetadataFormatterFormatData<'_>: |this, w| MetadataFormatter::format(this, w);
 }
 
 /// Zig's `{s}` of a byte slice, through `from_utf8_lossy` (see `PORTING.md`).
@@ -62,7 +201,7 @@ impl Builder {
 
     /// `print`: writes the module as textual LLVM IR.
     // zig: Builder.zig:10937 print
-    pub fn print(&mut self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn print<W: std::fmt::Write + ?Sized>(&mut self, w: &mut W) -> std::fmt::Result {
         // gleamx fix: unnamed globals print with the numbers LLVM gives them.
         // The `defer` that resets `print_global_slots` is the reset after
         // `print_module`, which holds the rest of `print`.
@@ -73,7 +212,7 @@ impl Builder {
     }
 
     /// The body of `print` after the gleamx fix that numbers unnamed globals.
-    fn print_module(&mut self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn print_module<W: std::fmt::Write + ?Sized>(&mut self, w: &mut W) -> std::fmt::Result {
         use FunctionInstructionTag as T;
 
         let mut need_newline = false;
@@ -91,22 +230,20 @@ impl Builder {
         {
             separate_section(&mut need_newline, w)?;
             if self.source_filename != String::NONE {
-                write!(
-                    w,
-                    "; ModuleID = '{}'\nsource_filename = {}\n",
+                put!(
+                    w;
+                    "; ModuleID = '",
                     lossy(self.source_filename.slice(self).unwrap()),
+                    "'\nsource_filename = ",
                     self.source_filename.fmt_q(self),
+                    "\n",
                 )?;
             }
             if self.data_layout.string_repr != String::NONE {
-                writeln!(
-                    w,
-                    "target datalayout = {}",
-                    self.data_layout.string_repr.fmt_q(self)
-                )?;
+                put!(w; "target datalayout = ", self.data_layout.string_repr.fmt_q(self), "\n")?;
             }
             if self.target_triple != String::NONE {
-                writeln!(w, "target triple = {}", self.target_triple.fmt_q(self))?;
+                put!(w; "target triple = ", self.target_triple.fmt_q(self), "\n")?;
             }
         }
 
@@ -127,11 +264,13 @@ impl Builder {
         if !self.types.is_empty() {
             separate_section(&mut need_newline, w)?;
             for (id, ty) in &self.types {
-                writeln!(
-                    w,
-                    "%{} = type {}",
+                put!(
+                    w;
+                    "%",
                     id.fmt(self),
-                    ty.fmt(self, TypeFormatDataMode::Default)
+                    " = type ",
+                    ty.fmt(self, TypeFormatDataMode::Default),
+                    "\n",
                 )?;
             }
         }
@@ -140,13 +279,15 @@ impl Builder {
         if !self.comdats.is_empty() {
             separate_section(&mut need_newline, w)?;
             for comdat in &self.comdats {
-                writeln!(
-                    w,
-                    "${} = comdat {}",
+                put!(
+                    w;
+                    "$",
                     comdat
                         .name
                         .fmt(self, Some(QuoteBehavior::QuoteUnlessValidIdentifier)),
-                    comdat.selection_kind.name()
+                    " = comdat ",
+                    comdat.selection_kind.name(),
+                    "\n",
                 )?;
             }
         }
@@ -166,10 +307,10 @@ impl Builder {
                 }
                 let global = *variable.global.ptr_const(self);
                 metadata_formatter.need_comma.set(true);
-                write!(
-                    w,
-                    "{} ={}{}{}{}{}{}{}{} {} {}",
+                put!(
+                    w;
                     variable.global.fmt(self),
+                    " =",
                     Linkage::fmt_optional(
                         if global.linkage == Linkage::External && variable.init != Constant::NO_INIT
                         {
@@ -185,39 +326,40 @@ impl Builder {
                     global.unnamed_addr,
                     global.addr_space.fmt(b" "),
                     global.externally_initialized,
+                    " ",
                     variable.mutability.name(),
+                    " ",
                     global.type_.fmt(self, TypeFormatDataMode::Percent),
                 )?;
-                write!(
-                    w,
-                    "{}",
+                put!(
+                    w;
                     variable.init.fmt(
                         self,
                         FormatFlags {
                             space: true,
                             ..FormatFlags::default()
                         }
-                    )
+                    ),
                 )?;
                 if variable.section != String::NONE {
-                    write!(w, ", section {}", variable.section.fmt_q(self))?;
+                    put!(w; ", section ", variable.section.fmt_q(self))?;
                 }
                 // gleamx fix: upstream never printed the partition.
                 if global.partition != String::NONE {
-                    write!(w, ", partition {}", global.partition.fmt_q(self))?;
+                    put!(w; ", partition ", global.partition.fmt_q(self))?;
                 }
                 // zig: reference/Builder.zig:11681 print (Roc addition)
                 self.print_comdat(variable.comdat, variable.global, b", ", w)?;
-                write!(w, "{}", variable.alignment.fmt(b", "))?;
-                writeln!(
-                    w,
-                    "{}",
+                put!(w; variable.alignment.fmt(b", "))?;
+                put!(
+                    w;
                     metadata_formatter.fmt(
                         self,
                         b"!dbg ",
                         MetadataFormatterFmtNode::MetadataOptional(global.dbg),
                         None
-                    )
+                    ),
+                    "\n",
                 )?;
             }
         }
@@ -237,37 +379,39 @@ impl Builder {
                 }
                 let global = *alias.global.ptr_const(self);
                 metadata_formatter.need_comma.set(true);
-                write!(
-                    w,
-                    "{} ={}{}{}{}{}{} alias {}, ",
+                put!(
+                    w;
                     alias.global.fmt(self),
+                    " =",
                     global.linkage,
                     global.preemption,
                     global.visibility,
                     global.dll_storage_class,
                     alias.thread_local.fmt(b" "),
                     global.unnamed_addr,
+                    " alias ",
                     global.type_.fmt(self, TypeFormatDataMode::Percent),
+                    ", ",
                 )?;
-                write!(w, "{}", alias.aliasee.fmt(self, percent))?;
+                put!(w; alias.aliasee.fmt(self, percent))?;
                 // gleamx fix: upstream never printed the partition.
                 if global.partition != String::NONE {
-                    write!(w, ", partition {}", global.partition.fmt_q(self))?;
+                    put!(w; ", partition ", global.partition.fmt_q(self))?;
                 }
-                writeln!(
-                    w,
-                    "{}",
+                put!(
+                    w;
                     metadata_formatter.fmt(
                         self,
                         b"!dbg ",
                         MetadataFormatterFmtNode::MetadataOptional(global.dbg),
                         None
-                    )
+                    ),
+                    "\n",
                 )?;
             }
         }
 
-        let mut attribute_groups: IndexMap<Attributes, ()> = IndexMap::new();
+        let mut attribute_groups: IndexMap<Attributes, ()> = IndexMap::default();
 
         for function_i in 0..self.functions.len() {
             // Skip the function if its global has been repurposed for something else.
@@ -290,15 +434,15 @@ impl Builder {
             let params_len = params.len();
             let function_attributes = function.attributes.func(self);
             if function_attributes != Attributes::NONE {
-                writeln!(
-                    w,
-                    "; Function Attrs:{}",
-                    function_attributes.fmt(self, AttributesFormatDataFlags::default())
+                put!(
+                    w;
+                    "; Function Attrs:",
+                    function_attributes.fmt(self, AttributesFormatDataFlags::default()),
+                    "\n",
                 )?;
             }
-            write!(
-                w,
-                "{}{}{}{}{}{}{} {} {}(",
+            put!(
+                w;
                 if !function.instructions.is_empty() {
                     "define"
                 } else {
@@ -313,19 +457,21 @@ impl Builder {
                     .attributes
                     .ret(self)
                     .fmt(self, AttributesFormatDataFlags::default()),
+                " ",
                 global
                     .type_
                     .function_return(self)
                     .fmt(self, TypeFormatDataMode::Percent),
+                " ",
                 function.global.fmt(self),
+                "(",
             )?;
             for (arg, param) in params.iter().enumerate() {
                 if arg > 0 {
                     w.write_str(", ")?;
                 }
-                write!(
-                    w,
-                    "{}{}",
+                put!(
+                    w;
                     param.fmt(self, TypeFormatDataMode::Percent),
                     function
                         .attributes
@@ -333,17 +479,17 @@ impl Builder {
                         .fmt(self, AttributesFormatDataFlags::default()),
                 )?;
                 if !function.instructions.is_empty() {
-                    write!(
-                        w,
-                        " {}",
+                    put!(
+                        w;
+                        " ",
                         function.arg(u32::try_from(arg).unwrap()).fmt(
                             function_index,
                             self,
                             no_flags
-                        )
+                        ),
                     )?;
                 } else {
-                    write!(w, " %{arg}")?;
+                    put!(w; " %", arg)?;
                 }
             }
             match global.type_.function_kind(self) {
@@ -355,35 +501,30 @@ impl Builder {
                     w.write_str("...")?;
                 }
             }
-            write!(w, "){}{}", global.unnamed_addr, global.addr_space.fmt(b" "))?;
+            put!(w; ")", global.unnamed_addr, global.addr_space.fmt(b" "))?;
             if function_attributes != Attributes::NONE {
-                write!(
-                    w,
-                    " #{}",
-                    attribute_groups.insert_full(function_attributes, ()).0
-                )?;
+                put!(w; " #", attribute_groups.insert_full(function_attributes, ()).0)?;
             }
             {
                 metadata_formatter.need_comma.set(false);
                 if function.section != String::NONE {
-                    write!(w, " section {}", function.section.fmt_q(self))?;
+                    put!(w; " section ", function.section.fmt_q(self))?;
                 }
                 // gleamx fix: upstream never printed the partition.
                 if global.partition != String::NONE {
-                    write!(w, " partition {}", global.partition.fmt_q(self))?;
+                    put!(w; " partition ", global.partition.fmt_q(self))?;
                 }
                 // zig: reference/Builder.zig:11792 print (Roc addition)
                 self.print_comdat(function.comdat, function.global, b" ", w)?;
-                write!(w, "{}", function.alignment.fmt(b" "))?;
-                write!(
-                    w,
-                    "{}",
+                put!(w; function.alignment.fmt(b" "))?;
+                put!(
+                    w;
                     metadata_formatter.fmt(
                         self,
                         b" !dbg ",
                         MetadataFormatterFmtNode::MetadataOptional(global.dbg),
                         None
-                    )
+                    ),
                 )?;
             }
             if !function.instructions.is_empty() {
@@ -399,10 +540,10 @@ impl Builder {
                         match *debug_location {
                             DebugLocation::NoLocation => maybe_dbg_index = None,
                             DebugLocation::Location(location) => {
-                                let (index, _) = metadata_formatter.map.borrow_mut().insert_full(
-                                    MetadataFormatterMapKey::DebugLocation(location),
-                                    (),
-                                );
+                                let (index, _) = metadata_formatter
+                                    .map
+                                    .borrow_mut()
+                                    .get_or_put(MetadataFormatterMapKey::debug_location(location));
                                 maybe_dbg_index = Some(u32::try_from(index).unwrap());
                             }
                         }
@@ -493,9 +634,9 @@ impl Builder {
                         | T::Xor => {
                             let extra =
                                 function.extra_data::<FunctionInstructionBinary>(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}, ", extra.lhs.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.rhs.fmt(function_index, self, no_flags))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.lhs.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.rhs.fmt(function_index, self, no_flags))?;
                         }
                         T::Addrspacecast
                         | T::Bitcast
@@ -515,27 +656,24 @@ impl Builder {
                         | T::Zext => {
                             let extra =
                                 function.extra_data::<FunctionInstructionCast>(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}", extra.val.fmt(function_index, self, percent))?;
-                            write!(
-                                w,
-                                " to {}",
-                                extra.type_.fmt(self, TypeFormatDataMode::Percent)
-                            )?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.val.fmt(function_index, self, percent))?;
+                            put!(w; " to ", extra.type_.fmt(self, TypeFormatDataMode::Percent))?;
                         }
                         T::Alloca | T::AllocaInalloca => {
                             let extra =
                                 function.extra_data::<FunctionInstructionAlloca>(instruction.data);
-                            write!(
-                                w,
-                                "  %{} = {} {}",
+                            put!(
+                                w;
+                                "  %",
                                 name.fmt(self),
+                                " = ",
                                 tag.name(),
-                                extra.type_.fmt(self, TypeFormatDataMode::Percent)
+                                " ",
+                                extra.type_.fmt(self, TypeFormatDataMode::Percent),
                             )?;
-                            write!(
-                                w,
-                                "{}",
+                            put!(
+                                w;
                                 match extra.len {
                                     Value::ONE => Value::NONE,
                                     _ => extra.len,
@@ -548,32 +686,33 @@ impl Builder {
                                         percent: true,
                                         ..FormatFlags::default()
                                     }
-                                )
+                                ),
                             )?;
-                            write!(
-                                w,
-                                "{}{}",
+                            put!(
+                                w;
                                 extra.info.alignment.fmt(b", "),
-                                extra.info.addr_space.fmt(b", ")
+                                extra.info.addr_space.fmt(b", "),
                             )?;
                         }
                         T::Arg => unreachable!(),
                         T::Atomicrmw => {
                             let extra = function
                                 .extra_data::<FunctionInstructionAtomicRmw>(instruction.data);
-                            write!(
-                                w,
-                                "  %{} = {}{} {} ",
+                            put!(
+                                w;
+                                "  %",
                                 name.fmt(self),
+                                " = ",
                                 tag.name(),
                                 extra.info.access_kind.fmt(b" "),
+                                " ",
                                 extra.info.atomic_rmw_operation.name(),
+                                " ",
                             )?;
-                            write!(w, "{}, ", extra.ptr.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.val.fmt(function_index, self, percent))?;
-                            write!(
-                                w,
-                                "{}{}{}",
+                            put!(w; extra.ptr.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.val.fmt(function_index, self, percent))?;
+                            put!(
+                                w;
                                 extra.info.sync_scope.fmt(b" "),
                                 extra.info.success_ordering.fmt(b" "),
                                 extra.info.alignment.fmt(b", "),
@@ -584,41 +723,32 @@ impl Builder {
                             if instruction_index.0 as usize > params_len {
                                 w.write_char('\n')?;
                             }
-                            writeln!(w, "{}:", name.fmt(self))?;
+                            put!(w; name.fmt(self), ":\n")?;
                             continue;
                         }
                         T::Br => {
                             let target = WipFunctionBlockIndex(instruction.data);
-                            write!(w, "  {} ", tag.name())?;
-                            write!(
-                                w,
-                                "{}",
-                                target.to_inst(&function).fmt(function_index, self, percent)
-                            )?;
+                            put!(w; "  ", tag.name(), " ")?;
+                            put!(w; target.to_inst(&function).fmt(function_index, self, percent))?;
                         }
                         T::BrCond => {
                             let extra =
                                 function.extra_data::<FunctionInstructionBrCond>(instruction.data);
-                            write!(
-                                w,
-                                "  br {}, ",
-                                extra.cond.fmt(function_index, self, percent)
-                            )?;
-                            write!(
-                                w,
-                                "{}, ",
+                            put!(w; "  br ", extra.cond.fmt(function_index, self, percent), ", ")?;
+                            put!(
+                                w;
                                 extra
                                     .then
                                     .to_inst(&function)
-                                    .fmt(function_index, self, percent)
+                                    .fmt(function_index, self, percent),
+                                ", ",
                             )?;
-                            write!(
-                                w,
-                                "{}",
+                            put!(
+                                w;
                                 extra
                                     .else_
                                     .to_inst(&function)
-                                    .fmt(function_index, self, percent)
+                                    .fmt(function_index, self, percent),
                             )?;
                             metadata_formatter.need_comma.set(true);
                             match extra.weights {
@@ -629,15 +759,14 @@ impl Builder {
                                 // gleamx fix: the formatter writes the ", "
                                 // itself (`need_comma`); a ", " in the prefix
                                 // doubled it.
-                                weights => write!(
-                                    w,
-                                    "{}",
+                                weights => put!(
+                                    w;
                                     metadata_formatter.fmt(
                                         self,
                                         b"!prof ",
                                         MetadataFormatterFmtNode::Metadata(weights.to_metadata()),
                                         None
-                                    )
+                                    ),
                                 )?,
                             }
                         }
@@ -657,16 +786,15 @@ impl Builder {
                             match ret_ty {
                                 Type::VOID => {}
                                 Type::NONE => unreachable!(),
-                                _ => write!(w, "%{} = ", name.fmt(self))?,
+                                _ => put!(w; "%", name.fmt(self), " = ")?,
                             }
                             let callee_addr_space = extra
                                 .data
                                 .callee
                                 .type_of(function_index, self)
                                 .pointer_addr_space(self);
-                            write!(
-                                w,
-                                "{}{}{}{} {} ",
+                            put!(
+                                w;
                                 tag.name(),
                                 extra.data.info.call_conv,
                                 extra
@@ -675,26 +803,23 @@ impl Builder {
                                     .ret(self)
                                     .fmt(self, AttributesFormatDataFlags::default()),
                                 callee_addr_space,
+                                " ",
                                 match extra.data.ty.function_kind(self) {
                                     TypeFunctionKind::Normal => ret_ty,
                                     TypeFunctionKind::Vararg => extra.data.ty,
                                 }
                                 .fmt(self, TypeFormatDataMode::Percent),
+                                " ",
                             )?;
-                            write!(
-                                w,
-                                "{}(",
-                                extra.data.callee.fmt(function_index, self, no_flags)
-                            )?;
+                            put!(w; extra.data.callee.fmt(function_index, self, no_flags), "(")?;
                             for (arg_index, &arg) in args.iter().enumerate() {
                                 if arg_index > 0 {
                                     w.write_str(", ")?;
                                 }
                                 metadata_formatter.need_comma.set(false);
                                 let arg_ty = arg.type_of(function_index, self);
-                                write!(
-                                    w,
-                                    "{}{}",
+                                put!(
+                                    w;
                                     arg_ty.fmt(self, TypeFormatDataMode::Percent),
                                     extra
                                         .data
@@ -702,10 +827,9 @@ impl Builder {
                                         .param(arg_index, self)
                                         .fmt(self, AttributesFormatDataFlags::default()),
                                 )?;
-                                write!(
-                                    w,
-                                    "{}",
-                                    metadata_formatter.fmt_local(self, b" ", arg, function_index)
+                                put!(
+                                    w;
+                                    metadata_formatter.fmt_local(self, b" ", arg, function_index),
                                 )?;
                             }
                             w.write_char(')')?;
@@ -714,29 +838,30 @@ impl Builder {
                             }
                             let call_function_attributes = extra.data.attributes.func(self);
                             if call_function_attributes != Attributes::NONE {
-                                write!(
-                                    w,
-                                    " #{}",
-                                    attribute_groups.insert_full(call_function_attributes, ()).0
+                                put!(
+                                    w;
+                                    " #",
+                                    attribute_groups.insert_full(call_function_attributes, ()).0,
                                 )?;
                             }
                         }
                         T::Cmpxchg | T::CmpxchgWeak => {
                             let extra =
                                 function.extra_data::<FunctionInstructionCmpXchg>(instruction.data);
-                            write!(
-                                w,
-                                "  %{} = {}{} ",
+                            put!(
+                                w;
+                                "  %",
                                 name.fmt(self),
+                                " = ",
                                 tag.name(),
                                 extra.info.access_kind.fmt(b" "),
+                                " ",
                             )?;
-                            write!(w, "{}, ", extra.ptr.fmt(function_index, self, percent))?;
-                            write!(w, "{}, ", extra.cmp.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.new.fmt(function_index, self, percent))?;
-                            write!(
-                                w,
-                                "{}{}{}{}",
+                            put!(w; extra.ptr.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.cmp.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.new.fmt(function_index, self, percent))?;
+                            put!(
+                                w;
                                 extra.info.sync_scope.fmt(b" "),
                                 extra.info.success_ordering.fmt(b" "),
                                 extra.info.failure_ordering.fmt(b" "),
@@ -746,9 +871,9 @@ impl Builder {
                         T::Extractelement => {
                             let extra = function
                                 .extra_data::<FunctionInstructionExtractElement>(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}, ", extra.val.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.index.fmt(function_index, self, percent))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.val.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.index.fmt(function_index, self, percent))?;
                         }
                         T::Extractvalue => {
                             let mut extra = function
@@ -757,17 +882,17 @@ impl Builder {
                                 );
                             let indices: Vec<u32> =
                                 extra.trail.next(extra.data.indices_len, &function);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}", extra.data.val.fmt(function_index, self, percent))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.data.val.fmt(function_index, self, percent))?;
                             for index in indices {
-                                write!(w, ", {index}")?;
+                                put!(w; ", ", index)?;
                             }
                         }
                         T::Fence => {
                             let info = MemoryAccessInfo::from_bits(instruction.data);
-                            write!(
-                                w,
-                                "  {}{}{}",
+                            put!(
+                                w;
+                                "  ",
                                 tag.name(),
                                 info.sync_scope.fmt(b" "),
                                 info.success_ordering.fmt(b" "),
@@ -776,8 +901,8 @@ impl Builder {
                         // gleamx fix: `freeze` prints like `fneg`: `%r = freeze <ty> <val>`.
                         T::Fneg | T::FnegFast | T::Freeze => {
                             let val = Value(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}", val.fmt(function_index, self, percent))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; val.fmt(function_index, self, percent))?;
                         }
                         T::Getelementptr | T::GetelementptrInbounds => {
                             let mut extra = function
@@ -786,16 +911,19 @@ impl Builder {
                                 );
                             let indices: Vec<Value> =
                                 extra.trail.next(extra.data.indices_len, &function);
-                            write!(
-                                w,
-                                "  %{} = {} {}, ",
+                            put!(
+                                w;
+                                "  %",
                                 name.fmt(self),
+                                " = ",
                                 tag.name(),
+                                " ",
                                 extra.data.type_.fmt(self, TypeFormatDataMode::Percent),
+                                ", ",
                             )?;
-                            write!(w, "{}", extra.data.base.fmt(function_index, self, percent))?;
+                            put!(w; extra.data.base.fmt(function_index, self, percent))?;
                             for index in indices {
-                                write!(w, ", {}", index.fmt(function_index, self, percent))?;
+                                put!(w; ", ", index.fmt(function_index, self, percent))?;
                             }
                         }
                         T::Indirectbr => {
@@ -805,20 +933,15 @@ impl Builder {
                                 );
                             let targets: Vec<FunctionBlockIndex> =
                                 extra.trail.next(extra.data.targets_len, &function);
-                            write!(w, "  {} ", tag.name())?;
-                            write!(
-                                w,
-                                "{}, [",
-                                extra.data.addr.fmt(function_index, self, percent)
-                            )?;
+                            put!(w; "  ", tag.name(), " ")?;
+                            put!(w; extra.data.addr.fmt(function_index, self, percent), ", [")?;
                             for (target_index, target) in targets.into_iter().enumerate() {
                                 if target_index > 0 {
                                     w.write_str(", ")?;
                                 }
-                                write!(
-                                    w,
-                                    "{}",
-                                    target.to_inst(&function).fmt(function_index, self, percent)
+                                put!(
+                                    w;
+                                    target.to_inst(&function).fmt(function_index, self, percent),
                                 )?;
                             }
                             w.write_char(']')?;
@@ -826,10 +949,10 @@ impl Builder {
                         T::Insertelement => {
                             let extra = function
                                 .extra_data::<FunctionInstructionInsertElement>(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}, ", extra.val.fmt(function_index, self, percent))?;
-                            write!(w, "{}, ", extra.elem.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.index.fmt(function_index, self, percent))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.val.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.elem.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.index.fmt(function_index, self, percent))?;
                         }
                         T::Insertvalue => {
                             let mut extra = function
@@ -838,28 +961,30 @@ impl Builder {
                                 );
                             let indices: Vec<u32> =
                                 extra.trail.next(extra.data.indices_len, &function);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}, ", extra.data.val.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.data.elem.fmt(function_index, self, percent))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.data.val.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.data.elem.fmt(function_index, self, percent))?;
                             for index in indices {
-                                write!(w, ", {index}")?;
+                                put!(w; ", ", index)?;
                             }
                         }
                         T::Load | T::LoadAtomic => {
                             let extra =
                                 function.extra_data::<FunctionInstructionLoad>(instruction.data);
-                            write!(
-                                w,
-                                "  %{} = {}{} {}, ",
+                            put!(
+                                w;
+                                "  %",
                                 name.fmt(self),
+                                " = ",
                                 tag.name(),
                                 extra.info.access_kind.fmt(b" "),
+                                " ",
                                 extra.type_.fmt(self, TypeFormatDataMode::Percent),
+                                ", ",
                             )?;
-                            write!(w, "{}", extra.ptr.fmt(function_index, self, percent))?;
-                            write!(
-                                w,
-                                "{}{}{}",
+                            put!(w; extra.ptr.fmt(function_index, self, percent))?;
+                            put!(
+                                w;
                                 extra.info.sync_scope.fmt(b" "),
                                 extra.info.success_ordering.fmt(b" "),
                                 extra.info.alignment.fmt(b", "),
@@ -872,12 +997,15 @@ impl Builder {
                             let blocks: Vec<FunctionBlockIndex> =
                                 extra.trail.next(block_incoming_len, &function);
                             let ty = vals[0].type_of(function_index, self);
-                            write!(
-                                w,
-                                "  %{} = {} {} ",
+                            put!(
+                                w;
+                                "  %",
                                 name.fmt(self),
+                                " = ",
                                 tag.name(),
+                                " ",
                                 ty.fmt(self, TypeFormatDataMode::Percent),
+                                " ",
                             )?;
                             for (incoming_index, (incoming_val, incoming_block)) in
                                 vals.into_iter().zip(blocks).enumerate()
@@ -885,53 +1013,53 @@ impl Builder {
                                 if incoming_index > 0 {
                                     w.write_str(", ")?;
                                 }
-                                write!(
-                                    w,
-                                    "[ {}, ",
-                                    incoming_val.fmt(function_index, self, no_flags)
+                                put!(
+                                    w;
+                                    "[ ",
+                                    incoming_val.fmt(function_index, self, no_flags),
+                                    ", ",
                                 )?;
-                                write!(
-                                    w,
-                                    "{} ]",
+                                put!(
+                                    w;
                                     incoming_block.to_inst(&function).fmt(
                                         function_index,
                                         self,
                                         no_flags
-                                    )
+                                    ),
+                                    " ]",
                                 )?;
                             }
                         }
                         T::Ret => {
                             let val = Value(instruction.data);
-                            write!(w, "  {} ", tag.name())?;
-                            write!(w, "{}", val.fmt(function_index, self, percent))?;
+                            put!(w; "  ", tag.name(), " ")?;
+                            put!(w; val.fmt(function_index, self, percent))?;
                         }
-                        T::RetVoid | T::Unreachable => write!(w, "  {}", tag.name())?,
+                        T::RetVoid | T::Unreachable => put!(w; "  ", tag.name())?,
                         T::Select | T::SelectFast => {
                             let extra =
                                 function.extra_data::<FunctionInstructionSelect>(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}, ", extra.cond.fmt(function_index, self, percent))?;
-                            write!(w, "{}, ", extra.lhs.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.rhs.fmt(function_index, self, percent))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.cond.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.lhs.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.rhs.fmt(function_index, self, percent))?;
                         }
                         T::Shufflevector => {
                             let extra = function
                                 .extra_data::<FunctionInstructionShuffleVector>(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}, ", extra.lhs.fmt(function_index, self, percent))?;
-                            write!(w, "{}, ", extra.rhs.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.mask.fmt(function_index, self, percent))?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.lhs.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.rhs.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.mask.fmt(function_index, self, percent))?;
                         }
                         T::Store | T::StoreAtomic => {
                             let extra =
                                 function.extra_data::<FunctionInstructionStore>(instruction.data);
-                            write!(w, "  {}{} ", tag.name(), extra.info.access_kind.fmt(b" "))?;
-                            write!(w, "{}, ", extra.val.fmt(function_index, self, percent))?;
-                            write!(w, "{}", extra.ptr.fmt(function_index, self, percent))?;
-                            write!(
-                                w,
-                                "{}{}{}",
+                            put!(w; "  ", tag.name(), extra.info.access_kind.fmt(b" "), " ")?;
+                            put!(w; extra.val.fmt(function_index, self, percent), ", ")?;
+                            put!(w; extra.ptr.fmt(function_index, self, percent))?;
+                            put!(
+                                w;
                                 extra.info.sync_scope.fmt(b" "),
                                 extra.info.success_ordering.fmt(b" "),
                                 extra.info.alignment.fmt(b", "),
@@ -944,27 +1072,27 @@ impl Builder {
                                 extra.trail.next(extra.data.cases_len, &function);
                             let blocks: Vec<FunctionBlockIndex> =
                                 extra.trail.next(extra.data.cases_len, &function);
-                            write!(w, "  {} ", tag.name())?;
-                            write!(w, "{}, ", extra.data.val.fmt(function_index, self, percent))?;
-                            writeln!(
-                                w,
-                                "{} [",
+                            put!(w; "  ", tag.name(), " ")?;
+                            put!(w; extra.data.val.fmt(function_index, self, percent), ", ")?;
+                            put!(
+                                w;
                                 extra.data.default.to_inst(&function).fmt(
                                     function_index,
                                     self,
                                     percent
-                                )
+                                ),
+                                " [\n",
                             )?;
                             for (case_val, case_block) in vals.into_iter().zip(blocks) {
-                                write!(w, "    {}, ", case_val.fmt(self, percent))?;
-                                writeln!(
-                                    w,
-                                    "{}",
+                                put!(w; "    ", case_val.fmt(self, percent), ", ")?;
+                                put!(
+                                    w;
                                     case_block.to_inst(&function).fmt(
                                         function_index,
                                         self,
                                         percent
-                                    )
+                                    ),
+                                    "\n",
                                 )?;
                             }
                             w.write_str("  ]")?;
@@ -976,33 +1104,29 @@ impl Builder {
                                 FunctionInstructionBrCondWeights::UNPREDICTABLE => {
                                     w.write_str(", !unpredictable !{}")?
                                 }
-                                weights => write!(
-                                    w,
-                                    "{}",
+                                weights => put!(
+                                    w;
                                     metadata_formatter.fmt(
                                         self,
                                         b"!prof ",
                                         MetadataFormatterFmtNode::Metadata(weights.to_metadata()),
                                         None
-                                    )
+                                    ),
                                 )?,
                             }
                         }
                         T::VaArg => {
                             let extra =
                                 function.extra_data::<FunctionInstructionVaArg>(instruction.data);
-                            write!(w, "  %{} = {} ", name.fmt(self), tag.name())?;
-                            write!(w, "{}", extra.list.fmt(function_index, self, percent))?;
-                            write!(
-                                w,
-                                ", {}",
-                                extra.type_.fmt(self, TypeFormatDataMode::Percent)
-                            )?;
+                            put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
+                            put!(w; extra.list.fmt(function_index, self, percent))?;
+                            put!(w; ", ", extra.type_.fmt(self, TypeFormatDataMode::Percent))?;
                         }
                     }
 
                     if let Some(dbg_index) = maybe_dbg_index {
-                        write!(w, ", !dbg !{dbg_index}")?;
+                        w.write_str(", !dbg !")?;
+                        write_int(w, dbg_index)?;
                     }
                     w.write_char('\n')?;
                 }
@@ -1014,17 +1138,19 @@ impl Builder {
         if !attribute_groups.is_empty() {
             separate_section(&mut need_newline, w)?;
             for (attribute_group_index, attribute_group) in attribute_groups.keys().enumerate() {
-                writeln!(
-                    w,
-                    "attributes #{} = {{{} }}",
+                put!(
+                    w;
+                    "attributes #",
                     attribute_group_index,
+                    " = {",
                     attribute_group.fmt(
                         self,
                         AttributesFormatDataFlags {
                             pound: true,
                             quote: true,
                         }
-                    )
+                    ),
+                    " }\n",
                 )?;
             }
         }
@@ -1045,15 +1171,14 @@ impl Builder {
                 w.write_str(" = !{")?;
                 metadata_formatter.need_comma.set(false);
                 for element in elements {
-                    write!(
-                        w,
-                        "{}",
+                    put!(
+                        w;
                         metadata_formatter.fmt(
                             self,
                             b"",
                             MetadataFormatterFmtNode::Metadata(element),
                             None
-                        )
+                        ),
                     )?;
                 }
                 w.write_str("}\n")?;
@@ -1064,15 +1189,16 @@ impl Builder {
             separate_section(&mut need_newline, w)?;
             let mut metadata_index: usize = 0;
             while metadata_index < metadata_formatter.map.borrow().len() {
-                write!(w, "!{metadata_index} = ")?;
+                w.write_char('!')?;
+                write_int(w, metadata_index)?;
+                w.write_str(" = ")?;
                 metadata_formatter.need_comma.set(false);
 
                 let key = *metadata_formatter
                     .map
                     .borrow()
                     .get_index(metadata_index)
-                    .unwrap()
-                    .0;
+                    .unwrap();
                 metadata_index += 1;
                 self.print_metadata_map_entry(&metadata_formatter, key, w)?;
             }
@@ -1082,11 +1208,11 @@ impl Builder {
 
     /// One iteration of the loop over `metadata_formatter.map` at the end of
     /// `print`: the definition of metadata node `key`, after its `!N = `.
-    fn print_metadata_map_entry(
+    fn print_metadata_map_entry<W: std::fmt::Write + ?Sized>(
         &mut self,
         metadata_formatter: &MetadataFormatter,
         key: MetadataFormatterMapKey,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         use MetadataFormatterFmtNode as N;
         use MetadataFormatterSpecializedDistinct::{Bang, DistinctBang};
@@ -1094,6 +1220,7 @@ impl Builder {
 
         let metadata_item = match key {
             MetadataFormatterMapKey::DebugLocation(location) => {
+                let location = MetadataFormatterMapKey::location(location);
                 return metadata_formatter.specialized(
                     self,
                     Bang,
@@ -1108,7 +1235,7 @@ impl Builder {
                     w,
                 );
             }
-            MetadataFormatterMapKey::Metadata(metadata) => metadata.item(self),
+            MetadataFormatterMapKey::Metadata(metadata) => Metadata::from_bits(metadata).item(self),
         };
 
         match metadata_item.tag {
@@ -1459,9 +1586,8 @@ impl Builder {
                 w.write_str("!{")?;
                 for element in elements {
                     match element.unwrap() {
-                        Some(some) => write!(
-                            w,
-                            "{}",
+                        Some(some) => put!(
+                            w;
                             metadata_formatter.fmt(
                                 self,
                                 b"",
@@ -1470,13 +1596,9 @@ impl Builder {
                                     percent: true,
                                     ..FormatFlags::default()
                                 })
-                            )
+                            ),
                         )?,
-                        None => write!(
-                            w,
-                            "{}",
-                            metadata_formatter.fmt(self, b"", N::Raw(b"null"), None)
-                        )?,
+                        None => put!(w; metadata_formatter.fmt(self, b"", N::Raw(b"null"), None))?,
                     }
                 }
                 w.write_str("}\n")
@@ -1638,23 +1760,24 @@ impl Builder {
     }
 
     // zig: reference/Builder.zig:12768 printComdat (Roc addition)
-    pub(crate) fn print_comdat(
+    pub(crate) fn print_comdat<W: std::fmt::Write + ?Sized>(
         &self,
         comdat: ComdatIndex,
         global: GlobalIndex,
         prefix: &[u8],
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         if comdat == ComdatIndex::NONE {
             return Ok(());
         }
         let comdat_name = comdat.ptr_const(self).name;
-        write!(w, "{}comdat", lossy(prefix))?;
+        put!(w; lossy(prefix), "comdat")?;
         if comdat_name != global.name(self) {
-            write!(
-                w,
-                "(${})",
-                comdat_name.fmt(self, Some(QuoteBehavior::QuoteUnlessValidIdentifier))
+            put!(
+                w;
+                "($",
+                comdat_name.fmt(self, Some(QuoteBehavior::QuoteUnlessValidIdentifier)),
+                ")",
             )?;
         }
         Ok(())
@@ -1663,10 +1786,10 @@ impl Builder {
     /// `printEscapedString`: writes `slice` with `\\` doubled and bytes outside
     /// printable ASCII (and `"`) as `\XX`, quoted per `quotes`.
     // zig: Builder.zig:12011 printEscapedString
-    pub fn print_escaped_string(
+    pub fn print_escaped_string<W: std::fmt::Write + ?Sized>(
         slice: &[u8],
         quotes: QuoteBehavior,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         let need_quotes = match quotes {
             QuoteBehavior::AlwaysQuote => true,
@@ -1675,12 +1798,24 @@ impl Builder {
         if need_quotes {
             w.write_char('"')?;
         }
-        for &byte in slice {
-            match byte {
-                b'\\' => w.write_str("\\\\")?,
-                b' '..=b'!' | b'#'..=b'[' | b']'..=b'~' => w.write_char(byte as char)?,
-                _ => write!(w, "\\{byte:02X}")?,
+        // Runs of bytes printed as is are written with one `write_str`.
+        let mut rest = slice;
+        while !rest.is_empty() {
+            let run = rest
+                .iter()
+                .position(|&byte| !matches!(byte, b' '..=b'!' | b'#'..=b'[' | b']'..=b'~'))
+                .unwrap_or(rest.len());
+            if run > 0 {
+                // Printable ASCII.
+                w.write_str(std::str::from_utf8(&rest[..run]).unwrap())?;
+                rest = &rest[run..];
+                continue;
             }
+            match rest[0] {
+                b'\\' => w.write_str("\\\\")?,
+                byte => write!(w, "\\{byte:02X}")?,
+            }
+            rest = &rest[1..];
         }
         if need_quotes {
             w.write_char('"')?;
@@ -1694,9 +1829,9 @@ impl Builder {
     /// LLVM lexer unescapes `\XX` in `!name` tokens; a quoted name is not
     /// valid syntax.
     // zig: reference/Builder.zig:12796 printMetadataIdentifier (gleamx fix)
-    pub fn print_metadata_identifier(
+    pub fn print_metadata_identifier<W: std::fmt::Write + ?Sized>(
         slice: &[u8],
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         for (index, &byte) in slice.iter().enumerate() {
             match byte {

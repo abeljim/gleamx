@@ -118,17 +118,19 @@ entry allocas and open phis in `wip.rs`, ...).
   would `@intCast`.
 - `std.MultiArrayList(T)` → `Vec<T>` (same semantics, different memory layout).
 - `std.ArrayList(T)` → `Vec<T>`.
-- `std.array_hash_map.Auto(K, V)` with real keys → `indexmap::IndexMap<K, V>`
-  (insertion order, index access, `swap_remove`/`shift_remove` match Zig's
-  `swapRemove`/`orderedRemove`).
+- `std.array_hash_map.Auto(K, V)` with real keys → `crate::intern::IndexMap<K, V>`
+  (`indexmap::IndexMap` with the crate's fixed-seed hasher; insertion order,
+  index access, `swap_remove`/`shift_remove` match Zig's
+  `swapRemove`/`orderedRemove`). Construct with `default()`, not `new()`.
 - `std.array_hash_map.Auto(void, void)` used with `getOrPutAdapted` (interning
   where the key lives in side tables) → `crate::intern::InternMap`, a thin
   wrapper over `hashbrown::HashTable<u32>` whose callers pass a hash and an
   equality closure over the index. Its index order is insertion order, exactly
   like the Zig map. Hash values never affect output; any deterministic hasher is
   fine.
-- `std.AutoHashMapUnmanaged` → `std::collections::HashMap` (only where its
-  iteration order is never observed; otherwise `IndexMap`).
+- `std.AutoHashMapUnmanaged` → `crate::intern::HashMap` (`std`'s `HashMap`
+  with the same hasher; only where its iteration order is never observed;
+  otherwise `IndexMap`).
 - `std.math.big.Limb` storage → `Vec<u64>` (always 64-bit limbs, independent of
   host pointer width). Big-int formatting and arithmetic via `num-bigint`.
 - `Allocator.Error!T` → `T`. The port is infallible on allocation, like the rest
@@ -139,8 +141,10 @@ entry allocas and open phis in `wip.rs`, ...).
   name.
 - `*Builder` / `*const Builder` parameters → `&mut Builder` / `&Builder`.
   `WipFunction` holds `builder: &'a mut Builder`.
-- `std.Io.Writer` → `&mut dyn std::fmt::Write` (or a generic `W: fmt::Write`);
-  `Writer.Error` → `std::fmt::Error`. Zig custom formatters (`fmt(...)` returning
+- `std.Io.Writer` → a generic `w: &mut W` with `W: std::fmt::Write + ?Sized`
+  (so `print` and every `format` fn are compiled for the caller's writer, and
+  still accept a `&mut dyn std::fmt::Write`); `Writer.Error` →
+  `std::fmt::Error`. Zig custom formatters (`fmt(...)` returning
   a `std.fmt.Alt`/formatter struct) → small structs implementing
   `std::fmt::Display`. Text output must be byte-identical to Zig's.
 - `assert(...)` → `assert!(...)` (always checked). `unreachable` →
@@ -247,9 +251,13 @@ General:
   `nextMut` returns the raw `&mut [u32]` words, since `[u32]` cannot be viewed
   as `[T]` without `unsafe`. Likewise fns that return `[]const T` views of an
   extra array (`Type.functionParameters`, `Type.structFields`,
-  `Attributes.slice`, ...) return `Vec<T>`.
-- Interning hashes use `crate::intern::hash_of` (64-bit SipHash) instead of
-  truncated Wyhash. Distinct metadata nodes added with
+  `Attributes.slice`, ...) return `Vec<T>`. Hot loops use the Rust-only
+  `next_into(len, ..., &mut buffer)` instead, which refills a buffer the loop
+  reuses (`toBitcode`'s function block loop).
+- Every hash map hashes with `crate::intern::FastHashBuilder` (foldhash with
+  its fixed seed) instead of Zig's Wyhash/`AutoContext` hashes, and interning
+  hashes use `crate::intern::hash_of` (64-bit foldhash) instead of truncated
+  Wyhash. Hash values never reach the output. Distinct metadata nodes added with
   `metadata_map.entries.addOneAssumeCapacity()` are never findable by lookup
   (in Zig their stored hash is undefined).
 - Formatters: Zig format data holding a mutable `*Builder` (constants,
@@ -267,6 +275,12 @@ General:
 
 Per region:
 
+- `bitcode_writer.rs`: the word buffer grows with `std.ArrayList`'s policy
+  (`growCapacity`: +50% plus a cache line of words, through the private
+  `append`/`ensure_unused_capacity`) instead of `Vec`'s doubling, so its
+  capacity and the peak memory of `toBitcode` follow upstream's. `writeBits`
+  handles a write that does not complete a word inline and leaves the rest
+  of upstream's body to `write_bits_slow`.
 - `bitcode_writer.rs`: `writeBits`/`writeVbr` take `u64` (all callers pass at
   most 64 bits; zero-extension is Zig's widening to `BufType`), and
   `BufType`/`bufValue` are `PackedField::to_packed`. `fixed_runtime: type` is
@@ -276,9 +290,14 @@ Per region:
   `block.bitcode.write_bits`. `abbrevId` is the compile-time
   `BlockAbbrev::ABBREV_ID`. The `get(param: anytype)` adapters are the
   `Adapter` trait (one method per adapted type, identity defaults), and each
-  record field type knows its adapter method via `AbbrevValue`. The writer's
-  `ids` (a gleamx fix) renumber the values of a runtime width type; Zig's
-  `id(value: anytype)` is `id<T: WidthValue>`, and `writeAbbrevAdapted`'s
+  record field type knows its adapter method via `AbbrevValue`.
+  `writeAbbrevAdapted` is generic over the adapter (`anytype` upstream), and
+  its `inline for` over the record's fields is `Abbrev::visit_fields`, which
+  calls an `AbbrevFieldVisitor` with each field, statically typed, in
+  declaration order; each field takes the next non-literal op, exactly as
+  upstream's loop over `ops` assigns them. The writer's `ids` (a gleamx fix)
+  renumber the values of a runtime width type; Zig's `id(value: anytype)` is
+  `id<T: WidthValue>`, and `writeAbbrevAdapted`'s
   `self.bitcode.id(adapter.get(param))` wraps the caller's adapter in
   `WriterIdAdapter`, which renumbers `Type`s through the new
   `Adapter::type_` (identity by default, so `Type` is adapted rather than in
@@ -345,6 +364,16 @@ Per region:
   would differ), ties, overflow and subnormals of every format come from
   `scripts/zig-probes/fp_const_f128.zig`, checked in as
   `fp_const_f128.expected`.
+- `constant.rs`: `intConst`/`intValue`'s `value: anytype` is
+  `impl Into<IntConstValue>`: a Rust integer becomes `IntConstValue::Small`
+  (sign and `u128` magnitude, the stack-allocated `big.int.Mutable` of
+  upstream), a `BigInt`/`BigUint` becomes `IntConstValue::Big`. Small values
+  are canonicalized in `u128` arithmetic by the Rust-only
+  `small_int_const_assume_capacity` (no heap allocation); big ones by
+  `bigIntConstAssumeCapacity` with `num-bigint`. Both then intern the
+  canonical limbs through the Rust-only `int_limbs_const_assume_capacity`, the
+  lookup-and-append half of `bigIntConstAssumeCapacity`, so both paths store
+  and find the same constants. A test checks the two canonicalizations agree.
 - Reference values for the phase 2 type/constant/global tests come from
   `scripts/zig-probes/types_constants_globals.zig`; its output is checked in as
   `types_constants_globals.expected` and compared section by section.
@@ -407,6 +436,32 @@ Phase 2, textual IR output (`print.rs` and the `format` fns):
   Metadata nodes are still numbered (`refUnwrapped`) in upstream's order, so
   the text is identical. The body of the loop over the formatter's map is the
   private helper `print_metadata_map_entry`.
+- `w.print("lit{f}lit{d}", .{ a, b })` in `print` and the `format` fns is
+  `put!(w; "lit", a, "lit", b)` (`print.rs`): the format string split at its
+  placeholders, each piece written in order through the crate-private
+  `FormatTo` trait, which every formatter implements with the body of its
+  `Display` impl and integers implement with `itoa` (`write_int`). This skips
+  `core::fmt`'s runtime argument handling (Zig's format strings are comptime).
+  `write!` remains where a placeholder has a format spec (`{x:02X}`) and in
+  cold code. A formatter argument is now built just before it is written
+  instead of before the whole call; building one never writes, and the
+  metadata formatters still number nodes in upstream's order.
+- `Metadata.Formatter.map` is a `crate::intern::ArraySet` (keys in
+  insertion order plus a table of `u32` indices, the layout of Zig's array
+  hash map) instead of an `IndexMap`, which stores a 64-bit hash per entry
+  and a `usize` per slot. It holds every numbered node (231,000 in the
+  benchmark module), so this cuts `print`'s peak memory and cache misses.
+  Its key (`MetadataFormatterMapKey`) holds `Metadata` and the
+  `Metadata.Optional` fields of a location as their packed 32-bit words, as
+  Zig stores them (20 bytes instead of 28).
+- `Metadata.Formatter.specialized` takes its fields as an array (generic over
+  its length, like upstream's comptime argument struct), resolves them into a
+  stack array of that length, and writes each `name ++ ": "` prefix as the
+  name and `": "` (`MetadataFormatterPrefix`).
+- `printEscapedString` writes each run of bytes it prints as is with one
+  `write_str`; `Type.format` finds the names of the predefined types by index
+  (`Type::NAMED` is in index order, checked by a test); integer constants
+  whose magnitude fits in one limb print without a `BigInt`.
 - `print` clones each `Function` before printing it (upstream copies the
   struct, whose slices still point into the builder); value formatting needs
   `&mut Builder` while the instructions are read. Printing never changes a
@@ -451,6 +506,13 @@ Phase 2, `bitcode.rs` (`toBitcode`):
 - The loops over variables and functions that write GLOBALVAR and FUNCTION
   records iterate by index: a global's partition (a gleamx fix) interns a
   strtab string, which needs `&mut Builder` inside the loop.
+- `value_and_type_operands` fills a buffer the function block loop reuses,
+  and the loop keeps `forward_types` and the call argument, GEP index and phi
+  incoming buffers across instructions. Its forward-reference filter skips
+  constant operands, whose ids are below `firstInstr`, without computing
+  their id. `writeCallRecord` and `value_and_type_operands` count the fixed
+  call parameters with the Rust-only `Type::function_parameters_len`
+  (upstream's `functionParameters(...).len`, without copying them).
 - `std.math.big.int.Const.toInt` and `writeTwosComplement` (with its
   `fitsInTwosComp` assertion) are reimplemented over the `u64` limbs; the
   `std.dwarf.ATE`/`TAG` values are inlined.

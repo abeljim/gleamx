@@ -5,7 +5,7 @@
 
 use super::*;
 
-use indexmap::IndexMap;
+use crate::intern::IndexMap;
 
 /// `DataLayout`: a parsed LLVM data layout string.
 #[derive(Clone, PartialEq, Eq, Debug)]

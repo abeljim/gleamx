@@ -582,8 +582,10 @@ version = "1.13.0"
 dependencies = [
  "cc",
  "criterion",
+ "foldhash",
  "hashbrown 0.15.3",
  "indexmap",
+ "itoa",
  "num-bigint",
  "pretty_assertions",
  "proptest",

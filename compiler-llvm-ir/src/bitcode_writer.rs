@@ -187,11 +187,25 @@ impl BitcodeWriter {
     /// Like upstream, bits of `value` above `bits` are not masked off; they
     /// spill into the bit buffer. Callers never pass such values.
     // zig: bitcode_writer.zig:53 writeBits
+    #[inline]
     pub fn write_bits(&mut self, value: u64, bits: u16) {
         if bits == 0 {
             return;
         }
+        // Fast path: the bits fit in the bit buffer without completing a
+        // word. This is what upstream's body does in that case (with an
+        // empty buffer, `bit_buffer` is 0, so `|=` is its assignment).
+        if (self.bit_count as u16) + bits < 32 {
+            self.bit_buffer |= (value as u32) << self.bit_count;
+            self.bit_count += bits as u8;
+            return;
+        }
+        self.write_bits_slow(value, bits);
+    }
 
+    /// The rest of `writeBits`, for writes that complete at least one word.
+    #[inline(never)]
+    fn write_bits_slow(&mut self, value: u64, bits: u16) {
         let mut in_buffer = value;
         let mut in_bits = bits;
 
@@ -209,13 +223,13 @@ impl BitcodeWriter {
             if self.bit_count != 0 {
                 return;
             }
-            self.buffer.push(self.bit_buffer);
+            self.append(self.bit_buffer);
             self.bit_buffer = 0;
         }
 
         // Write 32-bit chunks of input bits
         while in_bits >= 32 {
-            self.buffer.push(in_buffer as u32);
+            self.append(in_buffer as u32);
 
             in_buffer >>= 31;
             in_buffer >>= 1;
@@ -232,6 +246,7 @@ impl BitcodeWriter {
     /// `writeVbr`: variable bit rate encoding in chunks of `vbr_bits` bits,
     /// the top bit of each chunk flagging a continuation.
     // zig: bitcode_writer.zig:91 writeVbr
+    #[inline]
     pub fn write_vbr(&mut self, value: u64, vbr_bits: u16) {
         assert!(vbr_bits > 1);
 
@@ -287,7 +302,7 @@ impl BitcodeWriter {
     // zig: bitcode_writer.zig:142 writeBlob
     pub fn write_blob(&mut self, blob: &[u8]) {
         let blob_word_size = blob.len().next_multiple_of(4);
-        self.buffer.reserve(blob_word_size + 1);
+        self.ensure_unused_capacity(blob_word_size + 1);
         self.align_to_32();
 
         for chunk in blob.chunks(4) {
@@ -304,9 +319,33 @@ impl BitcodeWriter {
             return;
         }
 
-        self.buffer.push(self.bit_buffer);
+        self.append(self.bit_buffer);
         self.bit_buffer = 0;
         self.bit_count = 0;
+    }
+
+    /// `buffer.append(word)`.
+    fn append(&mut self, word: u32) {
+        self.ensure_unused_capacity(1);
+        self.buffer.push(word);
+    }
+
+    /// `buffer.ensureUnusedCapacity(additional)` with `std.ArrayList`'s
+    /// growth (`growCapacity`: add half the capacity plus a cache line of
+    /// items until it fits) instead of `Vec`'s doubling, so the buffer's
+    /// capacity, and the peak memory, follow upstream's.
+    fn ensure_unused_capacity(&mut self, additional: usize) {
+        /// `init_capacity`: `@max(1, std.atomic.cache_line / @sizeOf(u32))`.
+        const INIT_CAPACITY: usize = 64 / std::mem::size_of::<u32>();
+        let minimum = self.buffer.len() + additional;
+        let mut capacity = self.buffer.capacity();
+        if capacity >= minimum {
+            return;
+        }
+        while capacity < minimum {
+            capacity = capacity.saturating_add(capacity / 2 + INIT_CAPACITY);
+        }
+        self.buffer.reserve_exact(capacity - self.buffer.len());
     }
 
     /// `enterTopBlock`.
@@ -355,8 +394,16 @@ pub trait Abbrev {
     const OPS: &'static [AbbrevOp];
     /// The number of fields (`field_names.len`).
     const FIELD_COUNT: usize;
-    /// The field at `index` in declaration order.
-    fn field(&self, index: usize) -> &dyn AbbrevField;
+    /// Zig's `inline for` over the fields: calls `visitor` with each field in
+    /// declaration order.
+    fn visit_fields<V: AbbrevFieldVisitor>(&self, visitor: &mut V);
+}
+
+/// The body of an `inline for` over an abbreviation's fields (see
+/// [`Abbrev::visit_fields`]); generic over the field type, like the Zig
+/// loop body is instantiated per field.
+pub trait AbbrevFieldVisitor {
+    fn visit<F: AbbrevField>(&mut self, field: &F);
 }
 
 /// An abbreviation that belongs to block `B`.
@@ -410,12 +457,12 @@ impl Adapter for IdentityAdapter {}
 /// renumbered (`toBitcode` leaves the `FunctionAttributes` ids empty, and the
 /// function block's adapter turns them into `u32`s anyway), and no adapter
 /// changes a `Type`, so this renumbers exactly the `Type` fields.
-struct WriterIdAdapter<'a> {
-    adapter: &'a dyn Adapter,
+struct WriterIdAdapter<'a, Ad: ?Sized> {
+    adapter: &'a Ad,
     bitcode: &'a BitcodeWriter,
 }
 
-impl Adapter for WriterIdAdapter<'_> {
+impl<Ad: Adapter + ?Sized> Adapter for WriterIdAdapter<'_, Ad> {
     fn type_(&self, ty: Type) -> u32 {
         self.bitcode.id(Type(self.adapter.type_(ty))).0
     }
@@ -445,7 +492,7 @@ impl Adapter for WriterIdAdapter<'_> {
 /// A scalar record field or array element: `bufValue(adapter.get(param))`.
 pub trait AbbrevValue: Copy {
     /// The integer written for this value.
-    fn adapt(self, adapter: &dyn Adapter) -> u64;
+    fn adapt<Ad: Adapter + ?Sized>(self, adapter: &Ad) -> u64;
     /// `slice` viewed as bytes, for a `blob` op. Only `u8` has a byte view.
     fn slice_as_bytes(slice: &[Self]) -> Option<&[u8]> {
         let _ = slice;
@@ -454,7 +501,7 @@ pub trait AbbrevValue: Copy {
 }
 
 impl AbbrevValue for u8 {
-    fn adapt(self, _: &dyn Adapter) -> u64 {
+    fn adapt<Ad: Adapter + ?Sized>(self, _: &Ad) -> u64 {
         self as u64
     }
     fn slice_as_bytes(slice: &[Self]) -> Option<&[u8]> {
@@ -469,7 +516,7 @@ impl AbbrevValue for u8 {
 macro_rules! impl_abbrev_value_identity {
     ($($t:ty),* $(,)?) => {$(
         impl $crate::bitcode_writer::AbbrevValue for $t {
-            fn adapt(self, _: &dyn $crate::bitcode_writer::Adapter) -> u64 {
+            fn adapt<Ad: $crate::bitcode_writer::Adapter + ?Sized>(self, _: &Ad) -> u64 {
                 $crate::packed::PackedField::to_packed(self)
             }
         }
@@ -483,7 +530,7 @@ macro_rules! impl_abbrev_value_identity {
 macro_rules! impl_abbrev_field_scalar {
     ($($t:ty),* $(,)?) => {$(
         impl $crate::bitcode_writer::AbbrevField for $t {
-            fn scalar(&self, adapter: &dyn $crate::bitcode_writer::Adapter) -> u64 {
+            fn scalar<Ad: $crate::bitcode_writer::Adapter + ?Sized>(&self, adapter: &Ad) -> u64 {
                 $crate::bitcode_writer::AbbrevValue::adapt(*self, adapter)
             }
         }
@@ -494,7 +541,7 @@ impl_abbrev_field_scalar!(u8);
 impl_abbrev_value_identity!(bool, u16, u32, u64);
 
 impl AbbrevValue for usize {
-    fn adapt(self, _: &dyn Adapter) -> u64 {
+    fn adapt<Ad: Adapter + ?Sized>(self, _: &Ad) -> u64 {
         self as u64
     }
 }
@@ -503,7 +550,7 @@ impl_abbrev_field_scalar!(usize);
 macro_rules! impl_abbrev_value_adapted {
     ($($t:ty => $method:ident),* $(,)?) => {$(
         impl AbbrevValue for $t {
-            fn adapt(self, adapter: &dyn Adapter) -> u64 {
+            fn adapt<Ad: Adapter + ?Sized>(self, adapter: &Ad) -> u64 {
                 adapter.$method(self) as u64
             }
         }
@@ -529,7 +576,7 @@ impl_abbrev_value_adapted!(
 /// compile error in Zig and a panic here.
 pub trait AbbrevField {
     /// `adapter.get(param)` for a `fixed`, `fixed_runtime`, `vbr` or `char6` op.
-    fn scalar(&self, adapter: &dyn Adapter) -> u64 {
+    fn scalar<Ad: Adapter + ?Sized>(&self, adapter: &Ad) -> u64 {
         let _ = adapter;
         panic!("abbreviation op needs a scalar field")
     }
@@ -538,7 +585,7 @@ pub trait AbbrevField {
         panic!("abbreviation op needs a slice field")
     }
     /// `adapter.get(param[index])` for an array op.
-    fn element(&self, index: usize, adapter: &dyn Adapter) -> u64 {
+    fn element<Ad: Adapter + ?Sized>(&self, index: usize, adapter: &Ad) -> u64 {
         let _ = (index, adapter);
         panic!("abbreviation op needs a slice field")
     }
@@ -552,7 +599,7 @@ impl<T: AbbrevValue> AbbrevField for &[T] {
     fn slice_len(&self) -> usize {
         <[T]>::len(self)
     }
-    fn element(&self, index: usize, adapter: &dyn Adapter) -> u64 {
+    fn element<Ad: Adapter + ?Sized>(&self, index: usize, adapter: &Ad) -> u64 {
         self[index].adapt(adapter)
     }
     fn blob(&self) -> &[u8] {
@@ -655,9 +702,14 @@ impl<'a, B: Block> BlockWriter<'a, B> {
     /// `writeAbbrevAdapted`: writes the abbrev id, then each field with the
     /// next non-literal op. Literal ops are implied by the abbreviation and
     /// write nothing; once every field is written the remaining ops are
-    /// skipped.
+    /// skipped. Like upstream's `anytype` adapter and `inline for`, the
+    /// adapter and each field are statically typed.
     // zig: bitcode_writer.zig:240 writeAbbrevAdapted
-    pub fn write_abbrev_adapted<A: BlockAbbrev<B>>(&mut self, params: &A, adapter: &dyn Adapter) {
+    pub fn write_abbrev_adapted<A: BlockAbbrev<B>, Ad: Adapter + ?Sized>(
+        &mut self,
+        params: &A,
+        adapter: &Ad,
+    ) {
         self.bitcode
             .write_bits(Self::abbrev_id::<A>() as u64, Self::ABBREV_LEN as u16);
 
@@ -668,75 +720,128 @@ impl<'a, B: Block> BlockWriter<'a, B> {
             return;
         }
 
-        // gleamx fix: every value goes through `id`.
-        let scalar = |bitcode: &BitcodeWriter, param: &dyn AbbrevField| {
-            param.scalar(&WriterIdAdapter { adapter, bitcode })
-        };
-        let element = |bitcode: &BitcodeWriter, param: &dyn AbbrevField, index: usize| {
-            param.element(index, &WriterIdAdapter { adapter, bitcode })
-        };
+        /// The loop body: each field takes the next non-literal op.
+        struct WriteField<'w, 'a, Ad: ?Sized> {
+            bitcode: &'w mut BitcodeWriter,
+            adapter: &'a Ad,
+            ops: &'static [AbbrevOp],
+            op_index: usize,
+        }
 
-        let mut field_index: usize = 0;
-        for &ty in A::OPS {
-            let param = params.field(field_index);
-            match ty {
-                AbbrevOp::Literal(_) => continue,
-                AbbrevOp::Fixed(len) => {
-                    let value = scalar(self.bitcode, param);
-                    self.bitcode.write_bits(value, len)
-                }
-                AbbrevOp::FixedRuntime(width_ty) => {
-                    let width = self.bitcode.get_type_width(width_ty);
-                    let value = scalar(self.bitcode, param);
-                    self.bitcode.write_bits(value, width)
-                }
-                AbbrevOp::Vbr(len) => {
-                    let value = scalar(self.bitcode, param);
-                    self.bitcode.write_vbr(value, len)
-                }
-                AbbrevOp::Char6 => {
-                    let value = scalar(self.bitcode, param);
-                    self.bitcode.write_6bit_char(value as u8)
-                }
-                AbbrevOp::Blob => {
-                    self.bitcode.write_vbr(param.slice_len() as u64, 6);
-                    self.bitcode.write_blob(param.blob());
-                }
-                AbbrevOp::ArrayFixed(len) => {
-                    self.bitcode.write_vbr(param.slice_len() as u64, 6);
-                    for x in 0..param.slice_len() {
-                        let value = element(self.bitcode, param, x);
-                        self.bitcode.write_bits(value, len);
+        impl<Ad: Adapter + ?Sized> AbbrevFieldVisitor for WriteField<'_, '_, Ad> {
+            #[inline(always)]
+            fn visit<F: AbbrevField>(&mut self, param: &F) {
+                let adapter = self.adapter;
+                loop {
+                    let ty = self.ops[self.op_index];
+                    self.op_index += 1;
+                    match ty {
+                        AbbrevOp::Literal(_) => continue,
+                        AbbrevOp::Fixed(len) => self.bitcode.write_bits(
+                            param.scalar(&WriterIdAdapter {
+                                adapter,
+                                bitcode: &*self.bitcode,
+                            }),
+                            len,
+                        ),
+                        AbbrevOp::FixedRuntime(width_ty) => {
+                            let width = self.bitcode.get_type_width(width_ty);
+                            self.bitcode.write_bits(
+                                param.scalar(&WriterIdAdapter {
+                                    adapter,
+                                    bitcode: &*self.bitcode,
+                                }),
+                                width,
+                            )
+                        }
+                        AbbrevOp::Vbr(len) => self.bitcode.write_vbr(
+                            param.scalar(&WriterIdAdapter {
+                                adapter,
+                                bitcode: &*self.bitcode,
+                            }),
+                            len,
+                        ),
+                        AbbrevOp::Char6 => {
+                            self.bitcode.write_6bit_char(param.scalar(&WriterIdAdapter {
+                                adapter,
+                                bitcode: &*self.bitcode,
+                            }) as u8)
+                        }
+                        AbbrevOp::Blob => {
+                            self.bitcode.write_vbr(param.slice_len() as u64, 6);
+                            self.bitcode.write_blob(param.blob());
+                        }
+                        AbbrevOp::ArrayFixed(len) => {
+                            self.bitcode.write_vbr(param.slice_len() as u64, 6);
+                            for x in 0..param.slice_len() {
+                                self.bitcode.write_bits(
+                                    param.element(
+                                        x,
+                                        &WriterIdAdapter {
+                                            adapter,
+                                            bitcode: &*self.bitcode,
+                                        },
+                                    ),
+                                    len,
+                                );
+                            }
+                        }
+                        AbbrevOp::ArrayFixedRuntime(width_ty) => {
+                            self.bitcode.write_vbr(param.slice_len() as u64, 6);
+                            for x in 0..param.slice_len() {
+                                let width = self.bitcode.get_type_width(width_ty);
+                                self.bitcode.write_bits(
+                                    param.element(
+                                        x,
+                                        &WriterIdAdapter {
+                                            adapter,
+                                            bitcode: &*self.bitcode,
+                                        },
+                                    ),
+                                    width,
+                                );
+                            }
+                        }
+                        AbbrevOp::ArrayVbr(len) => {
+                            self.bitcode.write_vbr(param.slice_len() as u64, 6);
+                            for x in 0..param.slice_len() {
+                                self.bitcode.write_vbr(
+                                    param.element(
+                                        x,
+                                        &WriterIdAdapter {
+                                            adapter,
+                                            bitcode: &*self.bitcode,
+                                        },
+                                    ),
+                                    len,
+                                );
+                            }
+                        }
+                        AbbrevOp::ArrayChar6 => {
+                            self.bitcode.write_vbr(param.slice_len() as u64, 6);
+                            for x in 0..param.slice_len() {
+                                self.bitcode.write_6bit_char(param.element(
+                                    x,
+                                    &WriterIdAdapter {
+                                        adapter,
+                                        bitcode: &*self.bitcode,
+                                    },
+                                )
+                                    as u8);
+                            }
+                        }
                     }
+                    return;
                 }
-                AbbrevOp::ArrayFixedRuntime(width_ty) => {
-                    self.bitcode.write_vbr(param.slice_len() as u64, 6);
-                    for x in 0..param.slice_len() {
-                        let width = self.bitcode.get_type_width(width_ty);
-                        let value = element(self.bitcode, param, x);
-                        self.bitcode.write_bits(value, width);
-                    }
-                }
-                AbbrevOp::ArrayVbr(len) => {
-                    self.bitcode.write_vbr(param.slice_len() as u64, 6);
-                    for x in 0..param.slice_len() {
-                        let value = element(self.bitcode, param, x);
-                        self.bitcode.write_vbr(value, len);
-                    }
-                }
-                AbbrevOp::ArrayChar6 => {
-                    self.bitcode.write_vbr(param.slice_len() as u64, 6);
-                    for x in 0..param.slice_len() {
-                        let value = element(self.bitcode, param, x);
-                        self.bitcode.write_6bit_char(value as u8);
-                    }
-                }
-            }
-            field_index += 1;
-            if field_index == field_count {
-                break;
             }
         }
+
+        params.visit_fields(&mut WriteField {
+            bitcode: &mut *self.bitcode,
+            adapter,
+            ops: A::OPS,
+            op_index: 0,
+        });
     }
 
     /// `defineAbbrev`: a DEFINE_ABBREV record for `ops`.
@@ -899,9 +1004,10 @@ macro_rules! abbrev {
             const OPS: &'static [$crate::bitcode_writer::AbbrevOp] = &[$($op),*];
             const FIELD_COUNT: usize = { let names: &[&str] = &[$(stringify!($field)),*]; names.len() };
 
-            fn field(&self, index: usize) -> &dyn $crate::bitcode_writer::AbbrevField {
-                let fields: &[&dyn $crate::bitcode_writer::AbbrevField] = &[$(&self.$field),*];
-                fields[index]
+            #[allow(unused_variables)]
+            #[inline]
+            fn visit_fields<V: $crate::bitcode_writer::AbbrevFieldVisitor>(&self, visitor: &mut V) {
+                $(visitor.visit(&self.$field);)*
             }
         }
     };

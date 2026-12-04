@@ -5,7 +5,7 @@
 
 use super::*;
 
-use indexmap::IndexMap;
+use crate::intern::IndexMap;
 
 /// `Attribute = union(Kind)`: an LLVM attribute with its payload.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -406,9 +406,9 @@ impl AttributeIndex {
 
     /// `format`: writes the attribute in LLVM assembly syntax.
     // zig: Builder.zig:2002 format
-    pub fn format(
+    pub fn format<W: std::fmt::Write + ?Sized>(
         data: AttributeIndexFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         let attribute = data.attribute_index.to_attribute(data.builder);
         // `@tagName(attribute)`.
@@ -490,7 +490,7 @@ impl AttributeIndex {
             | Attribute::NocfCheck
             | Attribute::Shadowcallstack
             | Attribute::Mustprogress
-            | Attribute::Nocreateundeforpoison => write!(w, " {tag_name}"),
+            | Attribute::Nocreateundeforpoison => put!(w; " ", tag_name),
             // gleamx fix: the `nooutline` enum attribute is LLVM 23's; LLVM 22
             // spells it as the string attribute "nooutline" (which LLVM 23
             // upgrades to the enum), so it is printed, like other string
@@ -506,16 +506,14 @@ impl AttributeIndex {
             | Attribute::Preallocated(ty)
             | Attribute::Inalloca(ty)
             | Attribute::Sret(ty)
-            | Attribute::Elementtype(ty) => write!(
-                w,
-                " {tag_name}({})",
-                ty.fmt(data.builder, TypeFormatDataMode::Percent)
-            ),
+            | Attribute::Elementtype(ty) => {
+                put!(w; " ", tag_name, "(", ty.fmt(data.builder, TypeFormatDataMode::Percent), ")")
+            }
             Attribute::Align(alignment) => {
-                write!(w, "{}", alignment.resolve(data.builder).fmt(b" "))
+                put!(w; alignment.resolve(data.builder).fmt(b" "))
             }
             Attribute::Dereferenceable(size) | Attribute::DereferenceableOrNull(size) => {
-                write!(w, " {tag_name}({size})")
+                put!(w; " ", tag_name, "(", size, ")")
             }
             // gleamx fix: printed like LLVM's operator<<(CaptureInfo). When `ret:` is
             // missing, LLVM's parser gives `ret` the other components, so `ret:` must
@@ -524,7 +522,7 @@ impl AttributeIndex {
             // `ret: none`, so `captures(address)` with `ret = none` read back with
             // `ret = address`.
             Attribute::Captures(captures) => {
-                write!(w, " {tag_name}(")?;
+                put!(w; " ", tag_name, "(")?;
                 let same = captures.other.to_llvm() == captures.ret.to_llvm();
                 let print_other = captures.other != AttributeCapturesComponents::NONE || same;
                 if print_other {
@@ -540,7 +538,7 @@ impl AttributeIndex {
                 w.write_char(')')
             }
             Attribute::Nofpclass(fpclass) => {
-                write!(w, " {tag_name}(")?;
+                put!(w; " ", tag_name, "(")?;
                 let mut any = false;
                 let mut remaining = fpclass.to_bits();
                 for &(decl_name, decl) in AttributeFpClass::DECLS {
@@ -560,44 +558,49 @@ impl AttributeIndex {
                 w.write_char(')')
             }
             Attribute::Alignstack(alignment) => {
-                write!(w, " {tag_name}")?;
+                put!(w; " ", tag_name)?;
                 let Some(alignment_bytes) = alignment.resolve(data.builder).to_byte_units() else {
                     return Ok(());
                 };
                 if data.flags.pound {
-                    write!(w, "={alignment_bytes}")
+                    put!(w; "=", alignment_bytes)
                 } else {
-                    write!(w, "({alignment_bytes})")
+                    put!(w; "(", alignment_bytes, ")")
                 }
             }
             // gleamx fix: `initializes((lo, hi), ...)`, as LLVM 22 prints it.
             Attribute::Initializes(initializes) => {
-                write!(w, " {tag_name}(")?;
+                put!(w; " ", tag_name, "(")?;
                 for index in 0..initializes.len(data.builder) {
                     if index > 0 {
                         w.write_str(", ")?;
                     }
                     let [lower, upper] = initializes.get(index, data.builder);
-                    write!(w, "({lower}, {upper})")?;
+                    put!(w; "(", lower, ", ", upper, ")")?;
                 }
                 w.write_char(')')
             }
             // gleamx fix: LLVM 22's dead_on_return has no argument.
-            Attribute::DeadOnReturn(_) => write!(w, " {tag_name}"),
+            Attribute::DeadOnReturn(_) => put!(w; " ", tag_name),
             // gleamx fix: `range(<ty> <lower>, <upper>)`.
             Attribute::Range(range) => {
                 let lower = Attribute::range_bound(range[0], data.builder);
                 let upper = Attribute::range_bound(range[1], data.builder);
-                write!(
-                    w,
-                    " {tag_name}({} {}, {})",
+                put!(
+                    w;
+                    " ",
+                    tag_name,
+                    "(",
                     lower.type_.fmt(data.builder, TypeFormatDataMode::Percent),
+                    " ",
                     lower.to_big_int(),
+                    ", ",
                     upper.to_big_int(),
+                    ")",
                 )
             }
             Attribute::Allockind(allockind) => {
-                write!(w, " {tag_name}(\"")?;
+                put!(w; " ", tag_name, "(\"")?;
                 let mut any = false;
                 let fields = [
                     allockind.alloc,
@@ -622,14 +625,14 @@ impl AttributeIndex {
                 w.write_str("\")")
             }
             Attribute::Allocsize(allocsize) => {
-                write!(w, " {tag_name}({}", allocsize.elem_size)?;
+                put!(w; " ", tag_name, "(", allocsize.elem_size)?;
                 if allocsize.num_elems != AttributeAllocSize::NONE {
-                    write!(w, ",{}", allocsize.num_elems)?;
+                    put!(w; ",", allocsize.num_elems)?;
                 }
                 w.write_char(')')
             }
             Attribute::Memory(memory) => {
-                write!(w, " {tag_name}(")?;
+                put!(w; " ", tag_name, "(")?;
                 let mut any = memory.other != AttributeMemoryEffect::None
                     || (memory.argmem == AttributeMemoryEffect::None
                         && memory.inaccessiblemem == AttributeMemoryEffect::None);
@@ -644,7 +647,7 @@ impl AttributeIndex {
                         if any {
                             w.write_str(", ")?;
                         }
-                        write!(w, "{kind}: {}", effect.name())?;
+                        put!(w; kind, ": ", effect.name())?;
                         any = true;
                     }
                 }
@@ -652,24 +655,28 @@ impl AttributeIndex {
             }
             Attribute::Uwtable(uwtable) => {
                 if uwtable != AttributeUwTable::None {
-                    write!(w, " {tag_name}")?;
+                    put!(w; " ", tag_name)?;
                     if uwtable != AttributeUwTable::DEFAULT {
-                        write!(w, "({})", uwtable.name())?;
+                        put!(w; "(", uwtable.name(), ")")?;
                     }
                 }
                 Ok(())
             }
-            Attribute::VscaleRange(vscale_range) => write!(
-                w,
-                " {tag_name}({},{})",
+            Attribute::VscaleRange(vscale_range) => put!(
+                w;
+                " ",
+                tag_name,
+                "(",
                 vscale_range.min.to_byte_units().unwrap(),
+                ",",
                 vscale_range.max.to_byte_units().unwrap_or(0),
+                ")",
             ),
             Attribute::String(string_attr) => {
                 if data.flags.quote {
-                    write!(w, " {}", string_attr.kind.fmt_q(data.builder))?;
+                    put!(w; " ", string_attr.kind.fmt_q(data.builder))?;
                     if string_attr.value != String::EMPTY {
-                        write!(w, "={}", string_attr.value.fmt_q(data.builder))?;
+                        put!(w; "=", string_attr.value.fmt_q(data.builder))?;
                     }
                 }
                 Ok(())
@@ -1348,7 +1355,7 @@ impl AttributeCapturesComponents {
 
     /// gleamx fix: LLVM's operator<<(CaptureComponents).
     // zig: reference/Builder.zig:2615 format (gleamx fix)
-    pub(crate) fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> std::fmt::Result {
         if self == AttributeCapturesComponents::NONE {
             return w.write_str("none");
         }
@@ -1788,9 +1795,9 @@ impl Attributes {
     }
 
     // zig: Builder.zig:2641 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: AttributesFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         for attribute_index in data.attributes.slice(data.builder) {
             AttributeIndex::format(
@@ -1864,7 +1871,10 @@ impl FunctionAttributes {
         wip.maps.reserve_exact(attributes_slice.len());
         for attributes in attributes_slice {
             let attribute_slice = attributes.slice(builder);
-            let mut map = FunctionAttributesWipMap::with_capacity(attribute_slice.len());
+            let mut map = FunctionAttributesWipMap::with_capacity_and_hasher(
+                attribute_slice.len(),
+                Default::default(),
+            );
             for attribute in attributes.slice(builder) {
                 let previous = map.insert(attribute.get_kind(builder), attribute);
                 assert!(previous.is_none());

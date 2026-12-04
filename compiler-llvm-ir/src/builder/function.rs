@@ -5,7 +5,7 @@
 
 use super::*;
 
-use std::collections::HashMap;
+use crate::intern::HashMap;
 
 use crate::intern::{ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord};
 
@@ -52,7 +52,7 @@ impl Function {
             names: Vec::new(),
             value_indices: Vec::new(),
             strip,
-            debug_locations: HashMap::new(),
+            debug_locations: HashMap::default(),
             debug_values: Vec::new(),
             extra: Vec::new(),
         }
@@ -934,9 +934,9 @@ impl FunctionInstructionIndex {
     }
 
     // zig: Builder.zig:6123 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: &FunctionInstructionIndexFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         let mut builder_ref = data.builder.borrow_mut();
         let builder: &mut Builder = &mut builder_ref;
@@ -954,11 +954,13 @@ impl FunctionInstructionIndex {
         }
         if data.flags.percent {
             let ty = data.instruction.type_of(data.function, builder);
-            write!(w, "{} ", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+            Type::format(ty.fmt(builder, TypeFormatDataMode::Percent), w)?;
+            w.write_char(' ')?;
         }
         assert!(data.instruction != FunctionInstructionIndex::NONE);
         let name = data.instruction.name(data.function.ptr_const(builder));
-        write!(w, "%{}", name.fmt(builder))
+        w.write_char('%')?;
+        String::format(name.fmt(builder), w)
     }
 
     // zig: Builder.zig:6141 fmt
@@ -1301,7 +1303,7 @@ impl Function {
     pub fn deinit(&mut self) {
         self.extra = Vec::new();
         self.debug_values = Vec::new();
-        self.debug_locations = HashMap::new();
+        self.debug_locations = HashMap::default();
         self.value_indices = Vec::new();
         self.names = Vec::new();
         self.instructions = Vec::new();
@@ -1362,6 +1364,19 @@ impl FunctionExtraDataTrail {
         let items = trail.next(len, &function.extra);
         self.index = trail.index;
         items
+    }
+
+    /// [`FunctionExtraDataTrail::next`] into a reused buffer (see
+    /// [`ExtraDataTrail::next_into`]).
+    pub(crate) fn next_into<T: ExtraWord>(
+        &mut self,
+        len: u32,
+        function: &Function,
+        out: &mut Vec<T>,
+    ) {
+        let mut trail = ExtraDataTrail { index: self.index };
+        trail.next_into(len, &function.extra, out);
+        self.index = trail.index;
     }
 }
 

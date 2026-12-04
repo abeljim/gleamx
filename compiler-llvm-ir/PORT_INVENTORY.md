@@ -90,46 +90,46 @@ Roc and gleamx hunks in upstream items, by reference line:
 
 | File | Line | Zig item | Rust marker | Rust item |
 |---|---|---|---|---|
-| `reference/Builder.zig` | 43 | `dwarf_source_language` | `src/builder/mod.rs:61` |  |
-| `reference/Builder.zig` | 75 | `print_global_slots` | `src/builder/mod.rs:94` |  |
-| `reference/Builder.zig` | 79 | `comdats` | `src/builder/mod.rs:99` |  |
+| `reference/Builder.zig` | 43 | `dwarf_source_language` | `src/builder/mod.rs:57` |  |
+| `reference/Builder.zig` | 75 | `print_global_slots` | `src/builder/mod.rs:90` |  |
+| `reference/Builder.zig` | 79 | `comdats` | `src/builder/mod.rs:95` |  |
 | `reference/Builder.zig` | 119 | `Options.triple` | `src/builder/target.rs:25` |  |
 | `reference/Builder.zig` | 121 | `Options.data_layout` | `src/builder/target.rs:29` |  |
 | `reference/Builder.zig` | 124 | `Options.dwarf_source_language` | `src/builder/target.rs:34` |  |
-| `reference/Builder.zig` | 3855 | `Variable.comdat` | `src/builder/global.rs:1211` |  |
+| `reference/Builder.zig` | 3855 | `Variable.comdat` | `src/builder/global.rs:1218` |  |
 | `reference/Builder.zig` | 3989 | `Intrinsic.lifetime.start` | `src/builder/intrinsic.rs:38` |  |
 | `reference/Builder.zig` | 3990 | `Intrinsic.lifetime.end` | `src/builder/intrinsic.rs:40` |  |
 | `reference/Builder.zig` | 4360 | `signatures.lifetime.start` | `src/builder/intrinsic.rs:494` |  |
 | `reference/Builder.zig` | 4367 | `signatures.lifetime.end` | `src/builder/intrinsic.rs:502` |  |
 | `reference/Builder.zig` | 5556 | `Function.comdat` | `src/builder/function.rs:23` |  |
-| `reference/Builder.zig` | 6725 | `WipFunction.entry_allocas` | `src/builder/wip.rs:36` |  |
-| `reference/Builder.zig` | 6728 | `WipFunction.abandoned_extra_len` | `src/builder/wip.rs:41` |  |
-| `reference/Builder.zig` | 7087 | `shuffleVector` | `src/builder/wip.rs:649` |  |
-| `reference/Builder.zig` | 7666 | `call` | `src/builder/wip.rs:1319` |  |
-| `reference/Builder.zig` | 7679 | `callInner` | `src/builder/wip.rs:1336` |  |
-| `reference/Builder.zig` | 7745 | `callIntrinsic` | `src/builder/wip.rs:1424` |  |
-| `reference/Builder.zig` | 7772 | `callIntrinsicAssumeCold` | `src/builder/wip.rs:1458` |  |
-| `reference/Builder.zig` | 8015 | `finish` | `src/builder/wip.rs:1832` |  |
-| `reference/Builder.zig` | 8102 | `finish` | `src/builder/wip.rs:1862` |  |
-| `reference/Builder.zig` | 8551 | `deinit` | `src/builder/wip.rs:2287` |  |
-| `reference/Builder.zig` | 8692 | `addInst` | `src/builder/wip.rs:2430` |  |
-| `reference/Builder.zig` | 8810 | `extraData` | `src/builder/wip.rs:2504` | `WipFunction::extra_data` |
-| `reference/Builder.zig` | 10530 | `init` | `src/builder/mod.rs:141` |  |
-| `reference/Builder.zig` | 10571 | `init` | `src/builder/mod.rs:185` |  |
-| `reference/Builder.zig` | 10602 | `init` | `src/builder/mod.rs:215` |  |
-| `reference/Builder.zig` | 10613 | `init` | `src/builder/mod.rs:231` |  |
-| `reference/Builder.zig` | 10683 | `clearAndFree` | `src/builder/mod.rs:317` |  |
-| `reference/Builder.zig` | 10764 | `finishModuleAsm` | `src/builder/mod.rs:358` |  |
-| `reference/Builder.zig` | 11267 | `nanConst` | `src/builder/constant.rs:1288` |  |
-| `reference/Builder.zig` | 11637 | `print` | `src/builder/print.rs:139` |  |
-| `reference/Builder.zig` | 11681 | `print` | `src/builder/print.rs:209` |  |
-| `reference/Builder.zig` | 11792 | `print` | `src/builder/print.rs:375` |  |
-| `reference/Builder.zig` | 12371 | `print` | `src/builder/print.rs:1134` |  |
-| `reference/Builder.zig` | 16209 | `toBitcode` | `src/builder/bitcode.rs:1583` |  |
-| `reference/Builder.zig` | 16273 | `toBitcode` | `src/builder/bitcode.rs:1662` |  |
-| `reference/Builder.zig` | 16328 | `toBitcode` | `src/builder/bitcode.rs:1728` |  |
-| `reference/Builder.zig` | 16799 | `toBitcode` | `src/builder/bitcode.rs:2301` |  |
-| `reference/Builder.zig` | 17779 | `toBitcode` | `src/builder/bitcode.rs:3625` |  |
+| `reference/Builder.zig` | 6725 | `WipFunction.entry_allocas` | `src/builder/wip.rs:35` |  |
+| `reference/Builder.zig` | 6728 | `WipFunction.abandoned_extra_len` | `src/builder/wip.rs:40` |  |
+| `reference/Builder.zig` | 7087 | `shuffleVector` | `src/builder/wip.rs:648` |  |
+| `reference/Builder.zig` | 7666 | `call` | `src/builder/wip.rs:1318` |  |
+| `reference/Builder.zig` | 7679 | `callInner` | `src/builder/wip.rs:1335` |  |
+| `reference/Builder.zig` | 7745 | `callIntrinsic` | `src/builder/wip.rs:1423` |  |
+| `reference/Builder.zig` | 7772 | `callIntrinsicAssumeCold` | `src/builder/wip.rs:1457` |  |
+| `reference/Builder.zig` | 8015 | `finish` | `src/builder/wip.rs:1831` |  |
+| `reference/Builder.zig` | 8102 | `finish` | `src/builder/wip.rs:1861` |  |
+| `reference/Builder.zig` | 8551 | `deinit` | `src/builder/wip.rs:2286` |  |
+| `reference/Builder.zig` | 8692 | `addInst` | `src/builder/wip.rs:2429` |  |
+| `reference/Builder.zig` | 8810 | `extraData` | `src/builder/wip.rs:2503` | `WipFunction::extra_data` |
+| `reference/Builder.zig` | 10530 | `init` | `src/builder/mod.rs:137` |  |
+| `reference/Builder.zig` | 10571 | `init` | `src/builder/mod.rs:181` |  |
+| `reference/Builder.zig` | 10602 | `init` | `src/builder/mod.rs:211` |  |
+| `reference/Builder.zig` | 10613 | `init` | `src/builder/mod.rs:227` |  |
+| `reference/Builder.zig` | 10683 | `clearAndFree` | `src/builder/mod.rs:313` |  |
+| `reference/Builder.zig` | 10764 | `finishModuleAsm` | `src/builder/mod.rs:354` |  |
+| `reference/Builder.zig` | 11267 | `nanConst` | `src/builder/constant.rs:1408` |  |
+| `reference/Builder.zig` | 11637 | `print` | `src/builder/print.rs:278` |  |
+| `reference/Builder.zig` | 11681 | `print` | `src/builder/print.rs:351` |  |
+| `reference/Builder.zig` | 11792 | `print` | `src/builder/print.rs:517` |  |
+| `reference/Builder.zig` | 12371 | `print` | `src/builder/print.rs:1261` |  |
+| `reference/Builder.zig` | 16209 | `toBitcode` | `src/builder/bitcode.rs:1607` |  |
+| `reference/Builder.zig` | 16273 | `toBitcode` | `src/builder/bitcode.rs:1686` |  |
+| `reference/Builder.zig` | 16328 | `toBitcode` | `src/builder/bitcode.rs:1752` |  |
+| `reference/Builder.zig` | 16799 | `toBitcode` | `src/builder/bitcode.rs:2325` |  |
+| `reference/Builder.zig` | 17779 | `toBitcode` | `src/builder/bitcode.rs:3677` |  |
 | `reference/bitcode_writer.zig` | 55 | `BitcodeWriter` | `src/bitcode_writer.rs:130` |  |
 
 ## Items
