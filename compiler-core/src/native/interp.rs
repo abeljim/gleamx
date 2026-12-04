@@ -318,27 +318,39 @@ impl Heap {
 
     /// `Reset`: consumes `word`, a `FIELDS` object, returning a reuse
     /// token: the object itself with its fields dropped (and set to `Nil`)
-    /// when it is unique, else `Nil` after dropping a reference.
-    pub fn reset(&mut self, word: Word) -> Result<Word, HeapError> {
+    /// when it is unique, else `Nil` after dropping a reference. `kept`
+    /// fields (index, value read from it) take over the object's reference
+    /// when it is unique and are dupped otherwise.
+    pub fn reset(&mut self, word: Word, kept: &[(u32, Word)]) -> Result<Word, HeapError> {
         let object = self.object_mut(word, MemoryFault::DoubleFree)?;
         let rc = object.rc;
         let Data::Fields(fields) = &mut object.data else {
             return malformed(format!("reset of {:#x}, which has no fields", word.0));
         };
-        match rc {
-            0 => Ok(Word::NIL),
-            1 => {
-                let dropped = std::mem::replace(fields, vec![Word::NIL; fields.len()]);
-                for field in dropped {
-                    self.drop_value(field)?;
-                }
-                Ok(word)
-            }
-            _ => {
-                object.rc -= 1;
-                Ok(Word::NIL)
+        for (index, value) in kept {
+            if fields.get(*index as usize) != Some(value) {
+                return malformed(format!(
+                    "reset of {:#x} keeps a wrong field {index}",
+                    word.0
+                ));
             }
         }
+        if rc == 1 {
+            let dropped = std::mem::replace(fields, vec![Word::NIL; fields.len()]);
+            for (index, field) in dropped.into_iter().enumerate() {
+                if !kept.iter().any(|(kept, _)| *kept as usize == index) {
+                    self.drop_value(field)?;
+                }
+            }
+            return Ok(word);
+        }
+        if rc > 1 {
+            object.rc -= 1;
+        }
+        for (_, value) in kept {
+            self.dup(*value)?;
+        }
+        Ok(Word::NIL)
     }
 
     /// `Reuse`: constructs in the memory of `token` (consumed) when it is a
@@ -1283,9 +1295,13 @@ impl<'p> Machine<'p, '_> {
                 self.heap.construct(tag, fields)
             }
 
-            Expr::Reset { object } => {
+            Expr::Reset { object, kept } => {
                 let word = self.value(frame, *object)?;
-                frame.heap(self.heap.reset(word))?
+                let kept: Vec<(u32, Word)> = kept
+                    .iter()
+                    .map(|(index, var)| Ok((*index, self.value(frame, *var)?)))
+                    .collect::<Result<_, InterpError>>()?;
+                frame.heap(self.heap.reset(word, &kept))?
             }
 
             Expr::Reuse { token, tag, fields } => {

@@ -66,8 +66,7 @@ fn "t.f"(v0:pair*, v1:flag!) {
   dup v2:a
   join j0(v3:x) {
     let v4:b = v0:pair*.1 (fields/2)
-    dup v4:b
-    let v7 = reset v0:pair*
+    let v7 = reset v0:pair* keep(1 v4:b)
     let v5* = #0@v7(v3:x, v4:b)
     return v5*
   }

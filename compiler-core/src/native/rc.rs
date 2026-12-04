@@ -28,7 +28,7 @@
 //! `let x = call f(..); return x` nothing comes between the call and the
 //! return and tail calls stay tail calls.
 
-use super::nir::{Expr, Function, JoinId, Module, Stmt, Var, with_stack};
+use super::nir::{Expr, Function, JoinId, Module, ObjectLayout, Stmt, Var, with_stack};
 use std::collections::{BTreeSet, HashMap};
 
 /// A set of counted variables, ordered so the output is deterministic.
@@ -56,7 +56,209 @@ fn function_rc(function: &mut Function) {
         .collect();
     let (body, used, panics) = rc.stmt(body);
     let body = rc.drop_unused(&params, &used, body, panics);
-    function.body = body;
+    function.body = keep_reset_fields(body);
+}
+
+/// Drop specialization for `reset` (Lean's `ExpandResetReuse`): `rc` dups
+/// the fields read from an object before its `reset`, and a unique object's
+/// reset then drops them again. When a field's result is dupped right after
+/// its read and not used before the reset, the dup is removed and the reset
+/// keeps the field instead (see [`Expr::Reset`]): no count changes when the
+/// object is unique.
+fn keep_reset_fields(body: Stmt) -> Stmt {
+    let mut kept = HashMap::new();
+    collect_kept(&body, &mut Vec::new(), &mut kept);
+    if kept.is_empty() {
+        return body;
+    }
+    let undupped: VarSet = kept
+        .values()
+        .flat_map(|fields: &Vec<(u32, Var)>| fields.iter().map(|(_, var)| *var))
+        .collect();
+    apply_kept(body, &mut kept, &undupped)
+}
+
+/// A field read and dupped, not used since: (result, object, index).
+type Candidate = (Var, Var, u32);
+
+/// Finds, for each `reset` (by its result), the fields it can keep.
+fn collect_kept(
+    stmt: &Stmt,
+    candidates: &mut Vec<Candidate>,
+    kept: &mut HashMap<Var, Vec<(u32, Var)>>,
+) {
+    with_stack(|| collect_kept_unguarded(stmt, candidates, kept))
+}
+
+fn collect_kept_unguarded(
+    mut stmt: &Stmt,
+    candidates: &mut Vec<Candidate>,
+    kept: &mut HashMap<Var, Vec<(u32, Var)>>,
+) {
+    let unused = |candidates: &mut Vec<Candidate>, used: &[Var]| {
+        candidates.retain(|(field, _, _)| !used.contains(field));
+    };
+    loop {
+        match stmt {
+            Stmt::Let {
+                var,
+                expr:
+                    Expr::Field {
+                        object,
+                        index,
+                        layout: ObjectLayout::Fields(_),
+                    },
+                body,
+            } if *index < 64
+                && matches!(&**body, Stmt::Dup { var: dupped, .. } if dupped == var) =>
+            {
+                unused(candidates, &[*object]);
+                candidates.push((*var, *object, *index));
+                let Stmt::Dup { body, .. } = &**body else {
+                    unreachable!("matched above")
+                };
+                stmt = body;
+            }
+            Stmt::Let {
+                var,
+                expr: Expr::Reset { object, .. },
+                body,
+            } => {
+                // One variable per field: the field has one reference to give.
+                let mut fields: Vec<(u32, Var)> = vec![];
+                for (field, from, index) in candidates.iter() {
+                    if from == object && !fields.iter().any(|(taken, _)| taken == index) {
+                        fields.push((*index, *field));
+                    }
+                }
+                candidates.retain(|(_, from, _)| from != object);
+                if !fields.is_empty() {
+                    let _ = kept.insert(*var, fields);
+                }
+                unused(candidates, &[*object]);
+                stmt = body;
+            }
+            Stmt::Let { expr, body, .. } => {
+                unused(candidates, Operands::of(expr).vars());
+                stmt = body;
+            }
+            Stmt::Dup { var, body } | Stmt::Drop { var, body } => {
+                unused(candidates, &[*var]);
+                stmt = body;
+            }
+            Stmt::Switch { cases, default, .. } => {
+                for (_, case) in cases {
+                    collect_kept(case, &mut Vec::new(), kept);
+                }
+                collect_kept(default, &mut Vec::new(), kept);
+                return;
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                collect_kept(then, &mut Vec::new(), kept);
+                collect_kept(otherwise, &mut Vec::new(), kept);
+                return;
+            }
+            Stmt::Join { body, rest, .. } => {
+                collect_kept(body, &mut Vec::new(), kept);
+                collect_kept(rest, &mut Vec::new(), kept);
+                return;
+            }
+            Stmt::Return(_) | Stmt::Jump { .. } | Stmt::Panic { .. } => return,
+        }
+    }
+}
+
+/// Removes the dups of `undupped` fields right after their reads, and sets
+/// the kept fields of resets.
+fn apply_kept(stmt: Stmt, kept: &mut HashMap<Var, Vec<(u32, Var)>>, undupped: &VarSet) -> Stmt {
+    with_stack(|| apply_kept_unguarded(stmt, kept, undupped))
+}
+
+fn apply_kept_unguarded(
+    stmt: Stmt,
+    kept: &mut HashMap<Var, Vec<(u32, Var)>>,
+    undupped: &VarSet,
+) -> Stmt {
+    let boxed = |stmt: Stmt, kept: &mut HashMap<_, _>| Box::new(apply_kept(stmt, kept, undupped));
+    match stmt {
+        Stmt::Let {
+            var,
+            expr: expr @ Expr::Field { .. },
+            body,
+        } if undupped.contains(&var) => {
+            let Stmt::Dup { var: dupped, body } = *body else {
+                unreachable!("a kept field is dupped right after its read")
+            };
+            debug_assert_eq!(dupped, var);
+            Stmt::Let {
+                var,
+                expr,
+                body: boxed(*body, kept),
+            }
+        }
+        Stmt::Let {
+            var,
+            expr: Expr::Reset { object, .. },
+            body,
+        } => Stmt::Let {
+            var,
+            expr: Expr::Reset {
+                object,
+                kept: kept.remove(&var).unwrap_or_default(),
+            },
+            body: boxed(*body, kept),
+        },
+        Stmt::Let { var, expr, body } => Stmt::Let {
+            var,
+            expr,
+            body: boxed(*body, kept),
+        },
+        Stmt::Dup { var, body } => Stmt::Dup {
+            var,
+            body: boxed(*body, kept),
+        },
+        Stmt::Drop { var, body } => Stmt::Drop {
+            var,
+            body: boxed(*body, kept),
+        },
+        Stmt::Switch {
+            value,
+            on,
+            cases,
+            default,
+        } => Stmt::Switch {
+            value,
+            on,
+            cases: cases
+                .into_iter()
+                .map(|(key, case)| (key, apply_kept(case, kept, undupped)))
+                .collect(),
+            default: boxed(*default, kept),
+        },
+        Stmt::If {
+            condition,
+            then,
+            otherwise,
+        } => Stmt::If {
+            condition,
+            then: boxed(*then, kept),
+            otherwise: boxed(*otherwise, kept),
+        },
+        Stmt::Join {
+            id,
+            params,
+            body,
+            rest,
+        } => Stmt::Join {
+            id,
+            params,
+            body: boxed(*body, kept),
+            rest: boxed(*rest, kept),
+        },
+        Stmt::Return(_) | Stmt::Jump { .. } | Stmt::Panic { .. } => stmt,
+    }
 }
 
 struct Rc<'a> {
@@ -311,7 +513,7 @@ impl Operands {
             ),
             Expr::Construct { fields, .. } => Operands::Consumed(fields.clone()),
             Expr::MakeClosure { captures, .. } => Operands::Consumed(captures.clone()),
-            Expr::Reset { object } => Operands::Consumed(vec![*object]),
+            Expr::Reset { object, .. } => Operands::Consumed(vec![*object]),
             Expr::Reuse { token, fields, .. } => Operands::Consumed(
                 std::iter::once(*token)
                     .chain(fields.iter().copied())

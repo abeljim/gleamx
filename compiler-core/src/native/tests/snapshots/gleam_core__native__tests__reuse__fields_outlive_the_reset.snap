@@ -47,10 +47,8 @@ module t
 
 fn "t.f"(v0:pair*) {
   let v1:a* = v0:pair*.0 (fields/2)
-  dup v1:a*
   let v2:b* = v0:pair*.1 (fields/2)
-  dup v2:b*
-  let v5 = reset v0:pair*
+  let v5 = reset v0:pair* keep(0 v1:a*, 1 v2:b*)
   dup v1:a*
   let v3* = #0@v5(v2:b*, v1:a*)
   let v4* = #0(v1:a*, v3*)

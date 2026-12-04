@@ -332,7 +332,8 @@ pub(crate) enum RuntimeFunction {
     Alloc,
     /// `void gleam_rt_free(gleam_value object)`
     Free,
-    /// `gleam_value gleam_rt_reset(gleam_value object)`: [`nir::Expr::Reset`].
+    /// `gleam_value gleam_rt_reset(gleam_value object, uint64_t kept)`:
+    /// [`nir::Expr::Reset`], `kept` the mask of kept field indices.
     Reset,
     /// `gleam_value gleam_rt_eq(gleam_value, gleam_value)`
     Eq,
@@ -411,11 +412,11 @@ impl RuntimeFunction {
             | RuntimeFunction::IntMul
             | RuntimeFunction::IntDiv
             | RuntimeFunction::IntRem
-            | RuntimeFunction::IntCompare => (Type::I64, vec![Type::I64, Type::I64]),
-            RuntimeFunction::IntNegate
-            | RuntimeFunction::IntSize
-            | RuntimeFunction::IntLow64
-            | RuntimeFunction::Reset => (Type::I64, vec![Type::I64]),
+            | RuntimeFunction::IntCompare
+            | RuntimeFunction::Reset => (Type::I64, vec![Type::I64, Type::I64]),
+            RuntimeFunction::IntNegate | RuntimeFunction::IntSize | RuntimeFunction::IntLow64 => {
+                (Type::I64, vec![Type::I64])
+            }
             RuntimeFunction::Inspect => (Type::I64, vec![Type::I64, Type::PTR]),
             RuntimeFunction::Panic => (
                 Type::VOID,

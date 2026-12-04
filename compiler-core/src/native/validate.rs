@@ -377,9 +377,12 @@ impl Checker<'_> {
                     self.error(format!("BigInt literal {n} in the fixnum range"));
                 }
             }
-            Expr::Reset { object } => {
+            Expr::Reset { object, kept } => {
                 if !self.counted(*object) {
                     self.error(format!("reset of the uncounted v{}", object.0));
+                }
+                for (_, var) in kept {
+                    self.use_(*var);
                 }
             }
             Expr::Var(_)
@@ -500,6 +503,19 @@ impl Checker<'_> {
                     Operands::Borrowed(vars) => {
                         for operand in vars {
                             self.borrow(&state, operand);
+                        }
+                    }
+                }
+                if let Expr::Reset { object, kept } = expr {
+                    // The kept fields take over the object's references.
+                    for (_, field) in kept {
+                        if state.borrowed_from.remove(field) == Some(*object) {
+                            state.add(*field);
+                        } else {
+                            self.error(format!(
+                                "reset of v{} keeps v{}, which is not borrowed from it",
+                                object.0, field.0
+                            ));
                         }
                     }
                 }

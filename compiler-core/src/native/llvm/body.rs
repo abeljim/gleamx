@@ -755,9 +755,30 @@ impl Body<'_, '_, '_> {
                 }
                 self.word_of(pointer)
             }
-            Expr::Reset { object } => {
+            Expr::Reset { object, kept } => {
                 let object = self.var(*object);
-                self.call_runtime(RuntimeFunction::Reset, &[object])
+                let mask = kept.iter().fold(0u64, |mask, (index, _)| mask | 1 << index);
+                let mask = self.int(mask);
+                let token = self.call_runtime(RuntimeFunction::Reset, &[object, mask]);
+                if !kept.is_empty() {
+                    // A shared object keeps its fields: dup the kept ones.
+                    let shared = self.block();
+                    let done = self.block();
+                    let is_immediate = self.is_immediate(token);
+                    let _ = self.wip.br_cond(
+                        is_immediate,
+                        shared,
+                        done,
+                        WipFunctionBrCondWeights::ElseLikely,
+                    );
+                    self.switch_to(shared);
+                    for (_, var) in kept {
+                        self.dup(*var);
+                    }
+                    let _ = self.wip.br(done);
+                    self.switch_to(done);
+                }
+                token
             }
             Expr::Reuse { token, tag, fields } => {
                 let token = self.var(*token);

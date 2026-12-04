@@ -93,7 +93,7 @@ static gleam_value *object_values(gleam_header *header, size_t *count) {
   }
 }
 
-gleam_value gleam_rt_reset(gleam_value object) {
+gleam_value gleam_rt_reset(gleam_value object, uint64_t kept) {
   gleam_header *header = gleam_header_of(object);
   if (header->rc != 1) {
     if (header->rc != 0) {
@@ -102,10 +102,12 @@ gleam_value gleam_rt_reset(gleam_value object) {
     return GLEAM_NIL;
   }
   gleam_value *fields = (gleam_value *)(header + 1);
-  for (uint8_t i = 0; i < header->count; i++) {
+  for (unsigned i = 0; i < header->count; i++) {
     gleam_value field = fields[i];
     fields[i] = GLEAM_NIL;
-    gleam_drop(field);
+    if (i >= 64 || !((kept >> i) & 1)) {
+      gleam_drop(field);
+    }
   }
   return object;
 }

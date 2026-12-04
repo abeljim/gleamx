@@ -318,7 +318,10 @@ impl Reuse<'_> {
         let body = reuse_in(stmt, token, count);
         Stmt::Let {
             var: token,
-            expr: Expr::Reset { object },
+            expr: Expr::Reset {
+                object,
+                kept: vec![],
+            },
             body: Box::new(body),
         }
     }

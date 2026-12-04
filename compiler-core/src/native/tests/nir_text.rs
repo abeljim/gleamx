@@ -899,7 +899,23 @@ impl Parser {
             }
             Token::Word(word) => match word.as_str() {
                 "const" => Expr::Constant(self.string()),
-                "reset" => Expr::Reset { object: self.var() },
+                "reset" => {
+                    let object = self.var();
+                    let mut kept = vec![];
+                    if matches!(self.peek(), Some(Token::Word(word)) if word == "keep") {
+                        self.position += 1;
+                        self.expect("(");
+                        while !self.at_punct(")") {
+                            let index = self.int();
+                            kept.push((index, self.var()));
+                            if self.at_punct(",") {
+                                self.position += 1;
+                            }
+                        }
+                        self.position += 1;
+                    }
+                    Expr::Reset { object, kept }
+                }
                 "fn" => {
                     let symbol = self.string();
                     self.expect("/");

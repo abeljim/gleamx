@@ -47,10 +47,8 @@ module t
 
 fn "t.f"(v0:triple*) {
   let v1:a = v0:triple*.0 (fields/2)
-  dup v1:a
   let v2:b = v0:triple*.1 (fields/2)
-  dup v2:b
-  let v4 = reset v0:triple*
+  let v4 = reset v0:triple* keep(0 v1:a, 1 v2:b)
   let v3* = #0@v4(v2:b, v1:a)
   return v3*
 }

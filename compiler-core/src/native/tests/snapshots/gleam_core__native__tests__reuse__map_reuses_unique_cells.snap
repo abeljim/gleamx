@@ -75,10 +75,8 @@ fn "t.map"(v0:list) {
   switch tag v0:list {
     1 ->
       let v1:x = v0:list.0 (fields/2)
-      dup v1:x
       let v2:rest = v0:list.1 (fields/2)
-      dup v2:rest
-      let v7 = reset v0:list
+      let v7 = reset v0:list keep(0 v1:x, 1 v2:rest)
       let v3* = #0(v1:x)
       let v4 = call "t.map"(v2:rest)
       let v5 = #1@v7(v3*, v4)

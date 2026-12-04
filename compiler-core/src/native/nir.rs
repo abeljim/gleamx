@@ -374,7 +374,13 @@ pub enum Expr {
     /// memory; otherwise one reference to it is dropped and the token is
     /// `Nil`. A token is counted like any value: dropping an unused one frees
     /// the memory.
-    Reset { object: Var },
+    ///
+    /// `kept` are results of `Field` reads of `object` (index, variable)
+    /// that take over their field's reference instead of being dupped
+    /// (inserted by `rc`, which would otherwise dup them after the read):
+    /// a unique object's fields are dropped except those, and for a shared
+    /// object each of them is dupped. They own a reference afterwards.
+    Reset { object: Var, kept: Vec<(u32, Var)> },
     /// [`Expr::Construct`] in the memory of `token` (owned), a token from
     /// [`Expr::Reset`], when it holds an object with as many fields, else in
     /// newly allocated memory (freeing the token's).
@@ -982,7 +988,17 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
         Expr::MakeClosure { code, captures } => {
             write!(out, "closure \"{code}\"[{}]", vars(function, captures))
         }
-        Expr::Reset { object } => write!(out, "reset {}", DisplayVar(function, *object)),
+        Expr::Reset { object, kept } => {
+            write!(out, "reset {}", DisplayVar(function, *object))?;
+            if !kept.is_empty() {
+                let kept: Vec<String> = kept
+                    .iter()
+                    .map(|(index, var)| format!("{index} {}", DisplayVar(function, *var)))
+                    .collect();
+                write!(out, " keep({})", kept.join(", "))?;
+            }
+            Ok(())
+        }
         Expr::Reuse { token, tag, fields } => write!(
             out,
             "#{tag}@{}({})",
