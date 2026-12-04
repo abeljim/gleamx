@@ -28,7 +28,7 @@
 //! `let x = call f(..); return x` nothing comes between the call and the
 //! return and tail calls stay tail calls.
 
-use super::nir::{Expr, Function, JoinId, Module, Stmt, Var};
+use super::nir::{Expr, Function, JoinId, Module, Stmt, Var, with_stack};
 use std::collections::{BTreeSet, HashMap};
 
 /// A set of counted variables, ordered so the output is deterministic.
@@ -54,8 +54,8 @@ fn function_rc(function: &mut Function) {
         .copied()
         .filter(|param| rc.counted(*param))
         .collect();
-    let (body, used) = rc.stmt(body);
-    let body = rc.drop_unused(&params, &used, body);
+    let (body, used, panics) = rc.stmt(body);
+    let body = rc.drop_unused(&params, &used, body, panics);
     function.body = body;
 }
 
@@ -71,15 +71,20 @@ impl Rc<'_> {
         self.function.repr(var).is_counted()
     }
 
-    /// The rewritten statement, and its counted free variables (which the
-    /// rewritten statement owns and consumes).
-    fn stmt(&self, stmt: Stmt) -> (Stmt, VarSet) {
+    /// The rewritten statement, its counted free variables (which the
+    /// rewritten statement owns and consumes), and whether every path through
+    /// it ends in a `Panic` (conservatively: a jump counts as not panicking).
+    fn stmt(&self, stmt: Stmt) -> (Stmt, VarSet, bool) {
+        with_stack(|| self.stmt_unguarded(stmt))
+    }
+
+    fn stmt_unguarded(&self, stmt: Stmt) -> (Stmt, VarSet, bool) {
         match stmt {
             Stmt::Let { var, expr, body } => self.let_(var, expr, *body),
 
             Stmt::Return(var) => {
                 let free = self.counted_set([var]);
-                (Stmt::Return(var), free)
+                (Stmt::Return(var), free, false)
             }
 
             Stmt::Switch {
@@ -94,22 +99,25 @@ impl Rc<'_> {
                     .collect();
                 let default = self.stmt(*default);
                 let mut free = self.counted_set([value]);
-                for (_, (_, used)) in &cases {
+                for (_, (_, used, _)) in &cases {
                     free.extend(used.iter().copied());
                 }
                 free.extend(default.1.iter().copied());
+                let panics = default.2 && cases.iter().all(|(_, (_, _, panics))| *panics);
                 let cases = cases
                     .into_iter()
-                    .map(|(key, (case, used))| (key, self.drop_unused(&free, &used, case)))
+                    .map(|(key, (case, used, panics))| {
+                        (key, self.drop_unused(&free, &used, case, panics))
+                    })
                     .collect();
-                let default = Box::new(self.drop_unused(&free, &default.1, default.0));
+                let default = Box::new(self.drop_unused(&free, &default.1, default.0, default.2));
                 let stmt = Stmt::Switch {
                     value,
                     on,
                     cases,
                     default,
                 };
-                (stmt, free)
+                (stmt, free, panics)
             }
 
             Stmt::If {
@@ -117,17 +125,20 @@ impl Rc<'_> {
                 then,
                 otherwise,
             } => {
-                let (then, then_used) = self.stmt(*then);
-                let (otherwise, otherwise_used) = self.stmt(*otherwise);
+                let (then, then_used, then_panics) = self.stmt(*then);
+                let (otherwise, otherwise_used, otherwise_panics) = self.stmt(*otherwise);
                 let mut free = self.counted_set([condition]);
                 free.extend(then_used.iter().copied());
                 free.extend(otherwise_used.iter().copied());
+                let then = self.drop_unused(&free, &then_used, then, then_panics);
+                let otherwise =
+                    self.drop_unused(&free, &otherwise_used, otherwise, otherwise_panics);
                 let stmt = Stmt::If {
                     condition,
-                    then: Box::new(self.drop_unused(&free, &then_used, then)),
-                    otherwise: Box::new(self.drop_unused(&free, &otherwise_used, otherwise)),
+                    then: Box::new(then),
+                    otherwise: Box::new(otherwise),
                 };
-                (stmt, free)
+                (stmt, free, then_panics && otherwise_panics)
             }
 
             Stmt::Join {
@@ -136,19 +147,19 @@ impl Rc<'_> {
                 body,
                 rest,
             } => {
-                let (body, body_used) = self.stmt(*body);
+                let (body, body_used, body_panics) = self.stmt(*body);
                 let mut owned = self.handed_over(id);
                 owned.extend(params.iter().copied().filter(|var| self.counted(*var)));
                 debug_assert!(body_used.is_subset(&owned));
-                let body = self.drop_unused(&owned, &body_used, body);
-                let (rest, free) = self.stmt(*rest);
+                let body = self.drop_unused(&owned, &body_used, body, body_panics);
+                let (rest, free, panics) = self.stmt(*rest);
                 let stmt = Stmt::Join {
                     id,
                     params,
                     body: Box::new(body),
                     rest: Box::new(rest),
                 };
-                (stmt, free)
+                (stmt, free, panics)
             }
 
             Stmt::Jump { id, args } => {
@@ -157,7 +168,7 @@ impl Rc<'_> {
                 let mut free = handed_over.clone();
                 free.extend(consumed.iter().copied());
                 let stmt = self.dup_consumed(&consumed, &handed_over, Stmt::Jump { id, args });
-                (stmt, free)
+                (stmt, free, false)
             }
 
             Stmt::Panic {
@@ -173,7 +184,7 @@ impl Rc<'_> {
                     function,
                     line,
                 };
-                (stmt, free)
+                (stmt, free, true)
             }
 
             Stmt::Dup { .. } | Stmt::Drop { .. } => panic!(
@@ -183,8 +194,8 @@ impl Rc<'_> {
         }
     }
 
-    fn let_(&self, var: Var, expr: Expr, body: Stmt) -> (Stmt, VarSet) {
-        let (body, body_used) = self.stmt(body);
+    fn let_(&self, var: Var, expr: Expr, body: Stmt) -> (Stmt, VarSet, bool) {
+        let (body, body_used, panics) = self.stmt(body);
         let field = matches!(expr, Expr::Field { .. });
         let var_counted = self.counted(var);
         let (consumed, borrowed) = match Operands::of_let(&expr, var_counted) {
@@ -209,7 +220,7 @@ impl Rc<'_> {
             let _ = body_owned.insert(var);
         }
 
-        let mut body = self.drop_unused(&body_owned, &body_used, body);
+        let mut body = self.drop_unused(&body_owned, &body_used, body, panics);
         if dup_result {
             body = Stmt::Dup {
                 var,
@@ -221,7 +232,7 @@ impl Rc<'_> {
             expr,
             body: Box::new(body),
         };
-        (self.dup_consumed(&consumed, &body_used, stmt), free)
+        (self.dup_consumed(&consumed, &body_used, stmt), free, panics)
     }
 
     /// Dups each consumed variable once per extra use: once per repeated
@@ -242,9 +253,9 @@ impl Rc<'_> {
     }
 
     /// Drops the owned variables `stmt` does not use at its start, unless
-    /// `stmt` always panics.
-    fn drop_unused(&self, owned: &VarSet, used: &VarSet, mut stmt: Stmt) -> Stmt {
-        if always_panics(&stmt) {
+    /// `stmt` always panics (`panics`).
+    fn drop_unused(&self, owned: &VarSet, used: &VarSet, mut stmt: Stmt, panics: bool) -> Stmt {
+        if panics {
             return stmt;
         }
         let unused: Vec<Var> = owned.difference(used).copied().collect();
@@ -325,25 +336,6 @@ impl Operands {
     }
 }
 
-/// Whether every path through `stmt` ends in a `Panic` (conservatively: a
-/// jump counts as not panicking).
-fn always_panics(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Panic { .. } => true,
-        Stmt::Return(_) | Stmt::Jump { .. } => false,
-        Stmt::Let { body, .. } | Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => {
-            always_panics(body)
-        }
-        Stmt::Switch { cases, default, .. } => {
-            always_panics(default) && cases.iter().all(|(_, case)| always_panics(case))
-        }
-        Stmt::If {
-            then, otherwise, ..
-        } => always_panics(then) && always_panics(otherwise),
-        Stmt::Join { rest, .. } => always_panics(rest),
-    }
-}
-
 /// The counted free variables of every join point's body, minus its
 /// parameters. A jump to a join point uses its arguments and these variables
 /// (the body consumes them), so the sets of join points that jump to each
@@ -362,6 +354,15 @@ pub fn join_free_vars(function: &Function) -> HashMap<JoinId, VarSet> {
 }
 
 fn free_vars(
+    function: &Function,
+    stmt: &Stmt,
+    joins: &mut HashMap<JoinId, VarSet>,
+    changed: &mut bool,
+) -> VarSet {
+    with_stack(|| free_vars_unguarded(function, stmt, joins, changed))
+}
+
+fn free_vars_unguarded(
     function: &Function,
     stmt: &Stmt,
     joins: &mut HashMap<JoinId, VarSet>,

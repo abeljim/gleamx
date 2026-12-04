@@ -1,0 +1,5 @@
+error: assert
+module: main
+function: check
+line: 8
+message: too big: 10

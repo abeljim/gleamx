@@ -1,0 +1,5 @@
+error: let assert
+module: main
+function: check
+line: 16
+message: expected two elements in second

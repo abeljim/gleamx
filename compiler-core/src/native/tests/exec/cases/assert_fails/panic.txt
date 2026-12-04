@@ -1,0 +1,5 @@
+error: assert
+module: main
+function: main
+line: 12
+message: Assertion failed.

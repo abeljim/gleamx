@@ -1,0 +1,31 @@
+42 3.140000 config
+config says hi / config says hi!
+[10, 20] [10, 20]local
+[42, 42]
+[1, 2, 3] []
+pair 2.500000
+[1, 2, 3]242config
+84
+[[1, 2, 3], [], [4]]
+[0, 42]
+42 pair
+[Low, High(7), High(3)]
+Low High(7)
+volume High(11) [1, 2, 3] / wrapped High(7) [1, 2, 3]
+[volume High(11) [1, 2, 3], bass Low []]
+[volume High(11) [1, 2, 3], bass Low []]
+volume High(11) [1, 2, 3]
+[100, 200] revealed
+10 15
+[20, 30, 11]
+[200, 300, 101]
+[2, 3, 2]
+[6, 6]
+[double=14, triple=21]
+High(1) High(2)
+True True
+True
+True
+low high
+the setting the numbers
+other

@@ -466,6 +466,15 @@ impl Heap {
     /// `Drop`: one reference less, freeing the object (and dropping its
     /// fields, iteratively) at zero.
     pub fn drop_value(&mut self, word: Word) -> Result<(), HeapError> {
+        // The common cases, without allocating the work list.
+        if !word.is_pointer() {
+            return Ok(());
+        }
+        let object = self.object_mut(word, MemoryFault::DoubleFree)?;
+        if object.rc != 1 {
+            object.rc = object.rc.saturating_sub(1);
+            return Ok(());
+        }
         let mut work = vec![word];
         while let Some(word) = work.pop() {
             if !word.is_pointer() {
@@ -627,12 +636,37 @@ impl Heap {
 
 // --- Program ----------------------------------------------------------------
 
+/// Functions by symbol, looked up on every call: hashed with FNV-1a, much
+/// faster than the default hasher in the debug builds the tests use.
+type Functions = HashMap<Symbol, Function, std::hash::BuildHasherDefault<Fnv>>;
+
+#[derive(Default)]
+struct Fnv(u64);
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
+}
+
 /// A C external: borrows its arguments, returns an owned value.
 pub type External = Box<dyn FnMut(&mut Heap, &[Word]) -> Result<Word, String>>;
 
 /// A set of NIR modules, with a heap, ready to call.
 pub struct Program {
-    functions: HashMap<Symbol, Function>,
+    functions: Functions,
     constants: HashMap<Symbol, Word>,
     externals: HashMap<Symbol, External>,
     heap: Heap,
@@ -659,7 +693,7 @@ impl Program {
             function: "<program>".into(),
             message,
         };
-        let mut functions = HashMap::new();
+        let mut functions = Functions::default();
         let mut definitions = HashMap::new();
         let mut custom_types = CustomTypes::new();
         for module in modules {
@@ -676,7 +710,7 @@ impl Program {
             }
             for function in &module.functions {
                 if functions
-                    .insert(function.symbol.clone(), function.clone())
+                    .insert(function.symbol.clone(), clone_function(function))
                     .is_some()
                 {
                     return Err(program_error(format!("{} defined twice", function.symbol)));
@@ -771,6 +805,17 @@ impl Program {
     }
 }
 
+/// A copy of `function`. The derived `Clone` recurses once per statement
+/// (statements nest as deep as the function is long), so it runs on a stack
+/// sized for the function.
+fn clone_function(function: &Function) -> Function {
+    if function.vars.len() < 1000 {
+        return function.clone();
+    }
+    let stack_size = (1 << 20) + function.vars.len() * 8 * 1024;
+    stacker::grow(stack_size, || function.clone())
+}
+
 /// Evaluates a constant into static data.
 fn constant(
     heap: &mut Heap,
@@ -824,7 +869,7 @@ fn constant_value(
 // --- Execution --------------------------------------------------------------
 
 struct Machine<'p, 'h> {
-    functions: &'p HashMap<Symbol, Function>,
+    functions: &'p Functions,
     constants: &'p HashMap<Symbol, Word>,
     externals: &'h mut HashMap<Symbol, External>,
     heap: &'h mut Heap,
@@ -835,7 +880,9 @@ struct Machine<'p, 'h> {
 struct Frame<'p> {
     function: &'p Function,
     env: Vec<Option<Word>>,
-    joins: HashMap<JoinId, (&'p [Var], &'p Stmt)>,
+    /// The join points in scope, few enough for a linear search (faster than
+    /// a `HashMap` in the debug builds the tests use).
+    joins: Vec<(JoinId, &'p [Var], &'p Stmt)>,
     /// Where to continue, and the variable to bind, when the function this
     /// frame called returns.
     resume: Option<(Var, &'p Stmt)>,
@@ -898,7 +945,13 @@ impl<'p> Machine<'p, '_> {
     }
 
     fn values(&self, frame: &Frame<'p>, vars: &[Var]) -> Result<Vec<Word>, InterpError> {
-        vars.iter().map(|var| self.value(frame, *var)).collect()
+        // A plain loop: `collect` into a `Result` is slow in debug builds,
+        // which the tests use.
+        let mut words = Vec::with_capacity(vars.len());
+        for var in vars {
+            words.push(self.value(frame, *var)?);
+        }
+        Ok(words)
     }
 
     fn function(&self, symbol: &str) -> Result<&'p Function, InterpError> {
@@ -914,7 +967,7 @@ impl<'p> Machine<'p, '_> {
         let mut frame = Frame {
             function,
             env: vec![None; function.vars.len()],
-            joins: HashMap::new(),
+            joins: Vec::new(),
             resume: None,
         };
         if args.len() != function.params.len() {
@@ -1008,13 +1061,15 @@ impl<'p> Machine<'p, '_> {
                     body,
                     rest,
                 } => {
-                    let _ = frame.joins.insert(*id, (params.as_slice(), &**body));
+                    frame.joins.retain(|(join, _, _)| join != id);
+                    frame.joins.push((*id, params.as_slice(), &**body));
                     stmt = rest;
                 }
 
                 Stmt::Jump { id, args } => {
                     let words = self.values(&frame, args)?;
-                    let Some((params, body)) = frame.joins.get(id).copied() else {
+                    let join = frame.joins.iter().rev().find(|(join, _, _)| join == id);
+                    let Some((_, params, body)) = join.copied() else {
                         return Err(frame.error(format!("jump to unknown j{}", id.0)));
                     };
                     if params.len() != words.len() {
@@ -1148,8 +1203,15 @@ impl<'p> Machine<'p, '_> {
                 let word = self.value(frame, *object)?;
                 let object = frame.heap(self.heap.object(word))?;
                 let words = match (&object.data, layout) {
+                    // Lowering does not know the field count of a record of
+                    // another module and uses a lower bound (it does not
+                    // change a field's offset).
                     (Data::Fields(fields), ObjectLayout::Fields(count))
-                    | (
+                        if fields.len() >= *count as usize =>
+                    {
+                        fields
+                    }
+                    (
                         Data::Closure {
                             captures: fields, ..
                         },
@@ -1429,8 +1491,13 @@ impl<'p> Machine<'p, '_> {
             }
             PrimOp::Eq => bool_result(heap.equal(arg(0)?, arg(1)?)?),
             PrimOp::StringConcat => {
-                let mut string = heap.read_string(arg(0)?)?.clone();
-                string.push_str(heap.read_string(arg(1)?)?);
+                // Through a `String`: copying an `EcoString` on write is
+                // slow in debug builds.
+                let (left, right) = (heap.read_string(arg(0)?)?, heap.read_string(arg(1)?)?);
+                let mut string = String::with_capacity(left.len() + right.len());
+                string.push_str(left);
+                string.push_str(right);
+                let string = EcoString::from(string);
                 Ok(Some(heap.alloc_data(1, 0, Data::String(string))))
             }
             PrimOp::StringStartsWith => {

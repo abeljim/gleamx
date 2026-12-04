@@ -196,6 +196,13 @@ C externals read bit arrays with `gleam_bits_length`, `gleam_bits_byte`,
   code `"a/b.f$code"` drops the closure argument and tail calls `"a/b.f"`. Both
   are `linkonce_odr`, emitted by every module that needs them.
 - Module constants are constant `i64` globals `"a/b.NAME"` holding the word.
+  A constant's initializer must be a link-time constant, and the word in
+  another module's global is not one, so a constant referring to another
+  constant gets a copy of its value (from the module interface; a record
+  read from the build cache names its constructor only by name, which
+  lowering looks up in the interfaces of the build). Functions referred to
+  by constants are not private, since the copies can refer to them.
+  Functions read other modules' constants from their globals.
 
 ## String prefix patterns
 
@@ -334,6 +341,31 @@ error to stderr and exits with status 1.
   then run the executable with the program's arguments and exit with its
   status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
   and `clang-22` on `PATH` reporting LLVM 22 or newer.
+
+## Tests
+
+`cargo test -p gleam-core native::` runs:
+
+- `native/tests/{lower,rc,validate,interp,llvm}.rs`: snapshot and unit tests of
+  each stage; `llvm.rs` links hand-written NIR with the runtime.
+- `native/tests/exec.rs`: whole programs. Each directory of
+  `native/tests/exec/cases/` is a program (`main.gleam` and any other
+  modules, which can `import exec_io` to print) with its expected stdout,
+  `expected.txt`, generated from the Erlang target by
+  `native/tests/exec/regenerate.sh`. A program that panics has a hand-written
+  `panic.txt` with the lines its stderr must contain; a program whose
+  behaviour legitimately differs on Erlang (Int overflow) has an
+  `erlang_differs.txt` saying why and a hand-written `expected.txt`. Every
+  program is lowered against fresh and cache-decoded module interfaces (the
+  NIR must be the same), runs in the NIR interpreter (no leaks, no use after
+  free), and, with clang 22, is linked with the runtime and
+  `exec/support/exec_ffi.c` at `-O0` and `-O2` and run with
+  `GLEAM_RT_CHECK_LEAKS=1`.
+
+Tests needing clang 22 print `skipped:` without it, unless
+`GLEAM_NATIVE_REQUIRE_TOOLS=1`. `.github/workflows/native.yaml` runs them with
+clang 22, runs `test/project_native`, and checks that `regenerate.sh` leaves
+the expected output unchanged.
 
 ## Phases
 

@@ -1,0 +1,14 @@
+Circle(1, 2, r=5) Square(1, 4, s=3) Line(1,2 -> 3,4)
+Circle(11, 12, r=5) Square(11, 4, s=3)
+Line(11,2 -> 3,14)
+5 50 1
+Alice 30 31
+[a, b]
+Al 31
+[Dog Rex 3 True, Cat Tom 5 9, Fish]
+[Dog Rex 5 True, Cat Tom 7 7, Fish]
+Rex 3
+1two3.000000[4]True67eight910
+100TWO[]1eight
+10
+mid deep 4

@@ -1,0 +1,5 @@
+error: panic
+module: main
+function: check
+line: 8
+message: first value 9 is over 5

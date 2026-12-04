@@ -1,0 +1,28 @@
+1two3.0000004five
+[6]TrueTrue
+1a
+[1]2.500000
+True
+21
+2xy
+and:
+  evaluated a
+False
+  evaluated c
+  evaluated d
+False
+or:
+  evaluated e
+True
+  evaluated g
+  evaluated h
+True
+mixed:
+  evaluated i
+  evaluated j
+  evaluated k
+False
+  evaluated l
+  evaluated m
+False
+False True True

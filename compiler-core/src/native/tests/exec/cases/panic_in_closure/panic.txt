@@ -1,0 +1,4 @@
+error: panic
+module: main
+line: 18
+message: over the limit: 4 [kept, alive]

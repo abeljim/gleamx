@@ -1,0 +1,14 @@
+[green, blue, red]
+[blue, red, green, blue]
+TrueFalse
+TrueFalse
+mostly red+green+mostly blue
+green+mostly blue+mostly red
+True
+green+mostly blue 0.250000
+[0, 1, 2]
+[1, 2, 4]
+red
+True
+[red1, blue2]
+error green

@@ -230,7 +230,7 @@ where
         //     modules
         // };
 
-        if let Err(error) = self.perform_codegen(&modules) {
+        if let Err(error) = self.perform_codegen(&modules, existing_modules) {
             return error.into();
         }
 
@@ -349,7 +349,11 @@ where
         Ok(())
     }
 
-    fn perform_codegen(&mut self, modules: &[Module]) -> Result<()> {
+    fn perform_codegen(
+        &mut self,
+        modules: &[Module],
+        interfaces: &im::HashMap<EcoString, type_::ModuleInterface>,
+    ) -> Result<()> {
         if !self.perform_codegen {
             tracing::debug!("skipping_codegen");
             return Ok(());
@@ -367,7 +371,7 @@ where
             TargetCodegenConfiguration::Erlang { app_file } => {
                 self.perform_erlang_codegen(modules, app_file.as_ref())
             }
-            TargetCodegenConfiguration::Native => self.perform_native_codegen(modules),
+            TargetCodegenConfiguration::Native => self.perform_native_codegen(modules, interfaces),
         }
     }
 
@@ -375,7 +379,11 @@ where
     /// copies the package's C FFI files next to them, and writes the C runtime
     /// to the target's build directory (shared by all packages). Linking is
     /// left to `gleam run` and `gleam test`.
-    fn perform_native_codegen(&mut self, modules: &[Module]) -> Result<(), Error> {
+    fn perform_native_codegen(
+        &mut self,
+        modules: &[Module],
+        interfaces: &im::HashMap<EcoString, type_::ModuleInterface>,
+    ) -> Result<(), Error> {
         let build_dir = self.out.join(paths::ARTEFACT_DIRECTORY_NAME);
         self.io.mkdir(&build_dir)?;
 
@@ -395,6 +403,7 @@ where
                     .input_path
                     .strip_prefix(self.root)
                     .unwrap_or(&module.input_path),
+                modules: interfaces,
             };
             let bitcode = native::module_bitcode(&config).map_err(|error| match error {
                 native::Error::Unsupported { feature, location } => Error::NativeUnsupported {

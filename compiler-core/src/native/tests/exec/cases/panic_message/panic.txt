@@ -1,0 +1,5 @@
+error: panic
+module: main
+function: fail
+line: 4
+message: failed: boom (42)

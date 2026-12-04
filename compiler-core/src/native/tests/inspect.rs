@@ -66,6 +66,7 @@ fn compile_modules(modules: &[(&str, &str)]) -> Vec<nir::Module> {
             module: &module,
             line_numbers: &line_numbers,
             path: Utf8Path::new(&path),
+            modules: &interfaces,
         })
         .expect("should lower");
         lowered.push(nir);

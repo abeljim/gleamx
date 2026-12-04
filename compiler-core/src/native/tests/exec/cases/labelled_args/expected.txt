@@ -1,0 +1,10 @@
+Ann (30) from Oslo
+Bob (40) from Lima
+Cy (50) from Rome
+Di (60) from Kyiv
+[1, 4, 7, 10]
+9
+evaluating from
+evaluating take
+9
+7 -7

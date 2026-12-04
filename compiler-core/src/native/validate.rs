@@ -26,7 +26,7 @@
 
 use super::nir::{
     BitArrayOp, Expr, Function, JoinId, Module, ObjectLayout, Repr, Segment, Stmt, SwitchOn,
-    TypeDesc, Var,
+    TypeDesc, Var, with_stack,
 };
 use super::rc::{Operands, VarSet, join_free_vars};
 use std::collections::{HashMap, HashSet};
@@ -187,6 +187,10 @@ impl Checker<'_> {
     // --- Structure and scope --------------------------------------------
 
     fn stmt(&mut self, stmt: &Stmt) {
+        with_stack(|| self.stmt_unguarded(stmt))
+    }
+
+    fn stmt_unguarded(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Let { var, expr, body } => {
                 self.expr(expr);
@@ -451,7 +455,11 @@ impl Checker<'_> {
 
     // --- Linearity ------------------------------------------------------
 
-    fn linear(&mut self, stmt: &Stmt, mut state: State) {
+    fn linear(&mut self, stmt: &Stmt, state: State) {
+        with_stack(|| self.linear_unguarded(stmt, state))
+    }
+
+    fn linear_unguarded(&mut self, stmt: &Stmt, mut state: State) {
         match stmt {
             Stmt::Let { var, expr, body } => {
                 let var_counted = self.counted(*var);

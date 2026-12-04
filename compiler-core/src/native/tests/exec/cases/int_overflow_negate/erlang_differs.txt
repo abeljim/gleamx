@@ -1,0 +1,2 @@
+-(-2^62) = 2^62 is out of the native fixnum range: the negation panics
+(docs/native-backend.md); Erlang prints 4611686018427387904.

@@ -1,0 +1,3 @@
+Ints are fixnums in [-2^62, 2^62) on the native target and overflow panics
+(docs/native-backend.md); on Erlang they are arbitrary precision and this
+program never stops.
