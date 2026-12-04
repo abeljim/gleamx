@@ -920,6 +920,20 @@ fn external_wrapper() {
     insta::assert_snapshot!(format!("{function}"));
 }
 
+#[test]
+fn native_external() {
+    assert_nir!(
+        r#"
+@external(native, "./ffi.c", "my_print")
+pub fn print(s: String) -> Nil
+
+pub fn main() {
+  print("hello")
+}
+"#
+    );
+}
+
 // --- More ---------------------------------------------------------------
 
 #[test]

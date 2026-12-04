@@ -1,0 +1,29 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\n@external(native, \"./ffi.c\", \"my_print\")\npub fn print(s: String) -> Nil\n\npub fn main() {\n  print(\"hello\")\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+@external(native, "./ffi.c", "my_print")
+pub fn print(s: String) -> Nil
+
+pub fn main() {
+  print("hello")
+}
+
+
+----- NIR
+module my/mod
+external my_print/1 from "./ffi.c"
+
+fn "my/mod.print"(v0*) {
+  let v1! = call_external "my_print"(v0*)
+  return v1!
+}
+
+fn "my/mod.main"() {
+  let v0* = "hello"
+  let v1! = call "my/mod.print"(v0*)
+  return v1!
+}

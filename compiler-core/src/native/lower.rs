@@ -55,12 +55,12 @@ pub fn module(config: &ModuleConfig<'_>) -> Result<nir::Module> {
 
 /// The C file and symbol of a function's `@external(native, file, symbol)`.
 ///
-/// TODO(native-plumbing): return `function.external_native` once the parser
-/// and analyser record native externals on function definitions. This is the
-/// only place lowering reads them.
+/// The `@external(native, file, symbol)` of a function, if any.
 fn external_native(function: &TypedFunction) -> Option<(EcoString, EcoString)> {
-    let _ = function;
-    None
+    function
+        .external_native
+        .as_ref()
+        .map(|(file, symbol, _)| (file.clone(), symbol.clone()))
 }
 
 pub(super) struct Lowerer<'a> {
