@@ -1,6 +1,275 @@
-/* The Gleam native runtime. See docs/native-backend.md. */
+/* The Gleam native runtime. See docs/native-backend.md.
+ *
+ * This header is for the runtime itself and for authors of C externals
+ * (`@external(native, "./file.c", "symbol")`).
+ *
+ * Ownership: a C external *borrows* its arguments (it must not drop them, and
+ * must `gleam_dup` one it stores or returns) and returns an *owned* value.
+ * The helpers below say whether they take their arguments owned (moved into
+ * the result) or borrowed, and whether their result is owned or borrowed.
+ *
+ * Every Gleam value is one 64-bit word, `gleam_value`. A word with its low
+ * bit set is an immediate: an `Int` (fixnum `(n << 1) | 1`, n in
+ * [-2^62, 2^62)), or a constructor without fields (`(tag << 1) | 1`: `Nil`,
+ * `False` = 0, `True` = 1, `[]`). Any other word points to a heap object
+ * that starts with a `gleam_header`.
+ */
 #ifndef GLEAM_RT_H
 #define GLEAM_RT_H
+
+#include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef uint64_t gleam_value;
+
+#if defined(__cplusplus)
+#define GLEAM_NORETURN [[noreturn]]
+#else
+#define GLEAM_NORETURN _Noreturn
+#endif
+
+typedef struct {
+  uint32_t rc;   /* reference count; 0 = immortal (static data) */
+  uint16_t tag;  /* constructor tag (FIELDS), 0 otherwise */
+  uint8_t kind;  /* GLEAM_KIND_* */
+  uint8_t count; /* number of value fields (FIELDS, CLOSURE), 0 otherwise */
+} gleam_header;
+
+enum {
+  GLEAM_KIND_FIELDS = 0,  /* count value words */
+  GLEAM_KIND_CLOSURE = 1, /* code pointer, then count captured words */
+  GLEAM_KIND_FLOAT = 2,   /* double */
+  GLEAM_KIND_STRING = 3,  /* uint64_t byte length, bytes, NUL */
+  GLEAM_KIND_BITS = 4     /* uint64_t bit length, bytes */
+};
+
+/* The most fields an object can have. */
+#define GLEAM_MAX_FIELDS 255
+
+/* Immediates. */
+#define GLEAM_NIL ((gleam_value)1)
+#define GLEAM_FALSE ((gleam_value)1)
+#define GLEAM_TRUE ((gleam_value)3)
+#define GLEAM_EMPTY_LIST ((gleam_value)1)
+
+/* Panic kinds, the first argument of `gleam_rt_panic`. */
+enum {
+  GLEAM_PANIC_PANIC = 0,
+  GLEAM_PANIC_TODO = 1,
+  GLEAM_PANIC_LET_ASSERT = 2,
+  GLEAM_PANIC_ASSERT = 3
+};
+
+/* --- The runtime's functions (gleam_rt.c) ------------------------------ */
+
+/* Allocates `size` bytes (8-aligned) for an object. The caller writes the
+ * header (with rc 1) and the contents. Never returns NULL: running out of
+ * memory exits. */
+void *gleam_rt_alloc(size_t size);
+
+/* Frees the object `value` points to, whose reference count is 1 (the last
+ * reference is being dropped), and drops its fields, iteratively. */
+void gleam_rt_free(gleam_value value);
+
+/* Drops any value (immediates and static objects are left alone). */
+void gleam_rt_drop(gleam_value value);
+
+/* Structural equality (borrowed arguments). Returns a Gleam Bool. */
+gleam_value gleam_rt_eq(gleam_value a, gleam_value b);
+
+/* String equality (borrowed arguments). Returns a Gleam Bool. */
+gleam_value gleam_rt_string_eq(gleam_value a, gleam_value b);
+
+/* A new string, `a` followed by `b` (borrowed arguments, owned result). */
+gleam_value gleam_rt_string_concat(gleam_value a, gleam_value b);
+
+/* Prints a Gleam error to stderr and exits with status 1. `kind` is a
+ * GLEAM_PANIC_* value; `module` and `function` are UTF-8 with lengths;
+ * `message` is a Gleam String (borrowed) or 0 for the default message. */
+GLEAM_NORETURN void gleam_rt_panic(uint32_t kind, const char *module,
+                              size_t module_length, const char *function,
+                              size_t function_length, uint32_t line,
+                              gleam_value message);
+
+/* The program's command line, as given to `main`. */
+int gleam_rt_argc(void);
+char **gleam_rt_argv(void);
+
+/* Defined by the entry module: runs the Gleam `main` function. */
+void gleam_main(void);
+
+/* --- Inline helpers ---------------------------------------------------- */
+
+/* Whether `value` is an immediate (not a pointer). */
+static inline int gleam_is_immediate(gleam_value value) { return (int)(value & 1); }
+
+/* The header of the object `value` points to. */
+static inline gleam_header *gleam_header_of(gleam_value value) {
+  return (gleam_header *)(uintptr_t)value;
+}
+
+/* The word of an object pointer. */
+static inline gleam_value gleam_from_pointer(const void *pointer) {
+  return (gleam_value)(uintptr_t)pointer;
+}
+
+/* Adds a reference to `value` (borrowed in, owned out). */
+static inline gleam_value gleam_dup(gleam_value value) {
+  if (!gleam_is_immediate(value)) {
+    gleam_header *header = gleam_header_of(value);
+    if (header->rc != 0) {
+      header->rc++;
+    }
+  }
+  return value;
+}
+
+/* Drops a reference to `value` (owned), freeing it at zero. */
+static inline void gleam_drop(gleam_value value) {
+  if (!gleam_is_immediate(value)) {
+    gleam_header *header = gleam_header_of(value);
+    if (header->rc == 1) {
+      gleam_rt_free(value);
+    } else if (header->rc != 0) {
+      header->rc--;
+    }
+  }
+}
+
+/* Allocates an object with rc 1 and `extra` bytes after the header. */
+static inline gleam_header *gleam_object_alloc(uint8_t kind, uint16_t tag,
+                                               uint8_t count, size_t extra) {
+  gleam_header *header = (gleam_header *)gleam_rt_alloc(sizeof(gleam_header) + extra);
+  header->rc = 1;
+  header->tag = tag;
+  header->kind = kind;
+  header->count = count;
+  return header;
+}
+
+/* Ints. The value must be in [-2^62, 2^62). */
+static inline gleam_value gleam_int(int64_t n) { return ((uint64_t)n << 1) | 1; }
+static inline int64_t gleam_int_value(gleam_value value) { return (int64_t)value >> 1; }
+
+/* Bools and Nil. */
+static inline gleam_value gleam_bool(int b) { return b ? GLEAM_TRUE : GLEAM_FALSE; }
+static inline int gleam_bool_value(gleam_value value) { return value == GLEAM_TRUE; }
+static inline gleam_value gleam_nil(void) { return GLEAM_NIL; }
+
+/* A constructor without fields, by tag. */
+static inline gleam_value gleam_nullary(uint32_t tag) { return ((gleam_value)tag << 1) | 1; }
+
+/* The constructor tag of any custom type value, list, tuple (0) or Bool. */
+static inline uint32_t gleam_tag(gleam_value value) {
+  if (gleam_is_immediate(value)) {
+    return (uint32_t)(value >> 1);
+  }
+  return gleam_header_of(value)->tag;
+}
+
+/* Floats (owned result). */
+static inline gleam_value gleam_float(double x) {
+  gleam_header *header = gleam_object_alloc(GLEAM_KIND_FLOAT, 0, 0, sizeof(double));
+  memcpy(header + 1, &x, sizeof(double));
+  return gleam_from_pointer(header);
+}
+static inline double gleam_float_value(gleam_value value) {
+  double x;
+  memcpy(&x, gleam_header_of(value) + 1, sizeof(double));
+  return x;
+}
+
+/* Strings: UTF-8 bytes with a length (owned result; `bytes` is copied). The
+ * data is followed by a NUL byte, so it is also a C string when it contains
+ * no NUL. */
+static inline gleam_value gleam_string_new(const char *bytes, size_t length) {
+  gleam_header *header =
+      gleam_object_alloc(GLEAM_KIND_STRING, 0, 0, sizeof(uint64_t) + length + 1);
+  uint64_t length64 = length;
+  memcpy(header + 1, &length64, sizeof(uint64_t));
+  char *data = (char *)(header + 1) + sizeof(uint64_t);
+  if (length != 0) {
+    memcpy(data, bytes, length);
+  }
+  data[length] = 0;
+  return gleam_from_pointer(header);
+}
+static inline gleam_value gleam_string(const char *c_string) {
+  return gleam_string_new(c_string, strlen(c_string));
+}
+static inline size_t gleam_string_length(gleam_value value) {
+  uint64_t length;
+  memcpy(&length, gleam_header_of(value) + 1, sizeof(uint64_t));
+  return (size_t)length;
+}
+static inline const char *gleam_string_data(gleam_value value) {
+  return (const char *)(gleam_header_of(value) + 1) + sizeof(uint64_t);
+}
+
+/* FIELDS objects: custom type values with fields, tuples, list cells. */
+
+/* A new FIELDS object with rc 1 and `count` (1 to 255) fields, all to be
+ * set with `gleam_set_field` before the value is used. */
+static inline gleam_value gleam_object_new(uint16_t tag, uint8_t count) {
+  gleam_header *header =
+      gleam_object_alloc(GLEAM_KIND_FIELDS, tag, count, sizeof(gleam_value) * count);
+  return gleam_from_pointer(header);
+}
+/* Field `index` of a FIELDS object (borrowed from it). */
+static inline gleam_value gleam_field(gleam_value object, size_t index) {
+  return ((gleam_value *)(gleam_header_of(object) + 1))[index];
+}
+/* Sets field `index` of a new object to `field` (owned, moved in). */
+static inline void gleam_set_field(gleam_value object, size_t index, gleam_value field) {
+  ((gleam_value *)(gleam_header_of(object) + 1))[index] = field;
+}
+
+/* Tuples (owned fields, owned result). */
+static inline gleam_value gleam_tuple(size_t count, const gleam_value *fields) {
+  gleam_value tuple = gleam_object_new(0, (uint8_t)count);
+  for (size_t i = 0; i < count; i++) {
+    gleam_set_field(tuple, i, fields[i]);
+  }
+  return tuple;
+}
+static inline gleam_value gleam_tuple2(gleam_value a, gleam_value b) {
+  gleam_value fields[2] = {a, b};
+  return gleam_tuple(2, fields);
+}
+
+/* Lists: `[]` is immediate tag 0, `[head, ..tail]` a FIELDS object with tag 1
+ * (owned arguments, owned result; head and tail are borrowed from `list`). */
+static inline gleam_value gleam_list_empty(void) { return GLEAM_EMPTY_LIST; }
+static inline gleam_value gleam_list_cons(gleam_value head, gleam_value tail) {
+  gleam_value cell = gleam_object_new(1, 2);
+  gleam_set_field(cell, 0, head);
+  gleam_set_field(cell, 1, tail);
+  return cell;
+}
+static inline int gleam_list_is_empty(gleam_value list) { return list == GLEAM_EMPTY_LIST; }
+static inline gleam_value gleam_list_head(gleam_value list) { return gleam_field(list, 0); }
+static inline gleam_value gleam_list_tail(gleam_value list) { return gleam_field(list, 1); }
+
+/* Results: `Ok(value)` is tag 0, `Error(value)` tag 1 (owned argument, owned
+ * result). */
+static inline gleam_value gleam_ok(gleam_value value) {
+  gleam_value result = gleam_object_new(0, 1);
+  gleam_set_field(result, 0, value);
+  return result;
+}
+static inline gleam_value gleam_error(gleam_value value) {
+  gleam_value result = gleam_object_new(1, 1);
+  gleam_set_field(result, 0, value);
+  return result;
+}
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif
