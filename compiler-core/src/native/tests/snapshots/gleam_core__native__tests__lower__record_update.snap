@@ -17,6 +17,7 @@ pub fn main(p: Person) {
 
 ----- NIR
 module my/mod
+type "my/mod.Person$type"/0 = Person(String, Int, Bool)
 
 private fn "my/mod.make"() {
   let v0* = "a"

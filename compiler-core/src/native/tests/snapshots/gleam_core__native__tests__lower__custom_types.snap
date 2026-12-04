@@ -31,6 +31,9 @@ pub fn main() {
 
 ----- NIR
 module my/mod
+type "my/mod.Shape$type"/0 = Circle(Float) | Square(Float, String) | Empty
+type "my/mod.Colour$type"/0 = Red | Green
+type "my/mod.Box$type"/0 = Box(Int)
 
 fn "my/mod.main"() {
   let v0* = 1.0

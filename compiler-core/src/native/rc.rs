@@ -303,6 +303,7 @@ impl Operands {
                 Operands::Borrowed(args.clone())
             }
             Expr::Field { object, .. } => Operands::Borrowed(vec![*object]),
+            Expr::Inspect { value, .. } => Operands::Borrowed(vec![*value]),
         }
     }
 

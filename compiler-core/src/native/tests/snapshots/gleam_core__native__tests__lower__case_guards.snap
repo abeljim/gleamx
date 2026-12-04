@@ -31,6 +31,7 @@ pub fn main(x: #(Int, Float), p: Person, l: List(Int), outer: Int) {
 
 ----- NIR
 module my/mod
+type "my/mod.Person$type"/0 = Person(String, Int)
 private const "my/mod.limit" = 10
 
 fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {

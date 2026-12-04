@@ -18,6 +18,10 @@
 //! - A function used as a value is the static closure `"<symbol>$closure"`
 //!   (rc 0, no captures) whose code `"<symbol>$code"` tail calls the function.
 //!   Both are `linkonce_odr`, or internal when the function is private.
+//! - Type descriptors (`gleam_type_desc` in `gleam_rt.h`) are private
+//!   constants, one per distinct [`nir::TypeDesc`]; each custom type's
+//!   `gleam_custom_type_desc` is a public constant `"<module>.<Type>$type"`
+//!   defined by its module and declared by the modules referring to it.
 //!
 //! **Constants across modules.** A constant's initializer must be a link-time
 //! constant expression, and the word stored in another module's constant
@@ -30,6 +34,7 @@
 //! ([`nir::Expr::Constant`]) is fine: it is a load from the declared global.
 
 mod body;
+mod descriptor;
 
 use std::collections::HashMap;
 
@@ -90,6 +95,7 @@ pub fn module(module: &nir::Module) -> Vec<u8> {
     let mut state = State::new(module);
     state.declare_functions(&mut b);
     state.define_constants(&mut b);
+    state.define_custom_types(&mut b);
     for function in &module.functions {
         body::define(&mut state, &mut b, function);
     }
@@ -195,6 +201,14 @@ pub(crate) enum RuntimeFunction {
     StringEq,
     /// `gleam_value gleam_rt_string_concat(gleam_value, gleam_value)`
     StringConcat,
+    /// `gleam_value gleam_rt_string_starts_with(gleam_value, gleam_value)`
+    StringStartsWith,
+    /// `gleam_value gleam_rt_string_drop_prefix(gleam_value, gleam_value)`
+    StringDropPrefix,
+    /// `gleam_value gleam_rt_echo(gleam_value header, gleam_value text)`
+    Echo,
+    /// `gleam_value gleam_rt_inspect(gleam_value, const gleam_type_desc *)`
+    Inspect,
     /// `noreturn void gleam_rt_panic(uint32_t kind, const char *module,
     /// size_t module_length, const char *function, size_t function_length,
     /// uint32_t line, gleam_value message_or_0)`
@@ -209,6 +223,10 @@ impl RuntimeFunction {
             RuntimeFunction::Eq => "gleam_rt_eq",
             RuntimeFunction::StringEq => "gleam_rt_string_eq",
             RuntimeFunction::StringConcat => "gleam_rt_string_concat",
+            RuntimeFunction::StringStartsWith => "gleam_rt_string_starts_with",
+            RuntimeFunction::StringDropPrefix => "gleam_rt_string_drop_prefix",
+            RuntimeFunction::Echo => "gleam_rt_echo",
+            RuntimeFunction::Inspect => "gleam_rt_inspect",
             RuntimeFunction::Panic => "gleam_rt_panic",
         }
     }
@@ -217,9 +235,13 @@ impl RuntimeFunction {
         match self {
             RuntimeFunction::Alloc => (Type::PTR, vec![Type::I64]),
             RuntimeFunction::Free => (Type::VOID, vec![Type::I64]),
-            RuntimeFunction::Eq | RuntimeFunction::StringEq | RuntimeFunction::StringConcat => {
-                (Type::I64, vec![Type::I64, Type::I64])
-            }
+            RuntimeFunction::Eq
+            | RuntimeFunction::StringEq
+            | RuntimeFunction::StringConcat
+            | RuntimeFunction::StringStartsWith
+            | RuntimeFunction::StringDropPrefix
+            | RuntimeFunction::Echo => (Type::I64, vec![Type::I64, Type::I64]),
+            RuntimeFunction::Inspect => (Type::I64, vec![Type::I64, Type::PTR]),
             RuntimeFunction::Panic => (
                 Type::VOID,
                 vec![
@@ -278,6 +300,10 @@ pub(crate) struct State<'m> {
     constants_in_progress: Vec<nir::Symbol>,
     /// Other modules' constant globals.
     external_constants: HashMap<nir::Symbol, VariableIndex>,
+    /// Pointers to type descriptors.
+    type_descs: HashMap<nir::TypeDesc, Constant>,
+    /// Custom type descriptor globals, defined here or declared.
+    custom_type_descs: HashMap<nir::Symbol, VariableIndex>,
     /// For unique names of private globals.
     next_private: u32,
 }
@@ -307,6 +333,8 @@ impl<'m> State<'m> {
             constant_words: HashMap::new(),
             constants_in_progress: Vec::new(),
             external_constants: HashMap::new(),
+            type_descs: HashMap::new(),
+            custom_type_descs: HashMap::new(),
             next_private: 0,
         }
     }

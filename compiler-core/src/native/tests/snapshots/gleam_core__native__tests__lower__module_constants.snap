@@ -34,6 +34,7 @@ pub fn main() {
 
 ----- NIR
 module my/mod
+type "my/mod.Wrapper$type"/0 = Wrapper(Int) | Nothing
 private const "my/mod.int" = 1
 const "my/mod.float" = 2.5
 const "my/mod.string" = "aother"

@@ -51,6 +51,10 @@ pub struct Module {
     /// C functions this module calls (`@external(native, ...)`), with their
     /// source files.
     pub externals: Vec<External>,
+    /// The constructors of the custom types this module defines, for
+    /// [`Expr::Inspect`]. Every custom type has one, so other modules can
+    /// refer to it by symbol (see "Type descriptors" in the design document).
+    pub custom_types: Vec<CustomTypeDesc>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +134,54 @@ pub struct External {
     /// The C source file, as written in `@external(native, <file>, ...)`,
     /// relative to the module.
     pub file: EcoString,
+}
+
+/// How [`Expr::Inspect`] prints a value of a type: the type with its
+/// arguments substituted, as far as it is known where the value is inspected.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TypeDesc {
+    /// Not known (a type variable): printed from the word alone, best effort.
+    Unknown,
+    Int,
+    Float,
+    String,
+    BitArray,
+    UtfCodepoint,
+    Bool,
+    Nil,
+    List(Box<TypeDesc>),
+    Result(Box<TypeDesc>, Box<TypeDesc>),
+    Tuple(Vec<TypeDesc>),
+    Fn {
+        arity: u32,
+    },
+    /// A custom type: the [`CustomTypeDesc`] `symbol` (defined by the type's
+    /// module) applied to `args`.
+    Custom {
+        symbol: Symbol,
+        args: Vec<TypeDesc>,
+    },
+    /// Parameter `n` of the custom type whose constructor field this
+    /// describes: only inside a [`CustomTypeDesc`].
+    Param(u32),
+}
+
+/// The constructors of a custom type, emitted as static data by the module
+/// defining the type, under `symbol` (`"<module>.<Type>$type"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomTypeDesc {
+    pub symbol: Symbol,
+    /// The number of type parameters: fields refer to them with
+    /// [`TypeDesc::Param`].
+    pub parameters: u32,
+    /// Indexed by constructor tag. Empty for an external type.
+    pub constructors: Vec<ConstructorDesc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstructorDesc {
+    pub name: EcoString,
+    pub fields: Vec<TypeDesc>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,6 +309,10 @@ pub enum Expr {
         index: u32,
         layout: ObjectLayout,
     },
+    /// The `String` showing `value` (borrowed) in Gleam syntax, like
+    /// `string.inspect` and `echo` on the Erlang target. `type_` is the
+    /// value's type.
+    Inspect { value: Var, type_: TypeDesc },
 }
 
 /// Primitive operations. They borrow their arguments and return owned values.
@@ -293,6 +349,17 @@ pub enum PrimOp {
     Eq,
     /// `<>`.
     StringConcat,
+    /// Whether the first `String` starts with the second: a string prefix
+    /// pattern's check.
+    StringStartsWith,
+    /// The first `String` without its first bytes, as many as the second
+    /// `String` has: the rest of a string prefix pattern. The first must
+    /// start with the second.
+    StringDropPrefix,
+    /// `echo`: writes the first `String` (the header), a newline, the second
+    /// `String` (the inspected value) and a newline to stderr, after flushing
+    /// stdout. Returns `Nil`.
+    Echo,
 }
 
 impl PrimOp {
@@ -323,6 +390,9 @@ impl PrimOp {
             PrimOp::EqString => "eq_string",
             PrimOp::Eq => "eq",
             PrimOp::StringConcat => "string_concat",
+            PrimOp::StringStartsWith => "string_starts_with",
+            PrimOp::StringDropPrefix => "string_drop_prefix",
+            PrimOp::Echo => "echo",
         }
     }
 
@@ -345,6 +415,9 @@ impl fmt::Display for Module {
                 "external {}/{} from {:?}",
                 external.symbol, external.arity, external.file
             )?;
+        }
+        for custom_type in &self.custom_types {
+            writeln!(f, "{custom_type}")?;
         }
         for constant in &self.constants {
             writeln!(
@@ -392,6 +465,65 @@ impl fmt::Display for DisplayConstant<'_> {
             ConstantValue::FunctionRef { symbol, arity } => write!(f, "fn \"{symbol}\"/{arity}"),
             ConstantValue::ConstantRef(symbol) => write!(f, "const \"{symbol}\""),
         }
+    }
+}
+
+/// `List(Int)`, `#(String, _)`, `fn/2`, `"m.Tree$type"($0)`, ...
+impl fmt::Display for TypeDesc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TypeDesc::Unknown => f.write_str("_"),
+            TypeDesc::Int => f.write_str("Int"),
+            TypeDesc::Float => f.write_str("Float"),
+            TypeDesc::String => f.write_str("String"),
+            TypeDesc::BitArray => f.write_str("BitArray"),
+            TypeDesc::UtfCodepoint => f.write_str("UtfCodepoint"),
+            TypeDesc::Bool => f.write_str("Bool"),
+            TypeDesc::Nil => f.write_str("Nil"),
+            TypeDesc::List(element) => write!(f, "List({element})"),
+            TypeDesc::Result(ok, error) => write!(f, "Result({ok}, {error})"),
+            TypeDesc::Tuple(elements) => {
+                f.write_str("#")?;
+                type_descs(f, elements)
+            }
+            TypeDesc::Fn { arity } => write!(f, "fn/{arity}"),
+            TypeDesc::Custom { symbol, args } => {
+                write!(f, "\"{symbol}\"")?;
+                if args.is_empty() {
+                    Ok(())
+                } else {
+                    type_descs(f, args)
+                }
+            }
+            TypeDesc::Param(n) => write!(f, "${n}"),
+        }
+    }
+}
+
+/// `(a, b, c)`
+fn type_descs(f: &mut fmt::Formatter<'_>, descs: &[TypeDesc]) -> fmt::Result {
+    f.write_str("(")?;
+    for (i, desc) in descs.iter().enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{desc}")?;
+    }
+    f.write_str(")")
+}
+
+/// `type "m.Tree$type"/1 = Leaf | Node("m.Tree$type"($0), $0)`
+impl fmt::Display for CustomTypeDesc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "type \"{}\"/{} =", self.symbol, self.parameters)?;
+        for (i, constructor) in self.constructors.iter().enumerate() {
+            f.write_str(if i == 0 { " " } else { " | " })?;
+            f.write_str(&constructor.name)?;
+            if !constructor.fields.is_empty() {
+                type_descs(f, &constructor.fields)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -563,6 +695,9 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
                 ObjectLayout::Closure(n) => format!("closure/{n}"),
             };
             write!(out, "{}.{index} ({layout})", DisplayVar(function, *object))
+        }
+        Expr::Inspect { value, type_ } => {
+            write!(out, "inspect({}) as {type_}", DisplayVar(function, *value))
         }
     }
 }

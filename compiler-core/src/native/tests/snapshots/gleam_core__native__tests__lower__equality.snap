@@ -14,6 +14,7 @@ pub fn main(a: Int, x: Float, s: String, c: Colour, l: List(Int), n: Nil) {
 
 ----- NIR
 module my/mod
+type "my/mod.Colour$type"/0 = Red | Green
 
 fn "my/mod.main"(v0:a!, v1:x*, v2:s*, v3:c!, v4:l, v5:n!) {
   let v6! = eq_immediate(v0:a!, v0:a!)

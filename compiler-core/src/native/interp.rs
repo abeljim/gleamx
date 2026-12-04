@@ -15,6 +15,12 @@
 //!
 //! Calls run on an explicit stack, so deep recursion does not grow the Rust
 //! stack, and tail calls (`let x = call ..; return x`) reuse their frame.
+//!
+//! What `echo` writes to stderr is collected in [`Program::stderr`].
+
+mod inspect;
+
+pub use inspect::{CustomTypes, format_float, inspect};
 
 use super::nir::{
     self, ConstantValue, Expr, Function, JoinId, ObjectLayout, PanicKind, PrimOp, Repr, Stmt,
@@ -526,6 +532,9 @@ pub struct Program {
     constants: HashMap<Symbol, Word>,
     externals: HashMap<Symbol, External>,
     heap: Heap,
+    custom_types: CustomTypes,
+    /// What `echo` wrote.
+    stderr: String,
 }
 
 impl fmt::Debug for Program {
@@ -548,7 +557,19 @@ impl Program {
         };
         let mut functions = HashMap::new();
         let mut definitions = HashMap::new();
+        let mut custom_types = CustomTypes::new();
         for module in modules {
+            for custom_type in &module.custom_types {
+                if custom_types
+                    .insert(custom_type.symbol.clone(), custom_type.clone())
+                    .is_some()
+                {
+                    return Err(program_error(format!(
+                        "{} defined twice",
+                        custom_type.symbol
+                    )));
+                }
+            }
             for function in &module.functions {
                 if functions
                     .insert(function.symbol.clone(), function.clone())
@@ -587,6 +608,8 @@ impl Program {
             constants,
             externals: HashMap::new(),
             heap,
+            custom_types,
+            stderr: String::new(),
         })
     }
 
@@ -604,6 +627,11 @@ impl Program {
         &mut self.heap
     }
 
+    /// What `echo` has written to stderr so far.
+    pub fn stderr(&self) -> &str {
+        &self.stderr
+    }
+
     /// Calls the function `symbol`, which takes ownership of `args`, and
     /// returns its (owned) result.
     pub fn call(&mut self, symbol: &str, args: Vec<Word>) -> Result<Word, InterpError> {
@@ -612,6 +640,8 @@ impl Program {
             constants: &self.constants,
             externals: &mut self.externals,
             heap: &mut self.heap,
+            custom_types: &self.custom_types,
+            stderr: &mut self.stderr,
         };
         machine.call(symbol, args)
     }
@@ -693,6 +723,8 @@ struct Machine<'p, 'h> {
     constants: &'p HashMap<Symbol, Word>,
     externals: &'h mut HashMap<Symbol, External>,
     heap: &'h mut Heap,
+    custom_types: &'p CustomTypes,
+    stderr: &'h mut String,
 }
 
 struct Frame<'p> {
@@ -1030,6 +1062,13 @@ impl<'p> Machine<'p, '_> {
                     None => return Err(frame.error(format!("field {index} out of range"))),
                 }
             }
+
+            Expr::Inspect { value, type_ } => {
+                let word = self.value(frame, *value)?;
+                let text = inspect(self.heap, self.custom_types, word, type_);
+                let text = frame.heap(text)?;
+                self.heap.string(&text)
+            }
         };
         Ok(Eval::Value(word))
     }
@@ -1113,6 +1152,27 @@ impl<'p> Machine<'p, '_> {
                 let mut string = heap.read_string(arg(0)?)?.clone();
                 string.push_str(heap.read_string(arg(1)?)?);
                 Ok(Some(heap.alloc_data(1, 0, Data::String(string))))
+            }
+            PrimOp::StringStartsWith => {
+                let string = heap.read_string(arg(0)?)?;
+                bool_result(string.starts_with(heap.read_string(arg(1)?)?.as_str()))
+            }
+            PrimOp::StringDropPrefix => {
+                let string = heap.read_string(arg(0)?)?;
+                let prefix = heap.read_string(arg(1)?)?;
+                let Some(rest) = string.strip_prefix(prefix.as_str()) else {
+                    return malformed(format!(
+                        "string_drop_prefix: {string:?} does not start with {prefix:?}"
+                    ));
+                };
+                let rest = rest.into();
+                Ok(Some(heap.alloc_data(1, 0, Data::String(rest))))
+            }
+            PrimOp::Echo => {
+                let header = heap.read_string(arg(0)?)?;
+                let text = heap.read_string(arg(1)?)?;
+                self.stderr.push_str(&format!("{header}\n{text}\n"));
+                Ok(Some(Word::NIL))
             }
         }
     }

@@ -1,0 +1,37 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: String) -> String {\n  case x {\n    \"a\" <> rest -> rest\n    \"b\" <> _ -> \"b\"\n    _ -> x\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: String) -> String {
+  case x {
+    "a" <> rest -> rest
+    "b" <> _ -> "b"
+    _ -> x
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  let v1* = "a"
+  let v2! = string_starts_with(v0:x*, v1*)
+  if v2! {
+    let v3* = "a"
+    let v4:rest* = string_drop_prefix(v0:x*, v3*)
+    return v4:rest*
+  } else {
+    let v5* = "b"
+    let v6! = string_starts_with(v0:x*, v5*)
+    if v6! {
+      let v7* = "b"
+      return v7*
+    } else {
+      return v0:x*
+    }
+  }
+}

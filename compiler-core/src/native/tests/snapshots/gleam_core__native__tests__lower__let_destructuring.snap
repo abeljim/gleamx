@@ -16,6 +16,7 @@ pub fn main(p: Point, t: #(Int, #(Int, Int))) {
 
 ----- NIR
 module my/mod
+type "my/mod.Point$type"/0 = Point(Int, Int)
 
 fn "my/mod.main"(v0:p*, v1:t*) {
   let v2:x! = v0:p*.0 (fields/2)

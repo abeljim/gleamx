@@ -10,7 +10,9 @@
 //! - primitive operations, calls to functions of the same module and calls
 //!   to the module's externals have the right number of arguments; objects
 //!   have at most 255 fields, constructed ones at least one; field indices are
-//!   within the layout; switch keys are distinct.
+//!   within the layout; switch keys are distinct;
+//! - custom type descriptors are defined once, their fields only use the
+//!   type's parameters, and an `Inspect`'s type uses none.
 //!
 //! Before `rc` there is no `Dup` or `Drop`. After `rc`, an abstract
 //! interpretation of every path checks linearity: each counted variable is
@@ -22,7 +24,7 @@
 //! checked once, owning its parameters and its free variables. A `Panic`
 //! path may leak (the program exits).
 
-use super::nir::{Expr, Function, JoinId, Module, ObjectLayout, Stmt, SwitchOn, Var};
+use super::nir::{Expr, Function, JoinId, Module, ObjectLayout, Stmt, SwitchOn, TypeDesc, Var};
 use super::rc::{Operands, VarSet, join_free_vars};
 use std::collections::{HashMap, HashSet};
 
@@ -45,6 +47,22 @@ pub fn module(module: &Module, phase: Phase) -> Result<(), Vec<String>> {
             errors.push(format!("function {} is defined twice", function.symbol));
         }
     }
+    let mut custom_types = HashSet::new();
+    for custom_type in &module.custom_types {
+        if !custom_types.insert(&custom_type.symbol) {
+            errors.push(format!("type {} is defined twice", custom_type.symbol));
+        }
+        for constructor in &custom_type.constructors {
+            for field in &constructor.fields {
+                if let Some(error) = type_desc(field, custom_type.parameters) {
+                    errors.push(format!(
+                        "type {} constructor {}: {error}",
+                        custom_type.symbol, constructor.name
+                    ));
+                }
+            }
+        }
+    }
     for function in &module.functions {
         errors.extend(self::function(module, function, phase));
     }
@@ -52,6 +70,33 @@ pub fn module(module: &Module, phase: Phase) -> Result<(), Vec<String>> {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Why a type descriptor is invalid where `parameters` type parameters are in
+/// scope, if it is.
+fn type_desc(desc: &TypeDesc, parameters: u32) -> Option<String> {
+    match desc {
+        TypeDesc::Param(n) if *n >= parameters => Some(format!(
+            "type parameter ${n} with {parameters} parameters in scope"
+        )),
+        TypeDesc::List(element) => type_desc(element, parameters),
+        TypeDesc::Result(ok, error) => {
+            type_desc(ok, parameters).or_else(|| type_desc(error, parameters))
+        }
+        TypeDesc::Tuple(descs) | TypeDesc::Custom { args: descs, .. } => {
+            descs.iter().find_map(|desc| type_desc(desc, parameters))
+        }
+        TypeDesc::Param(_)
+        | TypeDesc::Unknown
+        | TypeDesc::Int
+        | TypeDesc::Float
+        | TypeDesc::String
+        | TypeDesc::BitArray
+        | TypeDesc::UtfCodepoint
+        | TypeDesc::Bool
+        | TypeDesc::Nil
+        | TypeDesc::Fn { .. } => None,
     }
 }
 
@@ -299,6 +344,11 @@ impl Checker<'_> {
                         "field {index} of v{} with layout of {count} fields",
                         object.0
                     ));
+                }
+            }
+            Expr::Inspect { type_, .. } => {
+                if let Some(error) = type_desc(type_, 0) {
+                    self.error(format!("inspect: {error}"));
                 }
             }
             Expr::Var(_)

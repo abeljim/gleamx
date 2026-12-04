@@ -1,0 +1,25 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport gleam/string\n\npub fn main(x: Result(Int, Nil)) -> String {\n  string.inspect(x)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- gleam/string.gleam
+pub fn inspect(term: anything) -> String { todo }
+
+-- my/mod.gleam
+
+import gleam/string
+
+pub fn main(x: Result(Int, Nil)) -> String {
+  string.inspect(x)
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  let v1* = inspect(v0:x*) as Result(Int, Nil)
+  return v1*
+}

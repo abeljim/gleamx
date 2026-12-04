@@ -1,5 +1,6 @@
 //! Tests of the native target.
 
+mod inspect;
 mod interp;
 mod llvm;
 mod lower;

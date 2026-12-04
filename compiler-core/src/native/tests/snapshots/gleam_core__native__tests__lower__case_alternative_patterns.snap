@@ -17,6 +17,7 @@ pub fn main(t: T) {
 
 ----- NIR
 module my/mod
+type "my/mod.T$type"/0 = A(Int) | B(Int) | C
 
 fn "my/mod.main"(v0:t) {
   join j0(v1:x!) {

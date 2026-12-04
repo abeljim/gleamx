@@ -250,6 +250,7 @@ fn module(name: &str, functions: Vec<Function>) -> Module {
         functions,
         constants: Vec::new(),
         externals: Vec::new(),
+        custom_types: Vec::new(),
     }
 }
 
@@ -275,7 +276,7 @@ fn skip(reason: &str) {
 }
 
 /// clang 22 or newer, or `None` after [`skip`].
-fn clang() -> Option<PathBuf> {
+pub(super) fn clang() -> Option<PathBuf> {
     static CLANG: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let found = CLANG.get_or_init(|| match Tool::find(ToolKind::Clang) {
         Ok(tool) => Ok(tool.path().to_path_buf()),
@@ -296,10 +297,10 @@ fn opt() -> Option<PathBuf> {
 }
 
 /// A fresh directory, removed when dropped.
-struct TestDir(PathBuf);
+pub(super) struct TestDir(PathBuf);
 
 impl TestDir {
-    fn new(name: &str) -> TestDir {
+    pub(super) fn new(name: &str) -> TestDir {
         let dir =
             std::env::temp_dir().join(format!("gleam-native-llvm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -307,11 +308,11 @@ impl TestDir {
         TestDir(dir)
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
-    fn write(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+    pub(super) fn write(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
         let path = self.path(name);
         std::fs::write(&path, contents).expect("write test file");
         path
@@ -331,13 +332,13 @@ struct Run {
     stderr: String,
 }
 
-fn command_output(command: &mut Command) -> std::process::Output {
+pub(super) fn command_output(command: &mut Command) -> std::process::Output {
     command
         .output()
         .unwrap_or_else(|error| panic!("could not run {command:?}: {error}"))
 }
 
-fn verify(bitcode: &Path) {
+pub(super) fn verify(bitcode: &Path) {
     let Some(opt) = opt() else { return };
     let output = command_output(
         Command::new(opt)

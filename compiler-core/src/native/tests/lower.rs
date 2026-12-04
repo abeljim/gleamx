@@ -739,11 +739,63 @@ pub fn main(x: Result(Int, Int)) {
 }
 
 #[test]
-fn string_prefix_pattern_unsupported() {
-    assert_unsupported(
-        r#"pub fn main(x) { case x { "a" <> rest -> rest  _ -> "" } }"#,
-        "string prefix",
-        "case",
+fn string_prefix_pattern() {
+    // The rest is only computed in the branch that uses it.
+    assert_nir!(
+        r#"
+pub fn main(x: String) -> String {
+  case x {
+    "a" <> rest -> rest
+    "b" <> _ -> "b"
+    _ -> x
+  }
+}
+"#
+    );
+}
+
+#[test]
+fn string_prefix_patterns_and_literals() {
+    // Overlapping prefixes are checked in order: once `"wib"` matched, the
+    // rest is checked against `"ble"`.
+    assert_nir!(
+        r#"
+pub fn main(x: String) -> String {
+  case x {
+    "wibble" -> "exactly"
+    "wib" as start <> rest -> start <> rest
+    "w" <> rest -> rest
+    _ -> ""
+  }
+}
+"#
+    );
+}
+
+#[test]
+fn string_prefix_alternatives_and_nesting() {
+    assert_nir!(
+        r#"
+pub fn main(x: #(String, Int)) -> String {
+  case x {
+    #("x" <> rest, 1) | #("y" <> rest, _) -> rest
+    #("é" <> rest, n) if n > 2 -> rest
+    _ -> ""
+  }
+}
+"#
+    );
+}
+
+#[test]
+fn let_assert_string_prefix() {
+    assert_nir!(
+        r#"
+pub fn main(x: String) -> String {
+  let assert "key=" <> value = x
+  value
+}
+"#
     );
 }
 
@@ -828,8 +880,61 @@ pub fn f() {}
 }
 
 #[test]
-fn echo_unsupported() {
-    assert_unsupported("pub fn main() { echo 1 }", "echo", "echo");
+fn echo() {
+    assert_nir!(
+        r#"
+pub fn main(x: Int) {
+  echo x
+  echo [x] as "a list"
+  x
+  |> echo
+  |> fn(x) { x + 1 }
+  |> echo as "piped"
+}
+"#
+    );
+}
+
+#[test]
+fn type_descriptors() {
+    // Custom types are referred to by symbol; their descriptors list the
+    // constructors, whose fields refer to the type's parameters. Type
+    // variables at the inspection site are unknown.
+    assert_nir!(
+        ("other/types", "pub type Pair(a, b) { Pair(a, b) }"),
+        r#"
+import other/types.{type Pair}
+
+pub type Tree(a) {
+  Leaf
+  Node(Tree(a), a, List(Tree(a)))
+}
+
+pub type External
+
+pub fn main(tree: Tree(Pair(Int, b)), r: Result(#(Float, fn(Int) -> Bool), b)) {
+  echo tree
+  echo r
+}
+"#
+    );
+}
+
+#[test]
+fn string_inspect_is_an_intrinsic() {
+    assert_nir!(
+        (
+            "gleam/string",
+            "pub fn inspect(term: anything) -> String { todo }"
+        ),
+        r#"
+import gleam/string
+
+pub fn main(x: Result(Int, Nil)) -> String {
+  string.inspect(x)
+}
+"#
+    );
 }
 
 #[test]

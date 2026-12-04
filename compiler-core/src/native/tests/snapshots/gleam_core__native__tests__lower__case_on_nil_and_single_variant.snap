@@ -20,6 +20,7 @@ pub fn main(n: Nil, b: Box) {
 
 ----- NIR
 module my/mod
+type "my/mod.Box$type"/0 = Box(Int)
 
 fn "my/mod.main"(v0:n!, v1:b*) {
   join j0(v2:x!) {

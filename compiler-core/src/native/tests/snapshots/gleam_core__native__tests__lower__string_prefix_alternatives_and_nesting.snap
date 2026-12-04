@@ -1,0 +1,67 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: #(String, Int)) -> String {\n  case x {\n    #(\"x\" <> rest, 1) | #(\"y\" <> rest, _) -> rest\n    #(\"é\" <> rest, n) if n > 2 -> rest\n    _ -> \"\"\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: #(String, Int)) -> String {
+  case x {
+    #("x" <> rest, 1) | #("y" <> rest, _) -> rest
+    #("é" <> rest, n) if n > 2 -> rest
+    _ -> ""
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  join j0(v1:rest*) {
+    return v1:rest*
+  }
+  join j1() {
+    let v19* = ""
+    return v19*
+  }
+  let v2* = v0:x*.0 (fields/2)
+  let v3* = "x"
+  let v4! = string_starts_with(v2*, v3*)
+  if v4! {
+    let v5! = v0:x*.1 (fields/2)
+    switch int v5! {
+      1 ->
+        let v6* = "x"
+        let v7* = string_drop_prefix(v2*, v6*)
+        jump j0(v7*)
+      _ ->
+        jump j1()
+    }
+  } else {
+    let v8* = "y"
+    let v9! = string_starts_with(v2*, v8*)
+    if v9! {
+      let v10* = "y"
+      let v11* = string_drop_prefix(v2*, v10*)
+      jump j0(v11*)
+    } else {
+      let v12* = "é"
+      let v13! = string_starts_with(v2*, v12*)
+      if v13! {
+        let v14:n! = v0:x*.1 (fields/2)
+        let v15! = 2
+        let v16! = int_gt(v14:n!, v15!)
+        if v16! {
+          let v17* = "é"
+          let v18:rest* = string_drop_prefix(v2*, v17*)
+          return v18:rest*
+        } else {
+          jump j1()
+        }
+      } else {
+        jump j1()
+      }
+    }
+  }
+}

@@ -96,6 +96,71 @@ GLEAM_NORETURN void gleam_rt_panic(uint32_t kind, const char *module,
                               size_t function_length, uint32_t line,
                               gleam_value message);
 
+/* Whether string `a` starts with string `prefix` (borrowed arguments).
+ * Returns a Gleam Bool. */
+gleam_value gleam_rt_string_starts_with(gleam_value a, gleam_value prefix);
+
+/* A new string: `a` without its first `gleam_string_length(prefix)` bytes
+ * (borrowed arguments, owned result). `a` must start with `prefix`. */
+gleam_value gleam_rt_string_drop_prefix(gleam_value a, gleam_value prefix);
+
+/* `echo`: flushes stdout, then writes `header`, a newline, `text` and a
+ * newline to stderr (borrowed strings). Returns Nil. */
+gleam_value gleam_rt_echo(gleam_value header, gleam_value text);
+
+/* --- Type descriptors and inspection ----------------------------------- */
+
+/* A type descriptor says how to print a value of a type: the compiler emits
+ * one, as static data, for the static type at each `echo` and
+ * `string.inspect`. See "Type descriptors" in docs/native-backend.md. */
+enum {
+  GLEAM_TYPE_UNKNOWN = 0, /* a type variable: printed from the word alone */
+  GLEAM_TYPE_INT = 1,
+  GLEAM_TYPE_FLOAT = 2,
+  GLEAM_TYPE_STRING = 3,
+  GLEAM_TYPE_BIT_ARRAY = 4,
+  GLEAM_TYPE_UTF_CODEPOINT = 5,
+  GLEAM_TYPE_BOOL = 6,
+  GLEAM_TYPE_NIL = 7,
+  GLEAM_TYPE_LIST = 8,    /* args[0]: the elements */
+  GLEAM_TYPE_RESULT = 9,  /* args[0], args[1]: Ok and Error */
+  GLEAM_TYPE_TUPLE = 10,  /* count elements, args */
+  GLEAM_TYPE_FN = 11,     /* count: the arity */
+  GLEAM_TYPE_CUSTOM = 12, /* custom, applied to count args */
+  GLEAM_TYPE_PARAM = 13   /* count: the index of a parameter of the custom
+                             type whose constructor field this describes */
+};
+
+typedef struct gleam_type_desc gleam_type_desc;
+typedef struct gleam_custom_type_desc gleam_custom_type_desc;
+
+struct gleam_type_desc {
+  uint64_t kind; /* GLEAM_TYPE_* */
+  uint64_t count;
+  const gleam_custom_type_desc *custom; /* GLEAM_TYPE_CUSTOM, else NULL */
+  const gleam_type_desc *const *args;   /* count (LIST: 1, RESULT: 2) or NULL */
+};
+
+typedef struct {
+  const char *name; /* UTF-8, NUL-terminated */
+  uint64_t field_count;
+  const gleam_type_desc *const *fields; /* may use GLEAM_TYPE_PARAM */
+} gleam_constructor_desc;
+
+/* The constructors of a custom type, `"<module>.<Type>$type"`, emitted by
+ * the module defining the type. */
+struct gleam_custom_type_desc {
+  const char *name; /* "<module>.<Type>" */
+  uint64_t parameter_count;
+  uint64_t constructor_count;                /* 0 for an external type */
+  const gleam_constructor_desc *constructors; /* indexed by tag */
+};
+
+/* `value` (borrowed) in Gleam syntax, like `string.inspect` and `echo` on
+ * the Erlang target: an owned String. `type` describes the value's type;
+ * NULL is GLEAM_TYPE_UNKNOWN. */
+gleam_value gleam_rt_inspect(gleam_value value, const gleam_type_desc *type);
+
 /* The program's command line, as given to `main`. */
 int gleam_rt_argc(void);
 char **gleam_rt_argv(void);
@@ -254,6 +319,15 @@ static inline gleam_value gleam_list_cons(gleam_value head, gleam_value tail) {
 static inline int gleam_list_is_empty(gleam_value list) { return list == GLEAM_EMPTY_LIST; }
 static inline gleam_value gleam_list_head(gleam_value list) { return gleam_field(list, 0); }
 static inline gleam_value gleam_list_tail(gleam_value list) { return gleam_field(list, 1); }
+
+/* Any value (borrowed) in Gleam syntax, for externals that only have the
+ * word, like `fn to_string(a) -> String`: an owned String. Without the type,
+ * an Int and a constructor without fields look the same (both print as Ints),
+ * as do a tuple and a record (both print as tuples); see "Type descriptors"
+ * in docs/native-backend.md. */
+static inline gleam_value gleam_inspect_untyped(gleam_value value) {
+  return gleam_rt_inspect(value, NULL);
+}
 
 /* Results: `Ok(value)` is tag 0, `Error(value)` tag 1 (owned argument, owned
  * result). */

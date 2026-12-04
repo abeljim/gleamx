@@ -391,7 +391,10 @@ where
             let config = native::ModuleConfig {
                 module: &module.ast,
                 line_numbers: &module.ast.type_info.line_numbers,
-                path: &module.input_path,
+                path: module
+                    .input_path
+                    .strip_prefix(self.root)
+                    .unwrap_or(&module.input_path),
             };
             let bitcode = native::module_bitcode(&config).map_err(|error| match error {
                 native::Error::Unsupported { feature, location } => Error::NativeUnsupported {

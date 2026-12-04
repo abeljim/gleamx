@@ -20,6 +20,7 @@ pub fn main(s: Shared) {
 
 ----- NIR
 module my/mod
+type "my/mod.Shared$type"/0 = One(Int, Int) | Two(Int)
 
 fn "my/mod.main"(v0:s*) {
   switch tag v0:s* {

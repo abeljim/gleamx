@@ -106,7 +106,15 @@ impl Lowerer<'_> {
                 let scope = self.ctx().scope.clone();
                 let result = self
                     .pipeline_assignments(first_value, assignments)
-                    .and_then(|()| self.tail(finally, cont));
+                    .and_then(|previous| match finally.as_ref() {
+                        TypedExpr::Echo {
+                            expression: None, ..
+                        } => {
+                            let var = self.pipeline_step(finally, previous)?;
+                            Ok(self.ret(var, cont))
+                        }
+                        _ => self.tail(finally, cont),
+                    });
                 self.ctx().scope = scope;
                 result
             }
@@ -166,17 +174,63 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Binds the steps of a pipeline before the last one, returning the
+    /// value of the last of them.
     fn pipeline_assignments(
         &mut self,
         first_value: &TypedPipelineAssignment,
         assignments: &[(TypedPipelineAssignment, crate::ast::PipelineAssignmentKind)],
-    ) -> Result<()> {
-        let all = std::iter::once(first_value).chain(assignments.iter().map(|(a, _)| a));
-        for assignment in all {
-            let var = self.expr(&assignment.value)?;
-            self.ctx().bind(&assignment.name, var);
+    ) -> Result<Var> {
+        let mut previous = self.expr(&first_value.value)?;
+        self.ctx().bind(&first_value.name, previous);
+        for (assignment, _) in assignments {
+            previous = self.pipeline_step(&assignment.value, previous)?;
+            self.ctx().bind(&assignment.name, previous);
         }
-        Ok(())
+        Ok(previous)
+    }
+
+    /// A step of a pipeline, after the step whose value is `previous`: an
+    /// `echo` without an expression echoes `previous`.
+    fn pipeline_step(&mut self, step: &TypedExpr, previous: Var) -> Result<Var> {
+        match step {
+            TypedExpr::Echo {
+                expression: None,
+                location,
+                type_,
+                message,
+            } => self.echo(previous, type_, message.as_deref(), *location),
+            _ => self.expr(step),
+        }
+    }
+
+    /// `echo value as message`: prints the location, the message and the
+    /// inspected value to stderr like the Erlang target, and returns `value`.
+    fn echo(
+        &mut self,
+        value: Var,
+        type_: &Arc<Type>,
+        message: Option<&TypedExpr>,
+        location: SrcSpan,
+    ) -> Result<Var> {
+        let message = message.map(|message| self.expr(message)).transpose()?;
+        let type_ = self.type_desc(type_);
+        let text = self.let_(Expr::Inspect { value, type_ }, Repr::Boxed);
+        // The location is grey, like on the Erlang and JavaScript targets.
+        let location = eco_format!(
+            "\x1b[90m{}:{}\x1b[39m",
+            self.config.path,
+            self.line(location)
+        );
+        let header = match message {
+            None => self.let_(Expr::String(location), Repr::Boxed),
+            Some(message) => {
+                let location = self.let_(Expr::String(eco_format!("{location} ")), Repr::Boxed);
+                self.prim(PrimOp::StringConcat, vec![location, message])
+            }
+        };
+        let _ = self.prim(PrimOp::Echo, vec![header, text]);
+        Ok(value)
     }
 
     /// An expression in non-tail position: returns the variable holding its
@@ -220,7 +274,7 @@ impl Lowerer<'_> {
                 let scope = self.ctx().scope.clone();
                 let result = self
                     .pipeline_assignments(first_value, assignments)
-                    .and_then(|()| self.expr(finally));
+                    .and_then(|previous| self.pipeline_step(finally, previous));
                 self.ctx().scope = scope;
                 result
             }
@@ -368,10 +422,18 @@ impl Lowerer<'_> {
                 type_,
             } => self.panic(PanicKind::Panic, message.as_deref(), *location, type_),
 
-            TypedExpr::Echo { location, .. } => Err(Error::Unsupported {
-                feature: "echo".into(),
-                location: *location,
-            }),
+            TypedExpr::Echo {
+                expression: Some(expression),
+                location,
+                type_,
+                message,
+            } => {
+                let value = self.expr(expression)?;
+                self.echo(value, type_, message.as_deref(), *location)
+            }
+            TypedExpr::Echo {
+                expression: None, ..
+            } => unreachable!("echo without an expression outside of a pipeline"),
 
             TypedExpr::BitArray { location, .. } => Err(Error::Unsupported {
                 feature: "bit arrays".into(),
@@ -426,7 +488,8 @@ impl Lowerer<'_> {
             | PrimOp::FloatMul
             | PrimOp::FloatDiv
             | PrimOp::FloatNegate
-            | PrimOp::StringConcat => Repr::Boxed,
+            | PrimOp::StringConcat
+            | PrimOp::StringDropPrefix => Repr::Boxed,
             _ => Repr::Immediate,
         };
         self.let_(Expr::Prim { op, args }, repr)
@@ -662,6 +725,13 @@ impl Lowerer<'_> {
                 constructor: ModuleValueConstructor::Fn { name, module, .. },
                 ..
             } => {
+                if let [argument] = arguments
+                    && is_string_inspect(module, name)
+                {
+                    let value = self.expr(&argument.value)?;
+                    let type_ = self.type_desc(&argument.value.type_());
+                    return Ok(self.let_(Expr::Inspect { value, type_ }, Repr::Boxed));
+                }
                 let args = self.arguments(arguments)?;
                 let symbol = self.symbol(module, name);
                 Ok(self.let_(Expr::Call { symbol, args }, repr))
@@ -749,4 +819,11 @@ impl Lowerer<'_> {
             Repr::Boxed,
         ))
     }
+}
+
+/// Whether a function is the standard library's `string.inspect`, whose calls
+/// are lowered to [`Expr::Inspect`] with the type of the argument (its
+/// external could only inspect the untyped word).
+fn is_string_inspect(module: &str, name: &str) -> bool {
+    module == "gleam/string" && name == "inspect"
 }

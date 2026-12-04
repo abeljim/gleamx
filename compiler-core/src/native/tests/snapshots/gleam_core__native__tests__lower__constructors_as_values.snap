@@ -24,6 +24,7 @@ pub fn main() {
 
 ----- NIR
 module my/mod
+type "my/mod.Pair$type"/0 = Pair(Int, Int)
 
 private fn "my/mod.$my/mod.Pair"(v0, v1) {
   let v2* = #0(v0, v1)

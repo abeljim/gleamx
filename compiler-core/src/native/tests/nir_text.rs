@@ -3,12 +3,12 @@
 //! appear in the code and whose functions are on line 1.
 
 use crate::native::nir::{
-    Constant, ConstantValue, Expr, External, Function, JoinId, Linkage, Module, ObjectLayout,
-    PanicKind, PrimOp, Repr, Stmt, SwitchOn, Var, VarInfo,
+    Constant, ConstantValue, ConstructorDesc, CustomTypeDesc, Expr, External, Function, JoinId,
+    Linkage, Module, ObjectLayout, PanicKind, PrimOp, Repr, Stmt, SwitchOn, TypeDesc, Var, VarInfo,
 };
 use ecow::EcoString;
 
-const PRIM_OPS: [PrimOp; 25] = [
+const PRIM_OPS: [PrimOp; 28] = [
     PrimOp::IntAdd,
     PrimOp::IntSub,
     PrimOp::IntMul,
@@ -34,6 +34,9 @@ const PRIM_OPS: [PrimOp; 25] = [
     PrimOp::EqString,
     PrimOp::Eq,
     PrimOp::StringConcat,
+    PrimOp::StringStartsWith,
+    PrimOp::StringDropPrefix,
+    PrimOp::Echo,
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +136,7 @@ fn tokenize(text: &str) -> Vec<Token> {
                 '/' => "/",
                 '.' => ".",
                 '#' => "#",
+                '|' => "|",
                 _ => panic!("unexpected character {c:?}"),
             };
             tokens.push(Token::Punct(punct));
@@ -252,8 +256,14 @@ impl Parser {
             functions: vec![],
             constants: vec![],
             externals: vec![],
+            custom_types: vec![],
         };
         while self.peek().is_some() {
+            if self.at_word("type") {
+                self.position += 1;
+                module.custom_types.push(self.custom_type());
+                continue;
+            }
             if self.at_word("external") {
                 self.position += 1;
                 let symbol = self.word().into();
@@ -289,6 +299,97 @@ impl Parser {
             }
         }
         module
+    }
+
+    /// `"m.T$type"/1 = A | B(Int, $0)`, after `type`.
+    fn custom_type(&mut self) -> CustomTypeDesc {
+        let symbol = self.string();
+        self.expect("/");
+        let parameters = self.int();
+        self.expect("=");
+        let mut constructors = vec![];
+        while let Some(Token::Word(name)) = self.peek()
+            && name.starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            let name = name.as_str().into();
+            self.position += 1;
+            let fields = if self.at_punct("(") {
+                self.type_descs()
+            } else {
+                vec![]
+            };
+            constructors.push(ConstructorDesc { name, fields });
+            if !self.at_punct("|") {
+                break;
+            }
+            self.position += 1;
+        }
+        CustomTypeDesc {
+            symbol,
+            parameters,
+            constructors,
+        }
+    }
+
+    /// `(a, b)`
+    fn type_descs(&mut self) -> Vec<TypeDesc> {
+        self.expect("(");
+        let mut descs = vec![];
+        while !self.at_punct(")") {
+            if !descs.is_empty() {
+                self.expect(",");
+            }
+            descs.push(self.type_desc());
+        }
+        self.position += 1;
+        descs
+    }
+
+    fn type_desc(&mut self) -> TypeDesc {
+        match self.next() {
+            Token::Punct("#") => TypeDesc::Tuple(self.type_descs()),
+            Token::String(symbol) => {
+                let args = if self.at_punct("(") {
+                    self.type_descs()
+                } else {
+                    vec![]
+                };
+                TypeDesc::Custom { symbol, args }
+            }
+            Token::Word(word) => match word.as_str() {
+                "_" => TypeDesc::Unknown,
+                "Int" => TypeDesc::Int,
+                "Float" => TypeDesc::Float,
+                "String" => TypeDesc::String,
+                "BitArray" => TypeDesc::BitArray,
+                "UtfCodepoint" => TypeDesc::UtfCodepoint,
+                "Bool" => TypeDesc::Bool,
+                "Nil" => TypeDesc::Nil,
+                "List" => {
+                    let mut args = self.type_descs();
+                    assert_eq!(args.len(), 1, "List takes one argument");
+                    TypeDesc::List(Box::new(args.remove(0)))
+                }
+                "Result" => {
+                    let mut args = self.type_descs();
+                    assert_eq!(args.len(), 2, "Result takes two arguments");
+                    let error = args.remove(1);
+                    TypeDesc::Result(Box::new(args.remove(0)), Box::new(error))
+                }
+                "fn" => {
+                    self.expect("/");
+                    TypeDesc::Fn { arity: self.int() }
+                }
+                param if param.starts_with('$') => {
+                    TypeDesc::Param(param[1..].parse().expect("type parameter index"))
+                }
+                other => panic!("unknown type descriptor {other}"),
+            },
+            _ => {
+                self.position -= 1;
+                self.fail("a type descriptor")
+            }
+        }
     }
 
     fn constant_value(&mut self) -> ConstantValue {
@@ -590,6 +691,14 @@ impl Parser {
                         symbol,
                         args: self.vars_until(")"),
                     }
+                }
+                "inspect" => {
+                    self.expect("(");
+                    let value = self.var();
+                    self.expect(")");
+                    self.expect_word("as");
+                    let type_ = self.type_desc();
+                    Expr::Inspect { value, type_ }
                 }
                 "closure" => {
                     let code = self.string();

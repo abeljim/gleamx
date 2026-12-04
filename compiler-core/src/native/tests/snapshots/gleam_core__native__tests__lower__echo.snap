@@ -1,0 +1,49 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: Int) {\n  echo x\n  echo [x] as \"a list\"\n  x\n  |> echo\n  |> fn(x) { x + 1 }\n  |> echo as \"piped\"\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: Int) {
+  echo x
+  echo [x] as "a list"
+  x
+  |> echo
+  |> fn(x) { x + 1 }
+  |> echo as "piped"
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.main$1"(v0*, v1:x!) {
+  let v2! = 1
+  let v3! = int_add(v1:x!, v2!)
+  return v3!
+}
+
+fn "my/mod.main"(v0:x!) {
+  let v1* = inspect(v0:x!) as Int
+  let v2* = "\u{1b}[90msrc/my/mod.gleam:3\u{1b}[39m"
+  let v3! = echo(v2*, v1*)
+  let v4! = #0
+  let v5* = #1(v0:x!, v4!)
+  let v6* = "a list"
+  let v7* = inspect(v5*) as List(Int)
+  let v8* = "\u{1b}[90msrc/my/mod.gleam:4\u{1b}[39m "
+  let v9* = string_concat(v8*, v6*)
+  let v10! = echo(v9*, v7*)
+  let v11* = inspect(v0:x!) as Int
+  let v12* = "\u{1b}[90msrc/my/mod.gleam:6\u{1b}[39m"
+  let v13! = echo(v12*, v11*)
+  let v14* = closure "my/mod.main$1"[]
+  let v15:_pipe! = call_closure v14*(v0:x!)
+  let v16* = "piped"
+  let v17* = inspect(v15:_pipe!) as Int
+  let v18* = "\u{1b}[90msrc/my/mod.gleam:8\u{1b}[39m "
+  let v19* = string_concat(v18*, v16*)
+  let v20! = echo(v19*, v17*)
+  return v15:_pipe!
+}

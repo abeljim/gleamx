@@ -25,6 +25,8 @@ pub fn main(p: Person, r: other.R, s: Shared) {
 
 ----- NIR
 module my/mod
+type "my/mod.Person$type"/0 = Person(String, Int)
+type "my/mod.Shared$type"/0 = One(Int, Int) | Two(Int)
 
 fn "my/mod.main"(v0:p*, v1:r, v2:s*) {
   let v3! = v0:p*.1 (fields/2)

@@ -24,7 +24,8 @@ use ecow::EcoString;
 pub struct ModuleConfig<'a> {
     pub module: &'a TypedModule,
     pub line_numbers: &'a LineNumbers,
-    /// The module's source file.
+    /// The module's source file, relative to its package's root (`echo`
+    /// prints it, like the Erlang target).
     pub path: &'a Utf8Path,
 }
 
@@ -88,4 +89,10 @@ pub const RUNTIME_H_FILE_NAME: &str = "gleam_rt.h";
 /// The symbol of the Gleam function `name` in `module`.
 pub fn function_symbol(module: &str, name: &str) -> nir::Symbol {
     ecow::eco_format!("{module}.{name}")
+}
+
+/// The symbol of the [`nir::CustomTypeDesc`] of the custom type `name`
+/// defined in `module`.
+pub fn custom_type_symbol(module: &str, name: &str) -> nir::Symbol {
+    ecow::eco_format!("{module}.{name}$type")
 }

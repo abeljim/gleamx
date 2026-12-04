@@ -4,7 +4,8 @@
 //! variables are the subjects and the values reached through them (fields of
 //! a checked variant, elements of a tuple, head and tail of a list); they are
 //! read from their parent with `Field` the first time they are needed on a
-//! path, see [`Paths`].
+//! path, see [`Paths`]. The rest of a string after a prefix pattern is also
+//! computed (copied) the first time it is needed.
 //!
 //! A clause body reached from a single place in the tree is lowered there.
 //! One reached from several places (alternative patterns, or a clause after a
@@ -39,6 +40,12 @@ enum PathValue {
         index: u32,
         layout: ObjectLayout,
         repr: Repr,
+    },
+    /// Not computed yet: the `String` decision variable `parent` without
+    /// `prefix`, which it starts with.
+    StringRest {
+        parent: usize,
+        prefix: EcoString,
     },
 }
 
@@ -410,6 +417,13 @@ impl<'a> Lowerer<'a> {
                 let _ = paths.insert(id, PathValue::Bound(var));
                 var
             }
+            PathValue::StringRest { parent, prefix } => {
+                let string = self.materialize(paths, parent);
+                let prefix = self.let_(Expr::String(prefix), Repr::Boxed);
+                let var = self.prim(PrimOp::StringDropPrefix, vec![string, prefix]);
+                let _ = paths.insert(id, PathValue::Bound(var));
+                var
+            }
         }
     }
 
@@ -425,7 +439,14 @@ impl<'a> Lowerer<'a> {
             RuntimeCheck::Variant { fields, .. } => fields.iter().collect(),
             RuntimeCheck::Tuple { elements, .. } => elements.iter().collect(),
             RuntimeCheck::NonEmptyList { first, rest } => vec![first, rest],
-            RuntimeCheck::StringPrefix { .. } => return Err(unsupported_string_prefix(location)),
+            RuntimeCheck::StringPrefix { prefix, rest } => {
+                let value = PathValue::StringRest {
+                    parent: variable.id,
+                    prefix: string_literal(prefix),
+                };
+                let _ = paths.insert(rest.id, value);
+                return Ok(());
+            }
             RuntimeCheck::BitArray { .. } => return Err(unsupported_bit_array(location)),
             RuntimeCheck::Int { .. }
             | RuntimeCheck::Float { .. }
@@ -471,7 +492,6 @@ impl<'a> Lowerer<'a> {
                 self.record_check(&mut paths, variable, first, location)?;
                 self.decision(tree, paths, first_decision)
             }
-            RuntimeCheck::StringPrefix { .. } => Err(unsupported_string_prefix(location)),
             RuntimeCheck::BitArray { .. } => Err(unsupported_bit_array(location)),
 
             RuntimeCheck::Variant { .. }
@@ -552,19 +572,23 @@ impl<'a> Lowerer<'a> {
                 }))
             }
 
-            RuntimeCheck::Float { .. } | RuntimeCheck::String { .. } => {
+            RuntimeCheck::Float { .. }
+            | RuntimeCheck::String { .. }
+            | RuntimeCheck::StringPrefix { .. } => {
                 let value = self.materialize(&mut paths, variable.id);
-                self.literal_checks(tree, paths, value, choices, fallback)
+                self.literal_checks(tree, paths, variable, value, choices, fallback)
             }
         }
     }
 
     /// `if value == literal1 { .. } else if value == literal2 { .. } else ..`
-    /// for `Float` and `String` checks.
+    /// for `Float` and `String` checks, and string prefix checks
+    /// (`string_starts_with`), in order.
     fn literal_checks(
         &mut self,
         tree: &mut Tree<'_>,
         paths: Paths,
+        variable: &Variable,
         value: Var,
         choices: &[(RuntimeCheck, Decision)],
         fallback: &Decision,
@@ -572,6 +596,7 @@ impl<'a> Lowerer<'a> {
         let Some(((check, decision), rest)) = choices.split_first() else {
             return self.decision(tree, paths, fallback);
         };
+        let location = tree.location;
         let (literal, op) = match check {
             RuntimeCheck::Float { float_value } => (
                 self.let_(Expr::Float(float_value.value()), Repr::Boxed),
@@ -581,12 +606,21 @@ impl<'a> Lowerer<'a> {
                 self.let_(Expr::String(string_literal(value)), Repr::Boxed),
                 PrimOp::EqString,
             ),
+            RuntimeCheck::StringPrefix { prefix, .. } => (
+                self.let_(Expr::String(string_literal(prefix)), Repr::Boxed),
+                PrimOp::StringStartsWith,
+            ),
             _ => unreachable!("mixed checks in a switch"),
         };
         let condition = self.prim(op, vec![value, literal]);
-        let then = self.branch(|this| this.decision(tree, paths.clone(), decision))?;
-        let otherwise =
-            self.branch(|this| this.literal_checks(tree, paths.clone(), value, rest, fallback))?;
+        let then = self.branch(|this| {
+            let mut paths = paths.clone();
+            this.record_check(&mut paths, variable, check, location)?;
+            this.decision(tree, paths, decision)
+        })?;
+        let otherwise = self.branch(|this| {
+            this.literal_checks(tree, paths.clone(), variable, value, rest, fallback)
+        })?;
         Ok(self.finish(Stmt::If {
             condition,
             then: Box::new(then),
@@ -781,13 +815,6 @@ fn guard_operands(guard: &TypedClauseGuard) -> (&TypedClauseGuard, &TypedClauseG
 
 fn clause(clauses: &[TypedClause], index: usize) -> &TypedClause {
     clauses.get(index).expect("clause index")
-}
-
-fn unsupported_string_prefix(location: SrcSpan) -> Error {
-    Error::Unsupported {
-        feature: "string prefix patterns".into(),
-        location,
-    }
 }
 
 fn unsupported_bit_array(location: SrcSpan) -> Error {

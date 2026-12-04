@@ -1,0 +1,40 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other/types.{type Pair}\n\npub type Tree(a) {\n  Leaf\n  Node(Tree(a), a, List(Tree(a)))\n}\n\npub type External\n\npub fn main(tree: Tree(Pair(Int, b)), r: Result(#(Float, fn(Int) -> Bool), b)) {\n  echo tree\n  echo r\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other/types.gleam
+pub type Pair(a, b) { Pair(a, b) }
+
+-- my/mod.gleam
+
+import other/types.{type Pair}
+
+pub type Tree(a) {
+  Leaf
+  Node(Tree(a), a, List(Tree(a)))
+}
+
+pub type External
+
+pub fn main(tree: Tree(Pair(Int, b)), r: Result(#(Float, fn(Int) -> Bool), b)) {
+  echo tree
+  echo r
+}
+
+
+----- NIR
+module my/mod
+type "my/mod.Tree$type"/1 = Leaf | Node("my/mod.Tree$type"($0), $0, List("my/mod.Tree$type"($0)))
+type "my/mod.External$type"/0 =
+
+fn "my/mod.main"(v0:tree, v1:r*) {
+  let v2* = inspect(v0:tree) as "my/mod.Tree$type"("other/types.Pair$type"(Int, _))
+  let v3* = "\u{1b}[90msrc/my/mod.gleam:12\u{1b}[39m"
+  let v4! = echo(v3*, v2*)
+  let v5* = inspect(v1:r*) as Result(#(Float, fn/1), _)
+  let v6* = "\u{1b}[90msrc/my/mod.gleam:13\u{1b}[39m"
+  let v7! = echo(v6*, v5*)
+  return v1:r*
+}

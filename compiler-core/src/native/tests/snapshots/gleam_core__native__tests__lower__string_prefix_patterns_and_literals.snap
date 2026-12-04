@@ -1,0 +1,49 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: String) -> String {\n  case x {\n    \"wibble\" -> \"exactly\"\n    \"wib\" as start <> rest -> start <> rest\n    \"w\" <> rest -> rest\n    _ -> \"\"\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: String) -> String {
+  case x {
+    "wibble" -> "exactly"
+    "wib" as start <> rest -> start <> rest
+    "w" <> rest -> rest
+    _ -> ""
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  let v1* = "wibble"
+  let v2! = eq_string(v0:x*, v1*)
+  if v2! {
+    let v3* = "exactly"
+    return v3*
+  } else {
+    let v4* = "wib"
+    let v5! = string_starts_with(v0:x*, v4*)
+    if v5! {
+      let v6:start* = "wib"
+      let v7* = "wib"
+      let v8:rest* = string_drop_prefix(v0:x*, v7*)
+      let v9* = string_concat(v6:start*, v8:rest*)
+      return v9*
+    } else {
+      let v10* = "w"
+      let v11! = string_starts_with(v0:x*, v10*)
+      if v11! {
+        let v12* = "w"
+        let v13:rest* = string_drop_prefix(v0:x*, v12*)
+        return v13:rest*
+      } else {
+        let v14* = ""
+        return v14*
+      }
+    }
+  }
+}

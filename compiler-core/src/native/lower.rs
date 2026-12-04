@@ -5,10 +5,12 @@
 //! - `expr`: expressions, statements, calls and anonymous functions.
 //! - `case`: `case`, `let` and `let assert` decision trees, and guards.
 //! - `constant`: module constants and constant expressions.
+//! - `descriptor`: type descriptors, for `echo` and `string.inspect`.
 
 mod builder;
 mod case;
 mod constant;
+mod descriptor;
 mod expr;
 
 use super::{Error, ModuleConfig, nir};
@@ -45,11 +47,13 @@ pub fn module(config: &ModuleConfig<'_>) -> Result<nir::Module> {
     for function in &definitions.functions {
         lowerer.function(function)?;
     }
+    let custom_types = lowerer.custom_type_descs();
     Ok(nir::Module {
         name: lowerer.name,
         functions: lowerer.functions,
         constants: lowerer.constants,
         externals: lowerer.externals,
+        custom_types,
     })
 }
 

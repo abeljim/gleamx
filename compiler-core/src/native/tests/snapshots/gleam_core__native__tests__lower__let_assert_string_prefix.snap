@@ -1,0 +1,27 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: String) -> String {\n  let assert \"key=\" <> value = x\n  value\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: String) -> String {
+  let assert "key=" <> value = x
+  value
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x*) {
+  let v1* = "key="
+  let v2! = string_starts_with(v0:x*, v1*)
+  if v2! {
+    let v3* = "key="
+    let v4:value* = string_drop_prefix(v0:x*, v3*)
+    return v4:value*
+  } else {
+    let_assert in main line 3
+  }
+}

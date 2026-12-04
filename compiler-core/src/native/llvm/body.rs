@@ -716,6 +716,11 @@ impl Body<'_, '_, '_> {
                 let pointer = self.at(object, offset);
                 self.load(Type::I64, pointer, 8)
             }
+            Expr::Inspect { value, type_ } => {
+                let value = self.var(*value);
+                let desc = self.state.type_desc(self.wip.builder, type_).to_value();
+                self.call_runtime(RuntimeFunction::Inspect, &[value, desc])
+            }
         }
     }
 
@@ -858,6 +863,13 @@ impl Body<'_, '_, '_> {
             PrimOp::EqString => self.call_runtime(RuntimeFunction::StringEq, &[a, b]),
             PrimOp::Eq => self.call_runtime(RuntimeFunction::Eq, &[a, b]),
             PrimOp::StringConcat => self.call_runtime(RuntimeFunction::StringConcat, &[a, b]),
+            PrimOp::StringStartsWith => {
+                self.call_runtime(RuntimeFunction::StringStartsWith, &[a, b])
+            }
+            PrimOp::StringDropPrefix => {
+                self.call_runtime(RuntimeFunction::StringDropPrefix, &[a, b])
+            }
+            PrimOp::Echo => self.call_runtime(RuntimeFunction::Echo, &[a, b]),
         }
     }
 

@@ -95,8 +95,8 @@ variable used exactly once by inserting `Dup` (rc + 1) and `Drop` (rc - 1,
 freeing at 0), placing a `Drop` as early as possible (right after the last use,
 or at the start of each branch the variable is not used in).
 
-Borrowing operations (`Prim`, `CallExternal`, `Field`, `Switch`, `If`, `Panic`)
-read their operands without consuming them. A `Field` result is borrowed from
+Borrowing operations (`Prim`, `CallExternal`, `Field`, `Inspect`, `Switch`,
+`If`, `Panic`) read their operands without consuming them. A `Field` result is borrowed from
 its object, so `rc` dups it.
 
 A variable's `Repr` comes from its type and lets `rc` and codegen skip work:
@@ -128,6 +128,106 @@ inference for parameters, unboxed `Int`/`Float` locals.
   are `linkonce_odr`, emitted by every module that needs them.
 - Module constants are constant `i64` globals `"a/b.NAME"` holding the word.
 
+## String prefix patterns
+
+`case s { "ab" as prefix <> rest -> .. }` checks the prefix with the primitive
+`string_starts_with(s, "ab")`. The rest is
+`string_drop_prefix(s, "ab")`, a new `String` holding a copy of the bytes
+after the prefix, computed on the paths that use it only (like the fields of
+a matched record, see `lower/case.rs`). `prefix` is the literal. Checks on
+the same string (literals and prefixes) are tested in order with `if`s; once a
+prefix matched, the exhaustiveness checker only asks for the rest of the
+longer prefixes and literals that start with it.
+
+Copying makes `"a" <> rest -> f(rest)` loops quadratic in the length of the
+string. A zero-copy rest would need a new object kind (a slice: a pointer
+into its parent string, which it keeps alive), which every reader of a
+`String` (runtime, FFI helpers, codegen) would have to handle; it is left for
+the performance phase.
+
+## Type descriptors
+
+`echo` and `string.inspect` print values in Gleam syntax, but a word does not
+say what it is: the immediate 5 is the Int 2 or the third constructor
+without fields of some type, and a `FIELDS` object of tag 0 is a tuple or the
+first constructor of a custom type. So printing needs the value's type, which
+is known statically where it is inspected, up to type variables.
+
+At an inspection site lowering builds a `nir::TypeDesc` from the value's type
+and emits `Expr::Inspect { value, type_ }` (the value is borrowed, the result
+is an owned `String`). The descriptor is a tree: `Int`, `Float`, `String`,
+`BitArray`, `UtfCodepoint`, `Bool`, `Nil`, `List(e)`, `Result(o, e)`,
+`#(a, b, ..)`, `fn/arity`, `Custom(symbol, args)` and `Unknown` for type
+variables. A custom type is not expanded in the tree: `Custom` names the
+type's `nir::CustomTypeDesc`, applied to the descriptors of its type
+arguments. So `List(Option(Int))` is `List("gleam/option.Option$type"(Int))`,
+and recursive types need no cycles.
+
+Every module emits a `CustomTypeDesc` for each custom type it defines (also
+private, opaque and external ones), in `nir::Module::custom_types`, as the
+public constant `"<module>.<Type>$type"`: the constructor names by tag, and
+the descriptors of their fields, where `Param(n)` is the type's `n`th type
+parameter. Other modules refer to it by symbol; they cannot build it
+themselves as lowering only sees the interfaces of other modules, not their
+constructors. The prelude's types are built into the runtime.
+
+In the runtime (`gleam_rt.h`) a descriptor is a `gleam_type_desc` (kind,
+count, custom type, arguments) and a custom type a `gleam_custom_type_desc`
+(name, parameter count, constructors with names and field descriptors), all
+static data: the codegen emits one private constant per distinct
+`TypeDesc` in a module. `gleam_rt_inspect(value, type)` walks the value and
+the descriptor together on an explicit work stack. Entering a constructor's
+fields pushes an environment holding the custom type's arguments (and the
+environment they are relative to), so `Param(n)` resolves to the argument at
+the use site, however deeply generic types nest. The interpreter
+(`interp/inspect.rs`) implements the same printing.
+
+When the type is `Unknown` (inside a generic function), or the value does not
+fit its descriptor, the value is printed from its word alone: an immediate as
+an Int, a `FIELDS` object as a list if it is a chain of list cells, else as a
+tuple when its tag is 0, else `//native(#tag(fields))`; a closure as
+`//fn(...) { ... }` (closures do not record their arity). C externals that
+only receive a word can call `gleam_inspect_untyped(value)` for this.
+
+`string.inspect` is an intrinsic: a call to `gleam/string.inspect` with an
+argument is lowered to `Inspect` with the argument's type. Using it as a
+function value calls the standard library's function, which can only inspect
+the untyped word.
+
+### Output format
+
+The format is the Erlang target's (`compiler-core/templates/echo.erl`):
+
+- Ints and UtfCodepoints as integers; Floats as the shortest digits that read
+  back (`float_to_list(X, [short])`): decimal notation (`0.001`, `100.0`)
+  when it is no longer than the scientific one (`1.0e-4`, `1.0e3`) and the
+  magnitude is below 2^53, else scientific (`1.0e15`, `9.007199254740992e15`).
+- Strings quoted, with `\"`, `\\`, `\n`, `\r`, `\t`, `\f` escaped and
+  code points below 32 and from 127 to 159 written `\u{XXXX}`.
+- `True`, `False`, `Nil`, `#(a, b)`, `#()`, `[a, b]`; a non-empty list whose
+  elements are all Ints from 32 to 126 is `charlist.from_string("..")`, as on
+  Erlang (where such a list is a charlist).
+- Constructors by name, with their fields in parentheses, without labels:
+  `Ok(1)`, `Node(Leaf, 1, Leaf)`, `None`.
+- Functions as `//fn(a, b) { ... }`.
+- Bit arrays as `<<1, 2, 3:size(4)>>`, except that a byte-aligned bit array
+  holding valid UTF-8 prints as a string, as on Erlang (`<<104, 105>>` is
+  `"hi"`, `<<>>` is `""`).
+
+`echo value as message` writes `\x1b[90m<path>:<line>\x1b[39m <message>\n<value>\n`
+to stderr, where `<path>` is the module's source file relative to its
+package root, like on Erlang (the location is grey; without a message there
+is no space after it). Lowering builds the header as a `String` and calls the
+primitive `echo(header, inspected)`, which flushes stdout first so the output
+interleaves as written. The value of `echo x` is `x`; `x |> echo` echoes the
+previous step of the pipeline.
+
+Differences from Erlang: values whose type is not known print from their word
+(see above), where Erlang prints them in full; Ints are fixnums; Floats can
+be infinite or NaN on overflow, printed `Infinity`, `-Infinity` and `NaN`
+(Erlang raises instead). The JavaScript target differs from Erlang more:
+labelled fields, `1e+21`-style Floats, `//utfcodepoint(a)`.
+
 ## Externals (FFI)
 
 ```gleam
@@ -139,7 +239,8 @@ The first argument is a C source file relative to the module, like
 JavaScript's `.mjs` path; the build compiles and links it. The second is the C
 symbol. A C external takes `gleam_value` (`uint64_t`) arguments, which it
 *borrows*, and returns an owned `gleam_value`. `runtime/gleam_rt.h` provides
-the helpers to build and read values. The module defining the external emits
+the helpers to build and read values, and `gleam_inspect_untyped` to show any
+value (see "Type descriptors"). The module defining the external emits
 the Gleam-ABI wrapper `"a/b.print"`.
 
 ## Panics
@@ -171,9 +272,9 @@ error to stderr and exits with status 1.
    lists, records (access, update), closures, pipes, `use`, `case` with
    guards, `let assert`, `assert`, `panic`, `todo`, constants, externals to C,
    reference counting, `gleam run`/`gleam test` on `--target native`.
-2. `BitArray`s and bit array patterns, string prefix patterns, `echo` and
-   `string.inspect` (type descriptors), the `test/language` suite on native,
-   a `gleam_stdlib` with native externals.
+2. `BitArray`s and bit array patterns, string prefix patterns (done), `echo`
+   and `string.inspect` (type descriptors, done), the `test/language` suite
+   on native, a `gleam_stdlib` with native externals.
 3. Performance: Perceus reuse, borrow inference, unboxed Int/Float, inlining,
    bignum promotion.
 4. DWARF debug info, cross-compilation (target triples), wasm.
