@@ -373,10 +373,7 @@ impl Lowerer<'_> {
                 location: *location,
             }),
 
-            TypedExpr::BitArray { location, .. } => Err(Error::Unsupported {
-                feature: "bit arrays".into(),
-                location: *location,
-            }),
+            TypedExpr::BitArray { segments, .. } => self.bit_array(segments),
 
             TypedExpr::RecordUpdate {
                 location,

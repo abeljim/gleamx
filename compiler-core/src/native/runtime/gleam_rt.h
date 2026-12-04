@@ -45,7 +45,7 @@ enum {
   GLEAM_KIND_CLOSURE = 1, /* code pointer, then count captured words */
   GLEAM_KIND_FLOAT = 2,   /* double */
   GLEAM_KIND_STRING = 3,  /* uint64_t byte length, bytes, NUL */
-  GLEAM_KIND_BITS = 4     /* uint64_t bit length, bytes */
+  GLEAM_KIND_BITS = 4     /* bit length, data pointer, bytes or owner (below) */
 };
 
 /* The most fields an object can have. */
@@ -210,6 +210,94 @@ static inline size_t gleam_string_length(gleam_value value) {
 static inline const char *gleam_string_data(gleam_value value) {
   return (const char *)(gleam_header_of(value) + 1) + sizeof(uint64_t);
 }
+
+/* Bit arrays: BITS objects (see "Bit arrays" in docs/native-backend.md).
+ *
+ *   offset 0   header: tag = the position (0-7) of the first bit in data[0],
+ *              count = 0 when the object holds its bytes, 1 for a slice
+ *   offset 8   uint64_t length in bits
+ *   offset 16  const uint8_t *data
+ *   offset 24  the bytes (count 0), or the BITS object holding them (count 1,
+ *              a counted reference)
+ *
+ * Bit i is bit 7 - (tag + i) % 8 of data[(tag + i) / 8]: the first bit is the
+ * most significant one. Read bit arrays with the helpers below, which work
+ * for both forms. */
+
+static inline uint64_t gleam_bits_length(gleam_value bits) {
+  uint64_t length;
+  memcpy(&length, (const char *)gleam_header_of(bits) + 8, sizeof(length));
+  return length;
+}
+
+static inline const uint8_t *gleam_bits_data(gleam_value bits) {
+  const uint8_t *data;
+  memcpy(&data, (const char *)gleam_header_of(bits) + 16, sizeof(data));
+  return data;
+}
+
+/* The position of the first bit in `gleam_bits_data(bits)[0]`. */
+static inline unsigned gleam_bits_offset(gleam_value bits) { return gleam_header_of(bits)->tag; }
+
+/* Bits 8 * index to 8 * index + 7 of a bit array as a byte, the bits after
+ * its end being 0. `index` must be below `(gleam_bits_length(bits) + 7) / 8`. */
+static inline uint8_t gleam_bits_byte(gleam_value bits, uint64_t index) {
+  const uint8_t *data = gleam_bits_data(bits);
+  unsigned offset = gleam_bits_offset(bits);
+  uint64_t length = gleam_bits_length(bits);
+  unsigned byte = (unsigned)data[index] << offset;
+  if (offset != 0 && 8 * index + (8 - offset) < length) {
+    byte |= data[index + 1] >> (8 - offset);
+  }
+  byte &= 0xFF;
+  if (8 * index + 8 > length) {
+    byte &= 0xFFu << (8 * index + 8 - length);
+  }
+  return (uint8_t)byte;
+}
+
+/* A new bit array of `bit_length` zero bits (owned result). Its bytes can be
+ * written with `gleam_bits_bytes` until it is used. */
+static inline gleam_value gleam_bits_alloc(uint64_t bit_length) {
+  size_t bytes = (size_t)((bit_length + 7) / 8);
+  gleam_header *header = gleam_object_alloc(GLEAM_KIND_BITS, 0, 0, 16 + bytes);
+  uint8_t *data = (uint8_t *)header + 24;
+  memcpy((char *)header + 8, &bit_length, sizeof(bit_length));
+  memcpy((char *)header + 16, &data, sizeof(data));
+  if (bytes != 0) {
+    memset(data, 0, bytes);
+  }
+  return gleam_from_pointer(header);
+}
+
+/* The bytes of a bit array from `gleam_bits_alloc`. */
+static inline uint8_t *gleam_bits_bytes(gleam_value bits) {
+  return (uint8_t *)gleam_bits_data(bits);
+}
+
+/* A new bit array holding the first `bit_length` bits of `bytes` (copied;
+ * owned result). */
+static inline gleam_value gleam_bits_new(const uint8_t *bytes, uint64_t bit_length) {
+  gleam_value bits = gleam_bits_alloc(bit_length);
+  size_t whole = (size_t)(bit_length / 8);
+  unsigned rest = (unsigned)(bit_length % 8);
+  uint8_t *data = gleam_bits_bytes(bits);
+  if (whole != 0) {
+    memcpy(data, bytes, whole);
+  }
+  if (rest != 0) {
+    data[whole] = (uint8_t)(bytes[whole] & (0xFFu << (8 - rest)));
+  }
+  return bits;
+}
+
+/* The `length` bits of `bits` (borrowed) from bit `offset`, which must be
+ * within it, as a new reference: `bits` itself, a copy, or a slice sharing its
+ * bytes. */
+gleam_value gleam_rt_bits_slice(gleam_value bits, uint64_t offset, uint64_t length);
+
+/* Whether two bit arrays (borrowed) hold the same bits. */
+int gleam_rt_bits_equal(gleam_value a, gleam_value b);
 
 /* FIELDS objects: custom type values with fields, tuples, list cells. */
 

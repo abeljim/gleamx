@@ -4,10 +4,11 @@
 //! A module constant is static data. References to a constant of this module
 //! are inlined when evaluating another constant; constants of other modules
 //! are referenced by symbol unless they are a scalar (`Int`, `Float`,
-//! `String`, constructor without fields), which is inlined.
+//! `String`, `BitArray`, constructor without fields), which is inlined.
 
 use super::{
-    Error, Lowerer, Result, check_field_count, constructor_tag, int_value, linkage, string_literal,
+    Error, Lowerer, Result, bit_array, check_field_count, constructor_tag, int_value, linkage,
+    string_literal,
 };
 use crate::ast::{Constant, SrcSpan, TypedConstant, TypedModuleConstant};
 use crate::native::nir::{self, ConstantValue, Expr, Repr, Var};
@@ -47,7 +48,9 @@ fn is_scalar(constant: &TypedConstant) -> bool {
         Constant::Int { .. }
         | Constant::Float { .. }
         | Constant::String { .. }
-        | Constant::StringConcatenation { .. } => true,
+        | Constant::StringConcatenation { .. }
+        // Static data without references: inlining it is as cheap.
+        | Constant::BitArray { .. } => true,
         Constant::Record {
             arguments,
             record_constructor: Some(constructor),
@@ -62,13 +65,6 @@ fn is_scalar(constant: &TypedConstant) -> bool {
             _ => false,
         },
         _ => false,
-    }
-}
-
-fn unsupported_bit_array(location: SrcSpan) -> Error {
-    Error::Unsupported {
-        feature: "bit arrays".into(),
-        location,
     }
 }
 
@@ -179,7 +175,15 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            Constant::BitArray { location, .. } => Err(unsupported_bit_array(*location)),
+            Constant::BitArray { segments, location } => {
+                let bits = bit_array::constant_bits(segments)
+                    .ok_or_else(|| bit_array::invalid_constant(*location))?;
+                let size = bits.len();
+                Ok(ConstantValue::BitArray {
+                    bytes: bits.into_bytes(),
+                    size,
+                })
+            }
             Constant::Invalid { location, .. } => Err(Error::Unsupported {
                 feature: "invalid constants".into(),
                 location: *location,
@@ -367,7 +371,9 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            Constant::BitArray { location, .. } => Err(unsupported_bit_array(*location)),
+            Constant::BitArray { segments, location } => {
+                self.constant_bit_array(segments, *location)
+            }
             Constant::Invalid { location, .. } => Err(Error::Unsupported {
                 feature: "invalid constants".into(),
                 location: *location,

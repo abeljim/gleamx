@@ -120,6 +120,12 @@ pub enum ConstantValue {
     },
     /// The value of another constant, possibly in another module.
     ConstantRef(Symbol),
+    /// A `BITS` object holding `size` bits of `bytes`, most significant bit
+    /// first (see [`BitArrayOp`]).
+    BitArray {
+        bytes: Vec<u8>,
+        size: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +263,179 @@ pub enum Expr {
         index: u32,
         layout: ObjectLayout,
     },
+    /// A bit array operation. Operands are borrowed, the result is owned.
+    BitArray(BitArrayOp),
+}
+
+/// Bit array operations: building a bit array from segments, and the tests
+/// and reads of bit array patterns.
+///
+/// A bit array is a sequence of bits; bit 0 is the most significant bit of
+/// its first byte. Offsets and sizes are `Int` variables counting bits.
+/// Every operand is borrowed (segment values are copied into the new bit
+/// array) and the result is owned, like [`Expr::Prim`]. A slice may share the
+/// bytes of the bit array it is taken from (see "Bit arrays" in
+/// `docs/native-backend.md`): it holds its own counted reference to them.
+///
+/// Pattern reads must stay within the bit array: lowering only reads after the
+/// decision tree's size tests have passed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BitArrayOp {
+    /// A new bit array, the segments one after the other. A bit array whose
+    /// segments are all [`Segment::Literal`] is a static object.
+    Build(Vec<Segment>),
+    /// The number of bits of `bits` (an `Int`).
+    Length { bits: Var },
+    /// The `size` bits at `offset` as an `Int`. Values outside the fixnum
+    /// range are an `Int` overflow panic.
+    ReadInt {
+        bits: Var,
+        offset: Var,
+        size: Var,
+        endianness: Endianness,
+        signed: bool,
+    },
+    /// The `size` (16, 32 or 64) bits at `offset` as a `Float`. Only read
+    /// once [`BitArrayOp::IsFiniteFloat`] holds.
+    ReadFloat {
+        bits: Var,
+        offset: Var,
+        size: Var,
+        endianness: Endianness,
+    },
+    /// Whether `size` is 16, 32 or 64 and the `size` bits at `offset` are a
+    /// finite float (a `Bool`): Erlang's float segments do not match NaN or
+    /// infinities.
+    IsFiniteFloat {
+        bits: Var,
+        offset: Var,
+        size: Var,
+        endianness: Endianness,
+    },
+    /// The `size` bits at `offset` as a bit array; all the bits from
+    /// `offset` when `size` is `None`.
+    Slice {
+        bits: Var,
+        offset: Var,
+        size: Option<Var>,
+    },
+    /// Whether the `size` bits at `offset` are the first `size` bits of
+    /// `expected` (a `Bool`).
+    Matches {
+        bits: Var,
+        offset: Var,
+        expected: Vec<u8>,
+        size: u64,
+    },
+}
+
+/// A segment of [`BitArrayOp::Build`]. Sizes are in bits; a negative size
+/// counts as 0, like the Erlang target's `lists:max([Size, 0])`. Lowering
+/// checks the segments that can be invalid (a float size other than 16, 32
+/// and 64, a bit array shorter than its segment's size) and panics before
+/// building, where the Erlang target raises `badarg`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Segment {
+    /// `size` bits of `bytes`, most significant first: a segment known at
+    /// compile time.
+    Literal { bytes: Vec<u8>, size: u64 },
+    /// An `Int`, truncated to `size` bits (two's complement).
+    Int {
+        value: Var,
+        size: Var,
+        endianness: Endianness,
+    },
+    /// A `Float` as an IEEE 754 float of `size` (16, 32 or 64) bits.
+    Float {
+        value: Var,
+        size: Var,
+        endianness: Endianness,
+    },
+    /// A bit array: all of it, or its first `size` bits.
+    Bits { value: Var, size: Option<Var> },
+    /// A `String`, encoded.
+    String {
+        value: Var,
+        encoding: Encoding,
+        endianness: Endianness,
+    },
+    /// A `UtfCodepoint`, encoded.
+    Codepoint {
+        value: Var,
+        encoding: Encoding,
+        endianness: Endianness,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Endianness {
+    Big,
+    Little,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Encoding {
+    Utf8,
+    Utf16,
+    Utf32,
+}
+
+impl BitArrayOp {
+    /// The variables the operation reads.
+    pub fn operands(&self) -> Vec<Var> {
+        match self {
+            BitArrayOp::Build(segments) => segments
+                .iter()
+                .flat_map(|segment| match segment {
+                    Segment::Literal { .. } => vec![],
+                    Segment::Int { value, size, .. } | Segment::Float { value, size, .. } => {
+                        vec![*value, *size]
+                    }
+                    Segment::Bits { value, size } => std::iter::once(*value).chain(*size).collect(),
+                    Segment::String { value, .. } | Segment::Codepoint { value, .. } => {
+                        vec![*value]
+                    }
+                })
+                .collect(),
+            BitArrayOp::Length { bits } => vec![*bits],
+            BitArrayOp::ReadInt {
+                bits, offset, size, ..
+            }
+            | BitArrayOp::ReadFloat {
+                bits, offset, size, ..
+            }
+            | BitArrayOp::IsFiniteFloat {
+                bits, offset, size, ..
+            } => vec![*bits, *offset, *size],
+            BitArrayOp::Slice { bits, offset, size } => {
+                [*bits, *offset].into_iter().chain(*size).collect()
+            }
+            BitArrayOp::Matches { bits, offset, .. } => vec![*bits, *offset],
+        }
+    }
+
+    /// Whether the result is a static object: a `Build` of literals only.
+    pub fn is_static(&self) -> bool {
+        match self {
+            BitArrayOp::Build(segments) => segments
+                .iter()
+                .all(|segment| matches!(segment, Segment::Literal { .. })),
+            _ => false,
+        }
+    }
+
+    /// The representation of the result.
+    pub fn result_repr(&self) -> Repr {
+        match self {
+            BitArrayOp::Build(_) | BitArrayOp::ReadFloat { .. } | BitArrayOp::Slice { .. } => {
+                Repr::Boxed
+            }
+            BitArrayOp::Length { .. }
+            | BitArrayOp::ReadInt { .. }
+            | BitArrayOp::IsFiniteFloat { .. }
+            | BitArrayOp::Matches { .. } => Repr::Immediate,
+        }
+    }
 }
 
 /// Primitive operations. They borrow their arguments and return owned values.
@@ -391,6 +570,7 @@ impl fmt::Display for DisplayConstant<'_> {
             }
             ConstantValue::FunctionRef { symbol, arity } => write!(f, "fn \"{symbol}\"/{arity}"),
             ConstantValue::ConstantRef(symbol) => write!(f, "const \"{symbol}\""),
+            ConstantValue::BitArray { bytes, size } => write_bits(f, bytes, *size),
         }
     }
 }
@@ -563,6 +743,185 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
                 ObjectLayout::Closure(n) => format!("closure/{n}"),
             };
             write!(out, "{}.{index} ({layout})", DisplayVar(function, *object))
+        }
+        Expr::BitArray(op) => print_bit_array_op(function, op, out),
+    }
+}
+
+/// `<<1, 2, 5:3>>`: whole bytes, then the remaining bits as `value:size`.
+pub fn write_bits(out: &mut impl Write, bytes: &[u8], size: u64) -> fmt::Result {
+    out.write_str("<<")?;
+    let whole = (size / 8) as usize;
+    let rest = (size % 8) as u32;
+    for (i, byte) in bytes.iter().take(whole).enumerate() {
+        if i > 0 {
+            out.write_str(", ")?;
+        }
+        write!(out, "{byte}")?;
+    }
+    if rest > 0 {
+        if whole > 0 {
+            out.write_str(", ")?;
+        }
+        let last = bytes.get(whole).copied().unwrap_or(0);
+        write!(out, "{}:{rest}", last >> (8 - rest))?;
+    }
+    out.write_str(">>")
+}
+
+fn endianness_name(endianness: Endianness) -> &'static str {
+    match endianness {
+        Endianness::Big => "big",
+        Endianness::Little => "little",
+    }
+}
+
+fn encoding_name(encoding: Encoding) -> &'static str {
+    match encoding {
+        Encoding::Utf8 => "utf8",
+        Encoding::Utf16 => "utf16",
+        Encoding::Utf32 => "utf32",
+    }
+}
+
+fn print_segment(function: &Function, segment: &Segment, out: &mut String) -> fmt::Result {
+    let v = |var: Var| DisplayVar(function, var);
+    match segment {
+        Segment::Literal { bytes, size } => write_bits(out, bytes, *size),
+        Segment::Int {
+            value,
+            size,
+            endianness,
+        } => write!(
+            out,
+            "int {}:{} {}",
+            v(*value),
+            v(*size),
+            endianness_name(*endianness)
+        ),
+        Segment::Float {
+            value,
+            size,
+            endianness,
+        } => write!(
+            out,
+            "float {}:{} {}",
+            v(*value),
+            v(*size),
+            endianness_name(*endianness)
+        ),
+        Segment::Bits { value, size: None } => write!(out, "bits {}", v(*value)),
+        Segment::Bits {
+            value,
+            size: Some(size),
+        } => write!(out, "bits {}:{}", v(*value), v(*size)),
+        Segment::String {
+            value,
+            encoding,
+            endianness,
+        } => write!(
+            out,
+            "string {} {} {}",
+            v(*value),
+            encoding_name(*encoding),
+            endianness_name(*endianness)
+        ),
+        Segment::Codepoint {
+            value,
+            encoding,
+            endianness,
+        } => write!(
+            out,
+            "codepoint {} {} {}",
+            v(*value),
+            encoding_name(*encoding),
+            endianness_name(*endianness)
+        ),
+    }
+}
+
+fn print_bit_array_op(function: &Function, op: &BitArrayOp, out: &mut String) -> fmt::Result {
+    let v = |var: Var| DisplayVar(function, var);
+    match op {
+        BitArrayOp::Build(segments) => {
+            out.push_str("bits[");
+            for (i, segment) in segments.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                print_segment(function, segment, out)?;
+            }
+            out.push(']');
+            Ok(())
+        }
+        BitArrayOp::Length { bits } => write!(out, "bits_length({})", v(*bits)),
+        BitArrayOp::ReadInt {
+            bits,
+            offset,
+            size,
+            endianness,
+            signed,
+        } => write!(
+            out,
+            "bits_read_int({}, {}, {}) {} {}",
+            v(*bits),
+            v(*offset),
+            v(*size),
+            endianness_name(*endianness),
+            if *signed { "signed" } else { "unsigned" }
+        ),
+        BitArrayOp::ReadFloat {
+            bits,
+            offset,
+            size,
+            endianness,
+        } => write!(
+            out,
+            "bits_read_float({}, {}, {}) {}",
+            v(*bits),
+            v(*offset),
+            v(*size),
+            endianness_name(*endianness)
+        ),
+        BitArrayOp::IsFiniteFloat {
+            bits,
+            offset,
+            size,
+            endianness,
+        } => write!(
+            out,
+            "bits_is_finite_float({}, {}, {}) {}",
+            v(*bits),
+            v(*offset),
+            v(*size),
+            endianness_name(*endianness)
+        ),
+        BitArrayOp::Slice {
+            bits,
+            offset,
+            size: None,
+        } => write!(out, "bits_slice({}, {})", v(*bits), v(*offset)),
+        BitArrayOp::Slice {
+            bits,
+            offset,
+            size: Some(size),
+        } => write!(
+            out,
+            "bits_slice({}, {}, {})",
+            v(*bits),
+            v(*offset),
+            v(*size)
+        ),
+        BitArrayOp::Matches {
+            bits,
+            offset,
+            expected,
+            size,
+        } => {
+            write!(out, "bits_matches({}, {}, ", v(*bits), v(*offset))?;
+            write_bits(out, expected, *size)?;
+            out.push(')');
+            Ok(())
         }
     }
 }

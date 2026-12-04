@@ -1,5 +1,6 @@
 //! Tests of the native target.
 
+mod bit_array;
 mod interp;
 mod llvm;
 mod lower;

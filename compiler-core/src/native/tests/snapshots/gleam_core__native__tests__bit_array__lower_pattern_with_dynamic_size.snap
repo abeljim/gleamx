@@ -1,0 +1,123 @@
+---
+source: compiler-core/src/native/tests/bit_array.rs
+expression: "\npub fn main(bits: BitArray) {\n  case bits {\n    <<len, payload:bytes-size(len), rest:bits>> -> #(payload, rest)\n    <<0x12, _:5, 1.5:float-16, \"ok\":utf8, _:bytes>> -> #(<<>>, <<>>)\n    _ -> #(bits, bits)\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(bits: BitArray) {
+  case bits {
+    <<len, payload:bytes-size(len), rest:bits>> -> #(payload, rest)
+    <<0x12, _:5, 1.5:float-16, "ok":utf8, _:bytes>> -> #(<<>>, <<>>)
+    _ -> #(bits, bits)
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:bits*) {
+  join j0() {
+    let v56* = #0(v0:bits*, v0:bits*)
+    return v56*
+  }
+  let v1! = bits_length(v0:bits*)
+  let v2! = 8
+  let v3! = int_gt_eq(v1!, v2!)
+  if v3! {
+    let v4! = bits_length(v0:bits*)
+    let v5! = 8
+    let v6! = 0
+    let v7! = 8
+    let v8:len! = bits_read_int(v0:bits*, v6!, v7!) big unsigned
+    let v9! = 8
+    let v10! = int_mul(v8:len!, v9!)
+    let v11! = int_add(v5!, v10!)
+    let v12! = int_gt_eq(v4!, v11!)
+    if v12! {
+      let v13! = 8
+      let v14! = 8
+      let v15! = int_mul(v8:len!, v14!)
+      let v16:payload* = bits_slice(v0:bits*, v13!, v15!)
+      let v17! = 8
+      let v18! = 8
+      let v19! = int_mul(v8:len!, v18!)
+      let v20! = int_add(v17!, v19!)
+      let v21:rest* = bits_slice(v0:bits*, v20!)
+      let v22* = #0(v16:payload*, v21:rest*)
+      return v22*
+    } else {
+      let v23! = 0
+      let v24! = 8
+      let v25! = bits_matches(v0:bits*, v23!, <<18>>)
+      if v25! {
+        let v26! = bits_length(v0:bits*)
+        let v27! = 13
+        let v28! = int_gt_eq(v26!, v27!)
+        if v28! {
+          let v29! = bits_length(v0:bits*)
+          let v30! = 29
+          let v31! = int_gt_eq(v29!, v30!)
+          if v31! {
+            let v32! = 13
+            let v33! = 16
+            let v34! = bits_is_finite_float(v0:bits*, v32!, v33!) big
+            join j1(v35!) {
+              if v35! {
+                let v40! = bits_length(v0:bits*)
+                let v41! = 45
+                let v42! = int_gt_eq(v40!, v41!)
+                if v42! {
+                  let v43! = 29
+                  let v44! = 16
+                  let v45! = bits_matches(v0:bits*, v43!, <<111, 107>>)
+                  if v45! {
+                    let v46! = bits_length(v0:bits*)
+                    let v47! = 45
+                    let v48! = int_sub(v46!, v47!)
+                    let v49! = 8
+                    let v50! = int_rem(v48!, v49!)
+                    let v51! = 0
+                    let v52! = eq_immediate(v50!, v51!)
+                    if v52! {
+                      let v53* = bits[]
+                      let v54* = bits[]
+                      let v55* = #0(v53*, v54*)
+                      return v55*
+                    } else {
+                      jump j0()
+                    }
+                  } else {
+                    jump j0()
+                  }
+                } else {
+                  jump j0()
+                }
+              } else {
+                jump j0()
+              }
+            }
+            if v34! {
+              let v36* = bits_read_float(v0:bits*, v32!, v33!) big
+              let v37* = 1.5
+              let v38! = eq_float(v36*, v37*)
+              jump j1(v38!)
+            } else {
+              let v39! = #0
+              jump j1(v39!)
+            }
+          } else {
+            jump j0()
+          }
+        } else {
+          jump j0()
+        }
+      } else {
+        jump j0()
+      }
+    }
+  } else {
+    jump j0()
+  }
+}

@@ -3204,6 +3204,9 @@ pub struct CaseToCompile {
     /// The number of clauses in this case to compile.
     number_of_clauses: usize,
     variable_id: usize,
+    /// The endianness of `native` bit array segments. Big unless the target
+    /// says otherwise (the native target is little endian).
+    native_endianness: Endianness,
 }
 
 impl CaseToCompile {
@@ -3224,7 +3227,14 @@ impl CaseToCompile {
             number_of_clauses: 0,
             subject_variables,
             variable_id,
+            native_endianness: Endianness::Big,
         }
+    }
+
+    /// Sets the endianness of `native` bit array segments, for the patterns
+    /// added after this.
+    pub fn set_native_endianness(&mut self, endianness: Endianness) {
+        self.native_endianness = endianness;
     }
 
     /// Registers a `TypedClause` as one of the branches to be compiled.
@@ -3477,7 +3487,11 @@ impl CaseToCompile {
                 size: segment_size.clone(),
                 from: previous_end.clone(),
                 type_,
-                endianness: segment.endianness(),
+                endianness: if segment.has_native_option() {
+                    self.native_endianness
+                } else {
+                    segment.endianness()
+                },
                 signed: segment.signed(),
             };
 

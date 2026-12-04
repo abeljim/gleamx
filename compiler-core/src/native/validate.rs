@@ -22,7 +22,9 @@
 //! checked once, owning its parameters and its free variables. A `Panic`
 //! path may leak (the program exits).
 
-use super::nir::{Expr, Function, JoinId, Module, ObjectLayout, Stmt, SwitchOn, Var};
+use super::nir::{
+    BitArrayOp, Expr, Function, JoinId, Module, ObjectLayout, Repr, Segment, Stmt, SwitchOn, Var,
+};
 use super::rc::{Operands, VarSet, join_free_vars};
 use std::collections::{HashMap, HashSet};
 
@@ -301,6 +303,7 @@ impl Checker<'_> {
                     ));
                 }
             }
+            Expr::BitArray(op) => self.bit_array_op(op),
             Expr::Var(_)
             | Expr::Int(_)
             | Expr::Float(_)
@@ -310,6 +313,89 @@ impl Checker<'_> {
             | Expr::FunctionRef { .. }
             | Expr::CallClosure { .. } => {}
         }
+    }
+
+    /// Bit array operands: bit arrays, strings and floats are boxed, sizes
+    /// and offsets immediate; literal bytes hold their bits.
+    fn bit_array_op(&mut self, op: &BitArrayOp) {
+        let function = self.function;
+        let mut errors = vec![];
+        let mut expect = |var: Var, repr: Repr, what: &str| {
+            let actual = function.repr(var);
+            if actual != repr && actual != Repr::Any {
+                errors.push(format!("bit array {what} v{} is {actual:?}", var.0));
+            }
+        };
+        let literal = |bytes: &[u8], size: u64| (bytes.len() as u64) * 8 >= size;
+        match op {
+            BitArrayOp::Build(segments) => {
+                for segment in segments {
+                    match segment {
+                        Segment::Literal { bytes, size } => {
+                            if !literal(bytes, *size) {
+                                self.errors
+                                    .push(format!("literal segment of {size} bits is too short"));
+                            }
+                        }
+                        Segment::Int { value, size, .. } => {
+                            expect(*value, Repr::Immediate, "int segment");
+                            expect(*size, Repr::Immediate, "segment size");
+                        }
+                        Segment::Float { value, size, .. } => {
+                            expect(*value, Repr::Boxed, "float segment");
+                            expect(*size, Repr::Immediate, "segment size");
+                        }
+                        Segment::Bits { value, size } => {
+                            expect(*value, Repr::Boxed, "bits segment");
+                            if let Some(size) = size {
+                                expect(*size, Repr::Immediate, "segment size");
+                            }
+                        }
+                        Segment::String { value, .. } => {
+                            expect(*value, Repr::Boxed, "string segment")
+                        }
+                        Segment::Codepoint { value, .. } => {
+                            expect(*value, Repr::Immediate, "codepoint segment")
+                        }
+                    }
+                }
+            }
+            BitArrayOp::Length { bits } => expect(*bits, Repr::Boxed, "operand"),
+            BitArrayOp::ReadInt {
+                bits, offset, size, ..
+            }
+            | BitArrayOp::ReadFloat {
+                bits, offset, size, ..
+            }
+            | BitArrayOp::IsFiniteFloat {
+                bits, offset, size, ..
+            } => {
+                expect(*bits, Repr::Boxed, "operand");
+                expect(*offset, Repr::Immediate, "offset");
+                expect(*size, Repr::Immediate, "size");
+            }
+            BitArrayOp::Slice { bits, offset, size } => {
+                expect(*bits, Repr::Boxed, "operand");
+                expect(*offset, Repr::Immediate, "offset");
+                if let Some(size) = size {
+                    expect(*size, Repr::Immediate, "size");
+                }
+            }
+            BitArrayOp::Matches {
+                bits,
+                offset,
+                expected,
+                size,
+            } => {
+                expect(*bits, Repr::Boxed, "operand");
+                expect(*offset, Repr::Immediate, "offset");
+                if !literal(expected, *size) {
+                    self.errors
+                        .push(format!("bits_matches of {size} bits is too short"));
+                }
+            }
+        }
+        self.errors.extend(errors);
     }
 
     // --- Linearity ------------------------------------------------------

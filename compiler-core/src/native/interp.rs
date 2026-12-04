@@ -16,11 +16,14 @@
 //! Calls run on an explicit stack, so deep recursion does not grow the Rust
 //! stack, and tail calls (`let x = call ..; return x`) reuse their frame.
 
+use super::bits::{Bits, COPY_MAX_BITS};
 use super::nir::{
-    self, ConstantValue, Expr, Function, JoinId, ObjectLayout, PanicKind, PrimOp, Repr, Stmt,
-    SwitchOn, Symbol, Var,
+    self, BitArrayOp, ConstantValue, Expr, Function, JoinId, ObjectLayout, PanicKind, PrimOp, Repr,
+    Segment, Stmt, SwitchOn, Symbol, Var,
 };
 use ecow::EcoString;
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -89,6 +92,22 @@ pub enum Data {
     Closure { code: Code, captures: Vec<Word> },
     Float(f64),
     String(EcoString),
+    Bits(BitsData),
+}
+
+/// A `BITS` object, like the runtime's (see "Bit arrays" in the design
+/// document): its own bytes, or a slice of a flat bit array it holds a
+/// reference to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BitsData {
+    Flat(Bits),
+    Slice {
+        /// A flat bit array.
+        owner: Word,
+        /// The first bit in the owner.
+        offset: u64,
+        len: u64,
+    },
 }
 
 /// What calling a closure runs.
@@ -219,6 +238,7 @@ pub struct Heap {
     slots: Vec<Slot>,
     free: Vec<usize>,
     static_strings: HashMap<EcoString, Word>,
+    static_bits: HashMap<Bits, Word>,
     static_floats: HashMap<u64, Word>,
     static_closures: HashMap<Symbol, Word>,
 }
@@ -284,6 +304,74 @@ impl Heap {
         let word = self.alloc_data(0, 0, Data::Float(value));
         let _ = self.static_floats.insert(value.to_bits(), word);
         word
+    }
+
+    fn static_bits(&mut self, bits: Bits) -> Word {
+        if let Some(word) = self.static_bits.get(&bits) {
+            return *word;
+        }
+        let word = self.alloc_data(0, 0, Data::Bits(BitsData::Flat(bits.clone())));
+        let _ = self.static_bits.insert(bits, word);
+        word
+    }
+
+    /// A new flat bit array (rc 1).
+    pub fn new_bits(&mut self, bits: Bits) -> Word {
+        self.alloc_data(1, 0, Data::Bits(BitsData::Flat(bits)))
+    }
+
+    /// The contents of a bit array.
+    pub fn read_bits(&self, word: Word) -> Result<Bits, HeapError> {
+        match &self.object(word)?.data {
+            Data::Bits(BitsData::Flat(bits)) => Ok(bits.clone()),
+            Data::Bits(BitsData::Slice { owner, offset, len }) => {
+                match &self.object(*owner)?.data {
+                    Data::Bits(BitsData::Flat(bits)) if offset + len <= bits.len() => {
+                        Ok(bits.slice(*offset, *len))
+                    }
+                    _ => malformed(format!("{:#x} is not a valid slice", word.0)),
+                }
+            }
+            _ => malformed(format!("{:#x} is not a BitArray", word.0)),
+        }
+    }
+
+    /// The `len` bits of the bit array `word` (borrowed) from `offset`, as a
+    /// new reference: the same object, a copy, or a slice sharing the bytes,
+    /// like `gleam_rt_bits_slice`.
+    pub fn slice_bits(&mut self, word: Word, offset: u64, len: u64) -> Result<Word, HeapError> {
+        let bits = self.read_bits(word)?;
+        if offset.checked_add(len).is_none_or(|end| end > bits.len()) {
+            return malformed(format!(
+                "slice of {len} bits at {offset} of a bit array of {} bits",
+                bits.len()
+            ));
+        }
+        if offset == 0 && len == bits.len() {
+            self.dup(word)?;
+            return Ok(word);
+        }
+        if len <= COPY_MAX_BITS {
+            return Ok(self.new_bits(bits.slice(offset, len)));
+        }
+        let (owner, start) = match &self.object(word)?.data {
+            Data::Bits(BitsData::Slice {
+                owner,
+                offset: start,
+                ..
+            }) => (*owner, *start),
+            _ => (word, 0),
+        };
+        self.dup(owner)?;
+        Ok(self.alloc_data(
+            1,
+            0,
+            Data::Bits(BitsData::Slice {
+                owner,
+                offset: start + offset,
+                len,
+            }),
+        ))
     }
 
     fn static_closure(&mut self, symbol: &Symbol, arity: u32) -> Word {
@@ -396,7 +484,8 @@ impl Heap {
             match object.map(|object| object.data) {
                 Some(Data::Fields(fields)) => work.extend(fields),
                 Some(Data::Closure { captures, .. }) => work.extend(captures),
-                Some(Data::Float(_) | Data::String(_)) | None => {}
+                Some(Data::Bits(BitsData::Slice { owner, .. })) => work.push(owner),
+                Some(Data::Float(_) | Data::String(_) | Data::Bits(BitsData::Flat(_))) | None => {}
             }
         }
         Ok(())
@@ -460,6 +549,15 @@ impl Heap {
                     out.push_str(&format!("{string:?}"));
                     continue;
                 }
+                Data::Bits(_) => {
+                    match self.read_bits(word) {
+                        Ok(bits) => {
+                            let _ = nir::write_bits(&mut out, bits.bytes(), bits.len());
+                        }
+                        Err(_) => out.push_str("<bad bit array>"),
+                    }
+                    continue;
+                }
                 Data::Fields(fields) => {
                     out.push_str(&format!("#{}(", object.tag));
                     work.push(Item::Text(")"));
@@ -498,8 +596,14 @@ impl Heap {
             if !left.is_pointer() || !right.is_pointer() {
                 return Ok(false);
             }
+            let (left_word, right_word) = (left, right);
             let (left, right) = (self.object(left)?, self.object(right)?);
             match (&left.data, &right.data) {
+                (Data::Bits(_), Data::Bits(_)) => {
+                    if self.read_bits(left_word)? != self.read_bits(right_word)? {
+                        return Ok(false);
+                    }
+                }
                 (Data::Fields(a), Data::Fields(b)) => {
                     if left.tag != right.tag || a.len() != b.len() {
                         return Ok(false);
@@ -683,6 +787,7 @@ fn constant_value(
         ConstantValue::ConstantRef(symbol) => {
             constant(heap, definitions, done, in_progress, symbol)?
         }
+        ConstantValue::BitArray { bytes, size } => heap.static_bits(Bits::from_bytes(bytes, *size)),
     })
 }
 
@@ -1030,8 +1135,184 @@ impl<'p> Machine<'p, '_> {
                     None => return Err(frame.error(format!("field {index} out of range"))),
                 }
             }
+
+            Expr::BitArray(op) => self.bit_array_op(frame, op)?,
         };
         Ok(Eval::Value(word))
+    }
+
+    fn bit_array_op(&mut self, frame: &Frame<'p>, op: &BitArrayOp) -> Result<Word, InterpError> {
+        let int = |this: &Self, var: Var| -> Result<i64, InterpError> {
+            let word = this.value(frame, var)?;
+            frame.heap(heap_int(word))
+        };
+        // A size or offset: negative ones count as 0.
+        let size = |this: &Self, var: Var| -> Result<u64, InterpError> {
+            Ok(int(this, var)?.max(0) as u64)
+        };
+        let bits = |this: &Self, var: Var| -> Result<Bits, InterpError> {
+            let word = this.value(frame, var)?;
+            frame.heap(this.heap.read_bits(word))
+        };
+        // Checks that `size` bits at `offset` are within `bits`.
+        let in_range = |bits: &Bits, offset: u64, size: u64| -> Result<(), InterpError> {
+            if offset
+                .checked_add(size)
+                .is_some_and(|end| end <= bits.len())
+            {
+                Ok(())
+            } else {
+                Err(frame.error(format!(
+                    "read of {size} bits at {offset} of a bit array of {} bits",
+                    bits.len()
+                )))
+            }
+        };
+        Ok(match op {
+            BitArrayOp::Build(segments) => {
+                let mut built = Bits::new();
+                for segment in segments {
+                    match segment {
+                        Segment::Literal { bytes, size } => built.push_slice(bytes, 0, *size),
+                        Segment::Int {
+                            value,
+                            size: segment_size,
+                            endianness,
+                        } => {
+                            let value = BigInt::from(int(self, *value)?);
+                            built.push_int(&value, size(self, *segment_size)?, *endianness);
+                        }
+                        Segment::Float {
+                            value,
+                            size: segment_size,
+                            endianness,
+                        } => {
+                            let word = self.value(frame, *value)?;
+                            let value = frame.heap(self.heap.read_float(word))?;
+                            let segment_size = size(self, *segment_size)?;
+                            if !built.push_float(value, segment_size, *endianness) {
+                                return Err(
+                                    frame.error(format!("float segment of {segment_size} bits"))
+                                );
+                            }
+                        }
+                        Segment::Bits {
+                            value,
+                            size: segment_size,
+                        } => {
+                            let value = bits(self, *value)?;
+                            let segment_size = match segment_size {
+                                Some(var) => size(self, *var)?,
+                                None => value.len(),
+                            };
+                            in_range(&value, 0, segment_size)?;
+                            built.push_slice(value.bytes(), 0, segment_size);
+                        }
+                        Segment::String {
+                            value,
+                            encoding,
+                            endianness,
+                        } => {
+                            let word = self.value(frame, *value)?;
+                            let string = frame.heap(self.heap.read_string(word))?.clone();
+                            built.push_string(&string, *encoding, *endianness);
+                        }
+                        Segment::Codepoint {
+                            value,
+                            encoding,
+                            endianness,
+                        } => {
+                            let codepoint = int(self, *value)?;
+                            let codepoint = u32::try_from(codepoint)
+                                .map_err(|_| frame.error("codepoint out of range"))?;
+                            built.push_codepoint(codepoint, *encoding, *endianness);
+                        }
+                    }
+                }
+                if op.is_static() {
+                    self.heap.static_bits(built)
+                } else {
+                    self.heap.new_bits(built)
+                }
+            }
+            BitArrayOp::Length { bits: var } => {
+                let length = bits(self, *var)?.len();
+                Word::int(length as i64).ok_or_else(|| frame.error("length out of range"))?
+            }
+            BitArrayOp::ReadInt {
+                bits: var,
+                offset,
+                size: read_size,
+                endianness,
+                signed,
+            } => {
+                let value = bits(self, *var)?;
+                let (offset, read_size) = (size(self, *offset)?, size(self, *read_size)?);
+                in_range(&value, offset, read_size)?;
+                let int = value.read_int(offset, read_size, *endianness, *signed);
+                match int.to_i64().and_then(Word::int) {
+                    Some(word) => word,
+                    None => {
+                        return Err(InterpError::IntOverflow {
+                            function: frame.function.symbol.clone(),
+                        });
+                    }
+                }
+            }
+            BitArrayOp::ReadFloat {
+                bits: var,
+                offset,
+                size: read_size,
+                endianness,
+            } => {
+                let value = bits(self, *var)?;
+                let (offset, read_size) = (size(self, *offset)?, size(self, *read_size)?);
+                in_range(&value, offset, read_size)?;
+                match value.read_float(offset, read_size, *endianness) {
+                    Some(float) if float.is_finite() => self.heap.float(float),
+                    _ => return Err(frame.error("bits_read_float of a non finite float")),
+                }
+            }
+            BitArrayOp::IsFiniteFloat {
+                bits: var,
+                offset,
+                size: read_size,
+                endianness,
+            } => {
+                let value = bits(self, *var)?;
+                let (offset, read_size) = (size(self, *offset)?, size(self, *read_size)?);
+                in_range(&value, offset, read_size)?;
+                let finite = value
+                    .read_float(offset, read_size, *endianness)
+                    .is_some_and(f64::is_finite);
+                Word::bool(finite)
+            }
+            BitArrayOp::Slice {
+                bits: var,
+                offset,
+                size: slice_size,
+            } => {
+                let word = self.value(frame, *var)?;
+                let length = frame.heap(self.heap.read_bits(word))?.len();
+                let offset = size(self, *offset)?;
+                let slice_size = match slice_size {
+                    Some(var) => size(self, *var)?,
+                    None => length.saturating_sub(offset),
+                };
+                frame.heap(self.heap.slice_bits(word, offset, slice_size))?
+            }
+            BitArrayOp::Matches {
+                bits: var,
+                offset,
+                expected,
+                size: match_size,
+            } => {
+                let value = bits(self, *var)?;
+                let offset = size(self, *offset)?;
+                in_range(&value, offset, *match_size)?;
+                Word::bool(value.matches(offset, expected, *match_size))
+            }
+        })
     }
 
     /// The result of a primitive operation, or `None` on `Int` overflow.

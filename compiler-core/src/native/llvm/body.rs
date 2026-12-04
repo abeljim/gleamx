@@ -5,6 +5,8 @@
 //! the phis are completed after the body (which can jump to its own join
 //! point, for loops).
 
+mod bits;
+
 use std::collections::HashMap;
 
 use gleam_llvm_ir::builder::{
@@ -38,6 +40,7 @@ pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Fun
         uncounted: vec![false; function.vars.len()],
         joins: HashMap::new(),
         overflow: None,
+        ints: bits::known_ints(function),
     };
     for (index, param) in function.params.iter().enumerate() {
         let value = body.wip.arg(index as u32);
@@ -65,6 +68,9 @@ struct Body<'s, 'm, 'b> {
     joins: HashMap<nir::JoinId, Join>,
     /// The block panicking with an Int overflow, shared by the function.
     overflow: Option<Block>,
+    /// The `Int` literals of variables bound to one, for the bit array fast
+    /// paths.
+    ints: HashMap<Var, i64>,
 }
 
 impl Body<'_, '_, '_> {
@@ -716,6 +722,7 @@ impl Body<'_, '_, '_> {
                 let pointer = self.at(object, offset);
                 self.load(Type::I64, pointer, 8)
             }
+            Expr::BitArray(op) => self.bit_array(op),
         }
     }
 
