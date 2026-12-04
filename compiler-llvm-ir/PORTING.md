@@ -442,10 +442,10 @@ Phase 2, textual IR output (`print.rs` and the `format` fns):
   `write_str`; `Type.format` finds the names of the predefined types by index
   (`Type::NAMED` is in index order, checked by a test); integer constants
   whose magnitude fits in one limb print without a `BigInt`.
-- `print` reads the function it prints through `self.functions[function_i]`
-  at each use (upstream copies the struct, whose slices still point into the
-  builder), since value formatting needs `&mut Builder` while the
-  instructions are read. Printing never changes a function.
+- `print` clones each `Function` before printing it (upstream copies the
+  struct, whose slices still point into the builder); value formatting needs
+  `&mut Builder` while the instructions are read. Printing never changes a
+  function, so the snapshot is exact.
 - `printToFile` renders the whole module into a `String`, then writes and
   flushes it (upstream streams through a 4000-byte buffer). `dump` writes to
   the locked stderr and ignores errors.
