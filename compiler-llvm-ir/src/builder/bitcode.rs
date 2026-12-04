@@ -607,7 +607,7 @@ fn write_call_record<A: CallAbbrev>(
     let builder = adapter.metadata_adapter.constant_adapter.builder;
     let (fixed_args, varargs) = params
         .args()
-        .split_at(params.type_id().function_parameters(builder).len());
+        .split_at(params.type_id().function_parameters_len(builder));
     if !adapter.is_forward_reference(params.callee()) && !adapter.has_forward_reference(varargs) {
         return function_block.write_abbrev_adapted(params, adapter);
     }
@@ -655,7 +655,7 @@ fn value_and_type_operands(
             extra
                 .trail
                 .next_into::<Value>(extra.data.args_len, func, operands);
-            let params_len = extra.data.ty.function_parameters(builder).len();
+            let params_len = extra.data.ty.function_parameters_len(builder);
             operands.drain(..params_len);
             operands.insert(0, extra.data.callee);
         }

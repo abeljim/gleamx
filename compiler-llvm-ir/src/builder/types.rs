@@ -394,6 +394,20 @@ impl Type {
         }
     }
 
+    /// Rust-only: `functionParameters(...).len`, without copying the
+    /// parameters out of the extra array.
+    pub fn function_parameters_len(self, builder: &Builder) -> usize {
+        let item = builder.type_items[self.0 as usize];
+        match item.tag {
+            TypeTag::Function | TypeTag::VarargFunction => {
+                builder
+                    .type_extra_data::<TypeFunction>(item.data)
+                    .params_len as usize
+            }
+            _ => unreachable!(),
+        }
+    }
+
     // zig: Builder.zig:1207 functionReturn
     pub fn function_return(self, builder: &Builder) -> Type {
         let item = builder.type_items[self.0 as usize];

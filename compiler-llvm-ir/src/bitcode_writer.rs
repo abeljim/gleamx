@@ -613,6 +613,7 @@ impl<'a, B: Block> BlockWriter<'a, B> {
         }
 
         impl<Ad: Adapter + ?Sized> AbbrevFieldVisitor for WriteField<'_, '_, Ad> {
+            #[inline(always)]
             fn visit<F: AbbrevField>(&mut self, param: &F) {
                 let adapter = self.adapter;
                 loop {
@@ -834,6 +835,7 @@ macro_rules! abbrev {
             const FIELD_COUNT: usize = { let names: &[&str] = &[$(stringify!($field)),*]; names.len() };
 
             #[allow(unused_variables)]
+            #[inline]
             fn visit_fields<V: $crate::bitcode_writer::AbbrevFieldVisitor>(&self, visitor: &mut V) {
                 $(visitor.visit(&self.$field);)*
             }
