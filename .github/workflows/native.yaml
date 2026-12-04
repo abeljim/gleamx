@@ -1,0 +1,103 @@
+# CI for the native target (docs/native-backend.md,
+# https://github.com/abeljim/gleamx/issues/3). Separate from ci.yaml, and only
+# run when the native backend, the LLVM IR builder it uses or this workflow
+# change.
+name: native
+
+on:
+  push:
+    paths:
+      - "compiler-core/src/native.rs"
+      - "compiler-core/src/native/**"
+      - "compiler-cli/src/native.rs"
+      - "compiler-llvm-ir/**"
+      - "docs/native-backend.md"
+      - "test/project_native/**"
+      - ".github/workflows/native.yaml"
+  pull_request:
+    paths:
+      - "compiler-core/src/native.rs"
+      - "compiler-core/src/native/**"
+      - "compiler-cli/src/native.rs"
+      - "compiler-llvm-ir/**"
+      - "docs/native-backend.md"
+      - "test/project_native/**"
+      - ".github/workflows/native.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The same pinned toolchain as llvm-ir.yaml.
+  RUST_TOOLCHAIN: "1.100.1"
+  LLVM_MAJOR: "22"
+  # The Erlang the execution tests' expected output is generated with.
+  OTP_VERSION: "28.0.1"
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The native tests fail instead of skipping when clang 22 is missing.
+      GLEAM_NATIVE_REQUIRE_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install clang and LLVM 22
+        run: |
+          . /etc/os-release
+          curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "llvm-$LLVM_MAJOR"
+          # `clang` and `opt` (which the tests use to verify bitcode) are
+          # LLVM 22's.
+          echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
+      - name: Install Erlang
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+      - name: Tool versions
+        run: |
+          clang --version
+          opt --version | head -n 3
+          erl -noshell -eval 'io:format("OTP ~s~n", [erlang:system_info(otp_release)]), halt().'
+
+      - name: Native tests (lowering, rc, codegen, execution)
+        run: cargo test -p gleam-core "native::"
+
+      - name: Build the CLI
+        run: cargo build --bin gleam
+
+      - name: test/project_native with gleam run and gleam test
+        working-directory: test/project_native
+        run: |
+          gleam="$GITHUB_WORKSPACE/target/debug/gleam"
+          expected="Hello, from the native target!"
+          output="$("$gleam" run)"
+          echo "$output"
+          [ "$output" = "$expected" ]
+          output="$("$gleam" test)"
+          echo "$output"
+          [ "$output" = "$expected" ]
+          # --target overrides gleam.toml's target.
+          output="$("$gleam" run --target native)"
+          [ "$output" = "$expected" ]
+
+      - name: Execution tests' expected output still matches the Erlang target
+        run: |
+          compiler-core/src/native/tests/exec/regenerate.sh
+          git add --intent-to-add compiler-core/src/native/tests/exec/cases
+          git diff --exit-code --stat -- compiler-core/src/native/tests/exec/cases
