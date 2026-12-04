@@ -400,11 +400,27 @@ the helpers to build and read values, and `gleam_inspect_untyped` to show any
 value (see "Type descriptors"). The module defining the external emits
 the Gleam-ABI wrapper `"a/b.print"`.
 
+C calls a Gleam function value (a closure) with `gleam_rt_call<n>(closure,
+arg1, ..., argn)`, n up to 8. Closure code uses `tailcc`, which C cannot call,
+so the entry module defines these as C-callable wrappers. They take the
+closure and the arguments owned and return an owned result, so an external
+calling a closure it borrowed dups it (and each borrowed argument) first.
+
+A function that has neither a Gleam body nor a native external is left out
+of the native build, as on JavaScript. The type checker only allows that for
+private functions that only code unable to run on native uses, such as the
+Gleam body of a function that has a native external.
+
 ## Panics
 
 `panic`, `todo`, failed `let assert` and failed `assert` call
 `gleam_rt_panic(kind, module, function, line, message)`, which prints the
 error to stderr and exits with status 1.
+
+Test runners catch panics: `gleam_rt_catch_panic(run, &result)` calls `run`
+and returns 0 if it panics. The panic is still reported on stderr, then
+`longjmp`s back. The objects that the abandoned frames owned are leaked, so
+`GLEAM_RT_CHECK_LEAKS` does not report at exit after a caught panic.
 
 ## Building, running, testing
 
@@ -422,6 +438,22 @@ error to stderr and exits with status 1.
   then run the executable with the program's arguments and exit with its
   status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
   and `clang-22` on `PATH` reporting LLVM 22 or newer.
+- The entry module also defines `gleam_rt_tests`, an array of `{ module,
+  function, run }` naming the public functions without arguments of the root
+  package's test modules (those under `test/`, found by path because the
+  build cache does not keep a module's origin). `run` is a C wrapper of the
+  function. Erlang and JavaScript test runners find tests by reflection; on
+  native, gleeunit's runner reads this table instead (see `native/README.md`).
+
+## The standard library
+
+`native/gleam_stdlib` is a fork of `gleam_stdlib` with a native external
+for every function that has no Gleam implementation, written in C in its
+`src/gleam_stdlib*.c`, plus `@target(native)` variants where the stdlib has
+target-specific code. Its whole test suite runs natively with
+`gleam test --target native`, through its vendored gleeunit (whose `main`
+has a native external using `gleam_rt_tests` and `gleam_rt_catch_panic`).
+Packages use it as a path dependency (`native/README.md`).
 
 ## Tests
 

@@ -113,3 +113,31 @@ gleam_value test_tag(gleam_value value) { return gleam_int(gleam_tag(value)); }
 
 /* The argument itself (a new reference): makes a UtfCodepoint of an Int. */
 gleam_value test_identity(gleam_value value) { return gleam_dup(value); }
+
+/* Calls the closure `f` twice with `a` and `b`, printing the Int results. */
+gleam_value test_call2(gleam_value f, gleam_value a, gleam_value b) {
+  for (int i = 0; i < 2; i++) {
+    gleam_value result = gleam_rt_call2(gleam_dup(f), gleam_dup(a), gleam_dup(b));
+    test_print_int(result);
+    gleam_drop(result);
+  }
+  return gleam_nil();
+}
+
+/* Runs every function of `gleam_rt_tests`, catching panics. */
+gleam_value test_run_tests(void) {
+  for (const gleam_rt_test *test = gleam_rt_tests; test->module != NULL; test++) {
+    gleam_value result;
+    if (gleam_rt_catch_panic(test->run, &result)) {
+      gleam_value text = gleam_inspect_untyped(result);
+      printf("%s.%s returned %.*s\n", test->module, test->function,
+             (int)gleam_string_length(text), gleam_string_data(text));
+      gleam_drop(text);
+      gleam_drop(result);
+    } else {
+      printf("%s.%s panicked\n", test->module, test->function);
+    }
+    fflush(stdout);
+  }
+  return gleam_nil();
+}

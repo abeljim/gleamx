@@ -359,6 +359,15 @@ pub(super) fn verify(bitcode: &Path) {
 /// with the runtime and the test externals at `-O0` and `-O2`, and runs them
 /// with leak checking. `None` if clang is missing.
 pub(super) fn run(name: &str, modules: &[Module]) -> Option<Vec<Run>> {
+    run_with_tests(name, modules, &[])
+}
+
+/// [`run`], with an entry module listing `tests` in `gleam_rt_tests`.
+fn run_with_tests(
+    name: &str,
+    modules: &[Module],
+    tests: &[(EcoString, EcoString)],
+) -> Option<Vec<Run>> {
     let clang = clang()?;
     let dir = TestDir::new(name);
     let mut inputs = Vec::new();
@@ -368,7 +377,7 @@ pub(super) fn run(name: &str, modules: &[Module]) -> Option<Vec<Run>> {
         inputs.push(path);
     }
     let main = format!("{}.main", modules.first().expect("a module").name);
-    let entry = dir.write("entry.bc", llvm::entry(&main.into(), &[]));
+    let entry = dir.write("entry.bc", llvm::entry(&main.into(), tests));
     verify(&entry);
     inputs.push(entry);
     let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
@@ -1272,6 +1281,73 @@ fn closures() {
         )],
         "15\n42\nTrue\nTrue\n6\n<a/>\n<b/>\n",
     );
+}
+
+#[test]
+fn c_calls_closures_and_runs_tests() {
+    // fn add(a, b) { a + b }
+    let mut add = F::new("from_c.add");
+    let a = add.param(A);
+    let b = add.param(A);
+    let sum = add.prim(A, PrimOp::IntAdd, &[a, b]);
+    add.drop(a);
+    add.drop(b);
+    let add = add.finish(Stmt::Return(sum));
+
+    // fn passes() { print("passes") }, fn fails() { panic as "boom" }
+    let mut passes = F::new("from_c.passes");
+    let text = passes.string("passes");
+    passes.print_string(text);
+    let passes = passes.finish(Stmt::Return(text));
+    let mut fails = F::new("from_c.fails");
+    let message = fails.string("boom");
+    let fails = fails.finish(Stmt::Panic {
+        kind: PanicKind::Panic,
+        message: Some(message),
+        function: "fails".into(),
+        line: 3,
+    });
+
+    // fn main() { test_call2(add, 20, 22) test_run_tests() }
+    let mut main = F::new("from_c.main");
+    let function = main.let_(
+        B,
+        Expr::FunctionRef {
+            symbol: "from_c.add".into(),
+            arity: 2,
+        },
+    );
+    let x = main.int(20);
+    let y = main.int(22);
+    let _ = main.external(I, "test_call2", &[function, x, y]);
+    main.drop(function);
+    let _ = main.external(I, "test_run_tests", &[]);
+    let last = main.return_nil();
+    let main = main.finish(last);
+
+    let tests = [
+        ("from_c".into(), "fails".into()),
+        ("from_c".into(), "passes".into()),
+    ];
+    let Some(runs) = run_with_tests(
+        "c_calls_closures",
+        &[module("from_c", vec![main, add, passes, fails])],
+        &tests,
+    ) else {
+        return;
+    };
+    for run in runs {
+        assert_eq!(
+            (run.status, run.stdout.as_str()),
+            (
+                0,
+                "42\n42\nfrom_c.fails panicked\npasses\nfrom_c.passes returned \"passes\"\n"
+            ),
+            "stderr:\n{}",
+            run.stderr
+        );
+        assert!(run.stderr.contains("message: boom\n"), "{}", run.stderr);
+    }
 }
 
 #[test]
