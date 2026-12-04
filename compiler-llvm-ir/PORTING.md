@@ -432,17 +432,18 @@ Phase 2, textual IR output (`print.rs` and the `format` fns):
   cold code. A formatter argument is now built just before it is written
   instead of before the whole call; building one never writes, and the
   metadata formatters still number nodes in upstream's order.
-- `Metadata.Formatter.specialized` resolves its fields into a stack array
-  (`MAX_SPECIALIZED_FIELDS`, upstream's comptime argument struct) and writes
-  each `name ++ ": "` prefix as the name and `": "` (`MetadataFormatterPrefix`).
+- `Metadata.Formatter.specialized` takes its fields as an array (generic over
+  its length, like upstream's comptime argument struct), resolves them into a
+  stack array of that length, and writes each `name ++ ": "` prefix as the
+  name and `": "` (`MetadataFormatterPrefix`).
 - `printEscapedString` writes each run of bytes it prints as is with one
   `write_str`; `Type.format` finds the names of the predefined types by index
   (`Type::NAMED` is in index order, checked by a test); integer constants
   whose magnitude fits in one limb print without a `BigInt`.
-- `print` clones each `Function` before printing it (upstream copies the
-  struct, whose slices still point into the builder); value formatting needs
-  `&mut Builder` while the instructions are read. Printing never changes a
-  function, so the snapshot is exact.
+- `print` reads the function it prints through `self.functions[function_i]`
+  at each use (upstream copies the struct, whose slices still point into the
+  builder), since value formatting needs `&mut Builder` while the
+  instructions are read. Printing never changes a function.
 - `printToFile` renders the whole module into a `String`, then writes and
   flushes it (upstream streams through a 4000-byte buffer). `dump` writes to
   the locked stderr and ignores errors.

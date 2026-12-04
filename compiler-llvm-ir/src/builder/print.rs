@@ -423,13 +423,13 @@ impl Builder {
             separate_section(&mut need_newline, w)?;
             let function_index = FunctionIndex(u32::try_from(function_i).unwrap());
             // Upstream copies the `Function` struct (its slices still point into
-            // the builder); formatting values needs `&mut Builder`, so take a
-            // snapshot. Printing never changes a function.
-            let function = self.functions[function_i].clone();
-            let global = *function.global.ptr_const(self);
+            // the builder); formatting values needs `&mut Builder`, so the
+            // function is read through `self.functions[function_i]` each time
+            // instead. Printing never changes a self.functions[function_i].
+            let global = *self.functions[function_i].global.ptr_const(self);
             let params = global.type_.function_parameters(self);
             let params_len = params.len();
-            let function_attributes = function.attributes.func(self);
+            let function_attributes = self.functions[function_i].attributes.func(self);
             if function_attributes != Attributes::NONE {
                 put!(
                     w;
@@ -440,7 +440,7 @@ impl Builder {
             }
             put!(
                 w;
-                if !function.instructions.is_empty() {
+                if !self.functions[function_i].instructions.is_empty() {
                     "define"
                 } else {
                     "declare"
@@ -449,8 +449,8 @@ impl Builder {
                 global.preemption,
                 global.visibility,
                 global.dll_storage_class,
-                function.call_conv,
-                function
+                self.functions[function_i].call_conv,
+                self.functions[function_i]
                     .attributes
                     .ret(self)
                     .fmt(self, AttributesFormatDataFlags::default()),
@@ -460,7 +460,7 @@ impl Builder {
                     .function_return(self)
                     .fmt(self, TypeFormatDataMode::Percent),
                 " ",
-                function.global.fmt(self),
+                self.functions[function_i].global.fmt(self),
                 "(",
             )?;
             for (arg, param) in params.iter().enumerate() {
@@ -470,16 +470,16 @@ impl Builder {
                 put!(
                     w;
                     param.fmt(self, TypeFormatDataMode::Percent),
-                    function
+                    self.functions[function_i]
                         .attributes
                         .param(arg, self)
                         .fmt(self, AttributesFormatDataFlags::default()),
                 )?;
-                if !function.instructions.is_empty() {
+                if !self.functions[function_i].instructions.is_empty() {
                     put!(
                         w;
                         " ",
-                        function.arg(u32::try_from(arg).unwrap()).fmt(
+                        self.functions[function_i].arg(u32::try_from(arg).unwrap()).fmt(
                             function_index,
                             self,
                             no_flags
@@ -504,16 +504,21 @@ impl Builder {
             }
             {
                 metadata_formatter.need_comma.set(false);
-                if function.section != String::NONE {
-                    put!(w; " section ", function.section.fmt_q(self))?;
+                if self.functions[function_i].section != String::NONE {
+                    put!(w; " section ", self.functions[function_i].section.fmt_q(self))?;
                 }
                 // gleamx fix: upstream never printed the partition.
                 if global.partition != String::NONE {
                     put!(w; " partition ", global.partition.fmt_q(self))?;
                 }
                 // zig: reference/Builder.zig:11787 print (Roc addition)
-                self.print_comdat(function.comdat, function.global, b" ", w)?;
-                put!(w; function.alignment.fmt(b" "))?;
+                self.print_comdat(
+                    self.functions[function_i].comdat,
+                    self.functions[function_i].global,
+                    b" ",
+                    w,
+                )?;
+                put!(w; self.functions[function_i].alignment.fmt(b" "))?;
                 put!(
                     w;
                     metadata_formatter.fmt(
@@ -524,17 +529,21 @@ impl Builder {
                     ),
                 )?;
             }
-            if !function.instructions.is_empty() {
+            if !self.functions[function_i].instructions.is_empty() {
                 // Zig: `undefined` until the first block.
                 let mut block_incoming_len: u32 = 0;
                 w.write_str(" {\n")?;
                 let mut maybe_dbg_index: Option<u32> = None;
-                for instruction_i in params_len..function.instructions.len() {
+                for instruction_i in params_len..self.functions[function_i].instructions.len() {
                     let instruction_index =
                         FunctionInstructionIndex(u32::try_from(instruction_i).unwrap());
-                    let instruction = function.instructions[instruction_i];
-                    if let Some(debug_location) = function.debug_locations.get(&instruction_index) {
-                        match *debug_location {
+                    let instruction = self.functions[function_i].instructions[instruction_i];
+                    if let Some(debug_location) = self.functions[function_i]
+                        .debug_locations
+                        .get(&instruction_index)
+                        .copied()
+                    {
+                        match debug_location {
                             DebugLocation::NoLocation => maybe_dbg_index = None,
                             DebugLocation::Location(location) => {
                                 let (index, _) = metadata_formatter.map.borrow_mut().insert_full(
@@ -545,7 +554,7 @@ impl Builder {
                             }
                         }
                     }
-                    let name = instruction_index.name(&function);
+                    let name = instruction_index.name(&self.functions[function_i]);
                     let tag = instruction.tag;
                     match tag {
                         T::Add
@@ -629,8 +638,8 @@ impl Builder {
                         | T::UdivExact
                         | T::Urem
                         | T::Xor => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionBinary>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionBinary>(instruction.data);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.lhs.fmt(function_index, self, percent), ", ")?;
                             put!(w; extra.rhs.fmt(function_index, self, no_flags))?;
@@ -651,15 +660,15 @@ impl Builder {
                         | T::TruncNuwNsw
                         | T::Uitofp
                         | T::Zext => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionCast>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionCast>(instruction.data);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.val.fmt(function_index, self, percent))?;
                             put!(w; " to ", extra.type_.fmt(self, TypeFormatDataMode::Percent))?;
                         }
                         T::Alloca | T::AllocaInalloca => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionAlloca>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionAlloca>(instruction.data);
                             put!(
                                 w;
                                 "  %",
@@ -693,7 +702,7 @@ impl Builder {
                         }
                         T::Arg => unreachable!(),
                         T::Atomicrmw => {
-                            let extra = function
+                            let extra = self.functions[function_i]
                                 .extra_data::<FunctionInstructionAtomicRmw>(instruction.data);
                             put!(
                                 w;
@@ -726,17 +735,17 @@ impl Builder {
                         T::Br => {
                             let target = WipFunctionBlockIndex(instruction.data);
                             put!(w; "  ", tag.name(), " ")?;
-                            put!(w; target.to_inst(&function).fmt(function_index, self, percent))?;
+                            put!(w; target.to_inst(&self.functions[function_i]).fmt(function_index, self, percent))?;
                         }
                         T::BrCond => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionBrCond>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionBrCond>(instruction.data);
                             put!(w; "  br ", extra.cond.fmt(function_index, self, percent), ", ")?;
                             put!(
                                 w;
                                 extra
                                     .then
-                                    .to_inst(&function)
+                                    .to_inst(&self.functions[function_i])
                                     .fmt(function_index, self, percent),
                                 ", ",
                             )?;
@@ -744,7 +753,7 @@ impl Builder {
                                 w;
                                 extra
                                     .else_
-                                    .to_inst(&function)
+                                    .to_inst(&self.functions[function_i])
                                     .fmt(function_index, self, percent),
                             )?;
                             metadata_formatter.need_comma.set(true);
@@ -775,9 +784,11 @@ impl Builder {
                         | T::NotailCallFast
                         | T::TailCall
                         | T::TailCallFast => {
-                            let mut extra = function
+                            let mut extra = self.functions[function_i]
                                 .extra_data_trail::<FunctionInstructionCall>(instruction.data);
-                            let args: Vec<Value> = extra.trail.next(extra.data.args_len, &function);
+                            let args: Vec<Value> = extra
+                                .trail
+                                .next(extra.data.args_len, &self.functions[function_i]);
                             w.write_str("  ")?;
                             let ret_ty = extra.data.ty.function_return(self);
                             match ret_ty {
@@ -843,8 +854,8 @@ impl Builder {
                             }
                         }
                         T::Cmpxchg | T::CmpxchgWeak => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionCmpXchg>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionCmpXchg>(instruction.data);
                             put!(
                                 w;
                                 "  %",
@@ -866,19 +877,20 @@ impl Builder {
                             )?;
                         }
                         T::Extractelement => {
-                            let extra = function
+                            let extra = self.functions[function_i]
                                 .extra_data::<FunctionInstructionExtractElement>(instruction.data);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.val.fmt(function_index, self, percent), ", ")?;
                             put!(w; extra.index.fmt(function_index, self, percent))?;
                         }
                         T::Extractvalue => {
-                            let mut extra = function
+                            let mut extra = self.functions[function_i]
                                 .extra_data_trail::<FunctionInstructionExtractValue>(
-                                    instruction.data,
-                                );
-                            let indices: Vec<u32> =
-                                extra.trail.next(extra.data.indices_len, &function);
+                                instruction.data,
+                            );
+                            let indices: Vec<u32> = extra
+                                .trail
+                                .next(extra.data.indices_len, &self.functions[function_i]);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.data.val.fmt(function_index, self, percent))?;
                             for index in indices {
@@ -902,12 +914,13 @@ impl Builder {
                             put!(w; val.fmt(function_index, self, percent))?;
                         }
                         T::Getelementptr | T::GetelementptrInbounds => {
-                            let mut extra = function
+                            let mut extra = self.functions[function_i]
                                 .extra_data_trail::<FunctionInstructionGetElementPtr>(
-                                    instruction.data,
-                                );
-                            let indices: Vec<Value> =
-                                extra.trail.next(extra.data.indices_len, &function);
+                                instruction.data,
+                            );
+                            let indices: Vec<Value> = extra
+                                .trail
+                                .next(extra.data.indices_len, &self.functions[function_i]);
                             put!(
                                 w;
                                 "  %",
@@ -924,12 +937,13 @@ impl Builder {
                             }
                         }
                         T::Indirectbr => {
-                            let mut extra = function
+                            let mut extra = self.functions[function_i]
                                 .extra_data_trail::<FunctionInstructionIndirectBr>(
                                     instruction.data,
                                 );
-                            let targets: Vec<FunctionBlockIndex> =
-                                extra.trail.next(extra.data.targets_len, &function);
+                            let targets: Vec<FunctionBlockIndex> = extra
+                                .trail
+                                .next(extra.data.targets_len, &self.functions[function_i]);
                             put!(w; "  ", tag.name(), " ")?;
                             put!(w; extra.data.addr.fmt(function_index, self, percent), ", [")?;
                             for (target_index, target) in targets.into_iter().enumerate() {
@@ -938,13 +952,13 @@ impl Builder {
                                 }
                                 put!(
                                     w;
-                                    target.to_inst(&function).fmt(function_index, self, percent),
+                                    target.to_inst(&self.functions[function_i]).fmt(function_index, self, percent),
                                 )?;
                             }
                             w.write_char(']')?;
                         }
                         T::Insertelement => {
-                            let extra = function
+                            let extra = self.functions[function_i]
                                 .extra_data::<FunctionInstructionInsertElement>(instruction.data);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.val.fmt(function_index, self, percent), ", ")?;
@@ -952,12 +966,13 @@ impl Builder {
                             put!(w; extra.index.fmt(function_index, self, percent))?;
                         }
                         T::Insertvalue => {
-                            let mut extra = function
+                            let mut extra = self.functions[function_i]
                                 .extra_data_trail::<FunctionInstructionInsertValue>(
-                                    instruction.data,
-                                );
-                            let indices: Vec<u32> =
-                                extra.trail.next(extra.data.indices_len, &function);
+                                instruction.data,
+                            );
+                            let indices: Vec<u32> = extra
+                                .trail
+                                .next(extra.data.indices_len, &self.functions[function_i]);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.data.val.fmt(function_index, self, percent), ", ")?;
                             put!(w; extra.data.elem.fmt(function_index, self, percent))?;
@@ -966,8 +981,8 @@ impl Builder {
                             }
                         }
                         T::Load | T::LoadAtomic => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionLoad>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionLoad>(instruction.data);
                             put!(
                                 w;
                                 "  %",
@@ -988,11 +1003,14 @@ impl Builder {
                             )?;
                         }
                         T::Phi | T::PhiFast => {
-                            let mut extra = function
+                            let mut extra = self.functions[function_i]
                                 .extra_data_trail::<FunctionInstructionPhi>(instruction.data);
-                            let vals: Vec<Value> = extra.trail.next(block_incoming_len, &function);
-                            let blocks: Vec<FunctionBlockIndex> =
-                                extra.trail.next(block_incoming_len, &function);
+                            let vals: Vec<Value> = extra
+                                .trail
+                                .next(block_incoming_len, &self.functions[function_i]);
+                            let blocks: Vec<FunctionBlockIndex> = extra
+                                .trail
+                                .next(block_incoming_len, &self.functions[function_i]);
                             let ty = vals[0].type_of(function_index, self);
                             put!(
                                 w;
@@ -1018,7 +1036,7 @@ impl Builder {
                                 )?;
                                 put!(
                                     w;
-                                    incoming_block.to_inst(&function).fmt(
+                                    incoming_block.to_inst(&self.functions[function_i]).fmt(
                                         function_index,
                                         self,
                                         no_flags
@@ -1034,15 +1052,15 @@ impl Builder {
                         }
                         T::RetVoid | T::Unreachable => put!(w; "  ", tag.name())?,
                         T::Select | T::SelectFast => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionSelect>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionSelect>(instruction.data);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.cond.fmt(function_index, self, percent), ", ")?;
                             put!(w; extra.lhs.fmt(function_index, self, percent), ", ")?;
                             put!(w; extra.rhs.fmt(function_index, self, percent))?;
                         }
                         T::Shufflevector => {
-                            let extra = function
+                            let extra = self.functions[function_i]
                                 .extra_data::<FunctionInstructionShuffleVector>(instruction.data);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.lhs.fmt(function_index, self, percent), ", ")?;
@@ -1050,8 +1068,8 @@ impl Builder {
                             put!(w; extra.mask.fmt(function_index, self, percent))?;
                         }
                         T::Store | T::StoreAtomic => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionStore>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionStore>(instruction.data);
                             put!(w; "  ", tag.name(), extra.info.access_kind.fmt(b" "), " ")?;
                             put!(w; extra.val.fmt(function_index, self, percent), ", ")?;
                             put!(w; extra.ptr.fmt(function_index, self, percent))?;
@@ -1063,17 +1081,19 @@ impl Builder {
                             )?;
                         }
                         T::Switch => {
-                            let mut extra = function
+                            let mut extra = self.functions[function_i]
                                 .extra_data_trail::<FunctionInstructionSwitch>(instruction.data);
-                            let vals: Vec<Constant> =
-                                extra.trail.next(extra.data.cases_len, &function);
-                            let blocks: Vec<FunctionBlockIndex> =
-                                extra.trail.next(extra.data.cases_len, &function);
+                            let vals: Vec<Constant> = extra
+                                .trail
+                                .next(extra.data.cases_len, &self.functions[function_i]);
+                            let blocks: Vec<FunctionBlockIndex> = extra
+                                .trail
+                                .next(extra.data.cases_len, &self.functions[function_i]);
                             put!(w; "  ", tag.name(), " ")?;
                             put!(w; extra.data.val.fmt(function_index, self, percent), ", ")?;
                             put!(
                                 w;
-                                extra.data.default.to_inst(&function).fmt(
+                                extra.data.default.to_inst(&self.functions[function_i]).fmt(
                                     function_index,
                                     self,
                                     percent
@@ -1084,7 +1104,7 @@ impl Builder {
                                 put!(w; "    ", case_val.fmt(self, percent), ", ")?;
                                 put!(
                                     w;
-                                    case_block.to_inst(&function).fmt(
+                                    case_block.to_inst(&self.functions[function_i]).fmt(
                                         function_index,
                                         self,
                                         percent
@@ -1113,8 +1133,8 @@ impl Builder {
                             }
                         }
                         T::VaArg => {
-                            let extra =
-                                function.extra_data::<FunctionInstructionVaArg>(instruction.data);
+                            let extra = self.functions[function_i]
+                                .extra_data::<FunctionInstructionVaArg>(instruction.data);
                             put!(w; "  %", name.fmt(self), " = ", tag.name(), " ")?;
                             put!(w; extra.list.fmt(function_index, self, percent))?;
                             put!(w; ", ", extra.type_.fmt(self, TypeFormatDataMode::Percent))?;

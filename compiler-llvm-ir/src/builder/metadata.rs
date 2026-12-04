@@ -1318,27 +1318,23 @@ impl MetadataFormatter {
     }
 
     /// `nodes` is upstream's anonymous struct of named nodes, as
-    /// `(field name, node)` pairs in field order (at most
-    /// [`MetadataFormatter::MAX_SPECIALIZED_FIELDS`]). Takes `builder`
-    /// (upstream's `formatter.builder`) as a parameter; see
-    /// [`MetadataFormatter`].
+    /// `(field name, node)` pairs in field order. Takes `builder` (upstream's
+    /// `formatter.builder`) as a parameter; see [`MetadataFormatter`].
     // zig: Builder.zig:9903 specialized
-    pub(crate) fn specialized(
+    pub(crate) fn specialized<const N: usize>(
         &self,
         builder: &mut Builder,
         distinct: MetadataFormatterSpecializedDistinct,
         node: MetadataFormatterSpecializedNode,
-        nodes: &[(&str, MetadataFormatterFmtNode<'_>)],
+        nodes: &[(&str, MetadataFormatterFmtNode<'_>); N],
         w: &mut dyn std::fmt::Write,
     ) -> std::fmt::Result {
         // Upstream evaluates every `formatter.fmt(name ++ ": ", ...)` argument
         // (numbering the referenced nodes, in field order) before printing.
         // Like upstream's comptime-sized argument struct, the resolved nodes
-        // live on the stack; the `name ++ ": "` prefixes are written as the
-        // name followed by `": "`.
-        assert!(nodes.len() <= MetadataFormatter::MAX_SPECIALIZED_FIELDS);
-        let mut fmt_args =
-            [MetadataFormatterFormatDataNode::None; MetadataFormatter::MAX_SPECIALIZED_FIELDS];
+        // live in an array of the node's field count; the `name ++ ": "`
+        // prefixes are written as the name followed by `": "`.
+        let mut fmt_args = [MetadataFormatterFormatDataNode::None; N];
         for (fmt_arg, &(name, field)) in fmt_args.iter_mut().zip(nodes) {
             *fmt_arg = {
                 let mut fmt_node = self.fmt_node(builder, field);
@@ -1378,9 +1374,6 @@ impl MetadataFormatter {
         }
         w.write_str(")\n")
     }
-
-    /// The most fields any `specialized` node has (`DICompileUnit` has 20).
-    pub(crate) const MAX_SPECIALIZED_FIELDS: usize = 24;
 }
 
 /// The prefix `Metadata.Formatter.format` writes before a node: `FormatData`'s
