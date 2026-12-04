@@ -498,7 +498,11 @@ Phase 2, `bitcode.rs` (`toBitcode`):
   strtab string, which needs `&mut Builder` inside the loop.
 - `value_and_type_operands` fills a buffer the function block loop reuses,
   and the loop keeps `forward_types` and the call argument, GEP index and phi
-  incoming buffers across instructions.
+  incoming buffers across instructions. Its forward-reference filter skips
+  constant operands, whose ids are below `firstInstr`, without computing
+  their id. `writeCallRecord` and `value_and_type_operands` count the fixed
+  call parameters with the Rust-only `Type::function_parameters_len`
+  (upstream's `functionParameters(...).len`, without copying them).
 - `std.math.big.int.Const.toInt` and `writeTwosComplement` (with its
   `fitsInTwosComp` assertion) are reimplemented over the `u64` limbs; the
   `std.dwarf.ATE`/`TAG` values are inlined.
