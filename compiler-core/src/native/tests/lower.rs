@@ -800,15 +800,6 @@ pub fn main(x: String) -> String {
     );
 }
 
-#[test]
-fn utf_codepoint_bit_array_pattern_unsupported() {
-    assert_unsupported(
-        r#"pub fn main(x) { case x { <<a:utf8_codepoint>> -> a  _ -> panic } }"#,
-        "UTF codepoint segments",
-        "case",
-    );
-}
-
 // --- Assignments and assertions -----------------------------------------
 
 #[test]

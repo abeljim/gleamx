@@ -23,7 +23,7 @@ use crate::ast::{
 };
 use crate::exhaustiveness::{
     Body, BoundValue, CompiledCase, Decision, FallbackCheck, ReadAction, ReadType, RuntimeCheck,
-    Variable,
+    Variable, VariableUsage,
 };
 use crate::native::nir::{
     Expr, JoinId, ObjectLayout, PanicKind, PrimOp, Repr, Stmt, SwitchOn, Var,
@@ -51,12 +51,14 @@ enum PathValue {
 }
 
 /// The decision variables on the current path, and the bit array segments
-/// read on it (by bit array decision variable and read), so a segment
-/// is read once.
+/// read and codepoint lengths decoded on it (by bit array decision variable
+/// and read), so a segment is read once.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Paths {
     values: im::HashMap<usize, PathValue>,
     segments: im::HashMap<(usize, ReadAction), Var>,
+    /// Keyed by `VariableUsage::CodepointLength`s.
+    codepoint_lengths: im::HashMap<(usize, VariableUsage), Var>,
 }
 
 impl Paths {
@@ -78,6 +80,21 @@ impl Paths {
 
     pub(super) fn insert_segment(&mut self, bit_array: usize, read: ReadAction, var: Var) {
         let _ = self.segments.insert((bit_array, read), var);
+    }
+
+    pub(super) fn codepoint_length(&self, bit_array: usize, length: &VariableUsage) -> Option<Var> {
+        self.codepoint_lengths
+            .get(&(bit_array, length.clone()))
+            .copied()
+    }
+
+    pub(super) fn insert_codepoint_length(
+        &mut self,
+        bit_array: usize,
+        length: VariableUsage,
+        var: Var,
+    ) {
+        let _ = self.codepoint_lengths.insert((bit_array, length), var);
     }
 }
 
@@ -148,7 +165,7 @@ fn bound_names(lowerer: &Lowerer<'_>, body: &Body) -> Vec<(EcoString, Repr)> {
             BoundValue::LiteralInt(_) => Repr::Immediate,
             BoundValue::LiteralString(_) | BoundValue::LiteralFloat(_) => Repr::Boxed,
             BoundValue::BitArraySlice { read_action, .. } => match read_action.type_ {
-                ReadType::Int | ReadType::UtfCodepoint => Repr::Immediate,
+                ReadType::Int | ReadType::UtfCodepoint(_) => Repr::Immediate,
                 ReadType::Float | ReadType::BitArray | ReadType::String => Repr::Boxed,
             },
         };

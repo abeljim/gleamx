@@ -1764,6 +1764,116 @@ fn different_catch_all_bytes_are_not_redundant() {
     );
 }
 
+// A codepoint segment is not a fixed number of bits and does not match every
+// sequence of bits of its length.
+#[test]
+fn bit_array_utf8_codepoint_is_not_64_bits() {
+    assert_no_warnings!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<_:utf8_codepoint>> -> 1
+    <<_:64>> -> 2
+    <<_:8>> -> 3
+    _ -> 4
+  }
+}"#
+    );
+}
+
+#[test]
+fn bit_array_utf32_codepoint_does_not_match_every_32_bits() {
+    assert_no_warnings!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<_:utf32_codepoint>> -> 1
+    <<_:32>> -> 2
+    _ -> 3
+  }
+}"#
+    );
+}
+
+#[test]
+fn bit_array_utf32_codepoint_after_32_bits_is_redundant() {
+    assert_warning!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<_:32>> -> 1
+    <<_:utf32_codepoint>> -> 2
+    _ -> 3
+  }
+}"#
+    );
+}
+
+#[test]
+fn bit_array_same_codepoint_patterns_are_redundant() {
+    assert_warning!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<a:utf8_codepoint, _:bits>> -> a
+    <<b:utf8_codepoint>> -> b
+    _ -> panic
+  }
+}"#
+    );
+}
+
+#[test]
+fn bit_array_segments_after_same_codepoint_are_redundant() {
+    assert_warning!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<_:utf16_codepoint, 1, _:bits>> -> 1
+    <<_:utf16_codepoint, 1, 2>> -> 2
+    _ -> 3
+  }
+}"#
+    );
+}
+
+#[test]
+fn bit_array_different_codepoint_encodings_are_not_redundant() {
+    assert_no_warnings!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<_:utf8_codepoint, _:bits>> -> 1
+    <<_:utf16_codepoint, _:bits>> -> 2
+    <<_:utf16_codepoint-little, _:bits>> -> 3
+    <<_:utf32_codepoint, _:bits>> -> 4
+    <<_:utf32_codepoint-little, _:bits>> -> 5
+    _ -> 6
+  }
+}"#
+    );
+}
+
+#[test]
+fn bit_array_codepoints_of_different_lengths_are_not_redundant() {
+    assert_no_warnings!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<_:utf8_codepoint, 1>> -> 1
+    <<_, _:utf8_codepoint, 1>> -> 2
+    <<_:utf8_codepoint, _:utf8_codepoint, 1>> -> 3
+    _ -> 4
+  }
+}"#
+    );
+}
+
+#[test]
+fn bit_array_codepoint_patterns_are_not_exhaustive() {
+    assert_module_error!(
+        r#"pub fn main(bit_array) {
+  case bit_array {
+    <<>> -> 0
+    <<_:utf8_codepoint, _:bits>> -> 1
+  }
+}"#
+    );
+}
+
 // https://github.com/gleam-lang/gleam/issues/2616
 #[test]
 fn duplicated_alternative_patterns() {

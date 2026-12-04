@@ -2,7 +2,8 @@
  *
  * Generated code builds a bit array with `gleam_rt_bits_alloc` and the
  * `gleam_rt_bits_put_*` functions, and pattern matching reads it with
- * `gleam_rt_bits_read_*`, `gleam_rt_bits_slice` and `gleam_rt_bits_matches`.
+ * `gleam_rt_bits_read_*`, `gleam_rt_bits_slice`, `gleam_rt_bits_matches` and
+ * `gleam_rt_bits_codepoint_length`.
  * Every argument and result is a 64-bit integer (a word, a raw count of bits,
  * flags or a pointer), so the code generator declares them all alike.
  *
@@ -509,4 +510,98 @@ gleam_value gleam_rt_bits_put_codepoint(gleam_value bits, uint64_t cursor, gleam
                                         uint64_t flags) {
   (void)put_codepoint(flat_data(bits), cursor, (uint32_t)gleam_int_value(codepoint), flags);
   return GLEAM_NIL;
+}
+
+/* --- Code points in patterns --------------------------------------------- */
+
+/* The code point in the encoding of `flags` starting at bit `offset` of
+ * `bits`, with its number of bits in `*length`, which is 0 when no valid one
+ * starts there: Erlang's `utf8`, `utf16` and `utf32` segments reject too few
+ * bits, overlong UTF-8, surrogates, values above U+10FFFF and unpaired UTF-16
+ * surrogates. */
+static uint32_t decode_codepoint(gleam_value bits, uint64_t offset, uint64_t flags,
+                                 uint64_t *length) {
+  const uint8_t *data = bits_data(bits);
+  uint64_t start = bits_start(bits) + offset;
+  uint64_t remaining = gleam_bits_length(bits) - offset;
+  int little = flags & BITS_LITTLE;
+  *length = 0;
+  switch (BITS_ENCODING(flags)) {
+  case 0: {
+    if (remaining < 8) {
+      return 0;
+    }
+    uint32_t first = (uint32_t)get_bits(data, start, 8);
+    unsigned count;
+    uint32_t codepoint, min;
+    if (first < 0x80) {
+      *length = 8;
+      return first;
+    } else if (first >= 0xC2 && first <= 0xDF) {
+      count = 2, codepoint = first & 0x1F, min = 0x80;
+    } else if (first >= 0xE0 && first <= 0xEF) {
+      count = 3, codepoint = first & 0x0F, min = 0x800;
+    } else if (first >= 0xF0 && first <= 0xF4) {
+      count = 4, codepoint = first & 0x07, min = 0x10000;
+    } else {
+      return 0;
+    }
+    if (remaining < 8 * (uint64_t)count) {
+      return 0;
+    }
+    for (unsigned i = 1; i < count; i++) {
+      uint32_t byte = (uint32_t)get_bits(data, start + 8 * i, 8);
+      if ((byte & 0xC0) != 0x80) {
+        return 0;
+      }
+      codepoint = (codepoint << 6) | (byte & 0x3F);
+    }
+    if (codepoint < min || codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+      return 0;
+    }
+    *length = 8 * (uint64_t)count;
+    return codepoint;
+  }
+  case 1: {
+    if (remaining < 16) {
+      return 0;
+    }
+    uint32_t high = (uint32_t)get_uint(data, start, 16, little);
+    if (high < 0xD800 || high > 0xDFFF) {
+      *length = 16;
+      return high;
+    }
+    if (high > 0xDBFF || remaining < 32) {
+      return 0;
+    }
+    uint32_t low = (uint32_t)get_uint(data, start + 16, 16, little);
+    if (low < 0xDC00 || low > 0xDFFF) {
+      return 0;
+    }
+    *length = 32;
+    return (((high & 0x3FF) << 10) | (low & 0x3FF)) + 0x10000;
+  }
+  default: {
+    if (remaining < 32) {
+      return 0;
+    }
+    uint32_t codepoint = (uint32_t)get_uint(data, start, 32, little);
+    if (codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+      return 0;
+    }
+    *length = 32;
+    return codepoint;
+  }
+  }
+}
+
+gleam_value gleam_rt_bits_codepoint_length(gleam_value bits, uint64_t offset, uint64_t flags) {
+  uint64_t length;
+  (void)decode_codepoint(bits, offset, flags, &length);
+  return gleam_int((int64_t)length);
+}
+
+gleam_value gleam_rt_bits_read_codepoint(gleam_value bits, uint64_t offset, uint64_t flags) {
+  uint64_t length;
+  return gleam_int((int64_t)decode_codepoint(bits, offset, flags, &length));
 }

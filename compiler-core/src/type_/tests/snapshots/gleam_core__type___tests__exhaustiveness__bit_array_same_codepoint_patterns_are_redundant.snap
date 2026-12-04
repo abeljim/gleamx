@@ -1,0 +1,25 @@
+---
+source: compiler-core/src/type_/tests/exhaustiveness.rs
+expression: "pub fn main(bit_array) {\n  case bit_array {\n    <<a:utf8_codepoint, _:bits>> -> a\n    <<b:utf8_codepoint>> -> b\n    _ -> panic\n  }\n}"
+snapshot_kind: text
+---
+----- SOURCE CODE
+pub fn main(bit_array) {
+  case bit_array {
+    <<a:utf8_codepoint, _:bits>> -> a
+    <<b:utf8_codepoint>> -> b
+    _ -> panic
+  }
+}
+
+----- WARNING
+warning: Unreachable pattern
+  ┌─ /src/warning/wrn.gleam:4:5
+  │
+4 │     <<b:utf8_codepoint>> -> b
+  │     ^^^^^^^^^^^^^^^^^^^^
+
+This pattern cannot be reached as a previous pattern matches the same
+values.
+
+Hint: It can be safely removed.

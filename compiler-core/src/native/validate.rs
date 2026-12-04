@@ -429,6 +429,11 @@ impl Checker<'_> {
                 expect(*offset, Repr::Immediate, "offset");
                 expect(*size, Repr::Immediate, "size");
             }
+            BitArrayOp::CodepointLength { bits, offset, .. }
+            | BitArrayOp::ReadCodepoint { bits, offset, .. } => {
+                expect(*bits, Repr::Boxed, "operand");
+                expect(*offset, Repr::Immediate, "offset");
+            }
             BitArrayOp::Slice { bits, offset, size } => {
                 expect(*bits, Repr::Boxed, "operand");
                 expect(*offset, Repr::Immediate, "offset");

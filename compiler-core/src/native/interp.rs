@@ -1412,6 +1412,36 @@ impl<'p> Machine<'p, '_> {
                 in_range(&value, offset, *match_size)?;
                 Word::bool(value.matches(offset, expected, *match_size))
             }
+            BitArrayOp::CodepointLength {
+                bits: var,
+                offset,
+                encoding,
+                endianness,
+            } => {
+                let value = bits(self, *var)?;
+                let offset = size(self, *offset)?;
+                in_range(&value, offset, 0)?;
+                let length = value
+                    .read_codepoint(offset, *encoding, *endianness)
+                    .map_or(0, |(_, length)| length);
+                Word::int(length as i64).expect("a codepoint length is a fixnum")
+            }
+            BitArrayOp::ReadCodepoint {
+                bits: var,
+                offset,
+                encoding,
+                endianness,
+            } => {
+                let value = bits(self, *var)?;
+                let offset = size(self, *offset)?;
+                in_range(&value, offset, 0)?;
+                match value.read_codepoint(offset, *encoding, *endianness) {
+                    Some((codepoint, _)) => {
+                        Word::int(i64::from(codepoint)).expect("a codepoint is a fixnum")
+                    }
+                    None => return Err(frame.error("bits_read_codepoint of an invalid codepoint")),
+                }
+            }
         })
     }
 

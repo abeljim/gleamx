@@ -643,6 +643,30 @@ impl Parser {
                     endianness: self.endianness(),
                 }
             }
+            "bits_codepoint_length" | "bits_read_codepoint" => {
+                self.expect("(");
+                let bits = self.var();
+                self.expect(",");
+                let offset = self.var();
+                self.expect(")");
+                let encoding = self.encoding();
+                let endianness = self.endianness();
+                if name == "bits_codepoint_length" {
+                    BitArrayOp::CodepointLength {
+                        bits,
+                        offset,
+                        encoding,
+                        endianness,
+                    }
+                } else {
+                    BitArrayOp::ReadCodepoint {
+                        bits,
+                        offset,
+                        encoding,
+                        endianness,
+                    }
+                }
+            }
             "bits_slice" => {
                 self.expect("(");
                 match self.vars_until(")").as_slice() {

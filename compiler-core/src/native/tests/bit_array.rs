@@ -301,21 +301,33 @@ pub fn main() {
 }
 
 #[test]
-fn utf_codepoint_patterns_are_unsupported() {
-    let src = r#"
+fn lower_utf8_codepoint_pattern() {
+    assert_nir!(
+        r#"
 pub fn main(bits: BitArray) {
   case bits {
-    <<c:utf8_codepoint, _:bits>> -> c
+    <<c:utf8_codepoint, 0, rest:bits>> -> #(c, rest)
+    <<c:utf8_codepoint>> -> #(c, <<>>)
     _ -> panic
   }
 }
-"#;
-    match compile(src, &[]) {
-        Err(Error::Unsupported { feature, .. }) => {
-            assert!(feature.contains("UTF codepoint"), "{feature}")
-        }
-        other => panic!("expected unsupported, got {other:?}"),
-    }
+"#
+    );
+}
+
+#[test]
+fn lower_codepoint_patterns_with_segments_after() {
+    assert_nir!(
+        r#"
+pub fn main(bits: BitArray) {
+  case bits {
+    <<a:utf16_codepoint-little, b:utf8_codepoint, len, payload:bytes-size(len), c:utf32_codepoint, rest:bytes>> ->
+      #(a, b, payload, c, rest)
+    _ -> panic
+  }
+}
+"#
+    );
 }
 
 // --- Construction ------------------------------------------------------------
@@ -891,6 +903,207 @@ fn non_finite_floats_do_not_match() {
     <<x:float-16>> -> x == 5.960464477539063e-8
     _ -> False
   }
+"#,
+        ),
+        &[],
+    );
+}
+
+#[test]
+fn codepoint_patterns() {
+    assert_runs(
+        "bits-codepoints",
+        &program_with(
+            r#"
+  // UTF-8, 1 to 4 bytes
+  assert utf8(id(<<"a":utf8>>)) == Ok(#(codepoint(0x61), <<>>))
+  assert utf8(id(<<"é":utf8, 1>>)) == Ok(#(codepoint(0xE9), <<1>>))
+  assert utf8(id(<<"€":utf8>>)) == Ok(#(codepoint(0x20AC), <<>>))
+  assert utf8(id(<<"🌍":utf8, "x":utf8>>)) == Ok(#(codepoint(127_757), <<"x">>))
+  assert utf8(id(<<0x7F, 0xFF>>)) == Ok(#(codepoint(0x7F), <<0xFF>>))
+  assert utf8(id(<<0xF4, 0x8F, 0xBF, 0xBF>>)) == Ok(#(codepoint(0x10FFFF), <<>>))
+  assert utf8(id(<<0xED, 0x9F, 0xBF>>)) == Ok(#(codepoint(0xD7FF), <<>>))
+  // Invalid UTF-8: overlong, surrogates, above U+10FFFF, continuation bytes,
+  // truncated
+  assert utf8(id(<<0xC0, 0x80>>)) == Error(Nil)
+  assert utf8(id(<<0xC1, 0xBF>>)) == Error(Nil)
+  assert utf8(id(<<0xE0, 0x80, 0x80>>)) == Error(Nil)
+  assert utf8(id(<<0xF0, 0x80, 0x80, 0x80>>)) == Error(Nil)
+  assert utf8(id(<<0xED, 0xA0, 0x80>>)) == Error(Nil)
+  assert utf8(id(<<0xF4, 0x90, 0x80, 0x80>>)) == Error(Nil)
+  assert utf8(id(<<0xF5, 0x80, 0x80, 0x80>>)) == Error(Nil)
+  assert utf8(id(<<0x80>>)) == Error(Nil)
+  assert utf8(id(<<0xC3, 0x41>>)) == Error(Nil)
+  assert utf8(id(<<0xE2, 0x82>>)) == Error(Nil)
+  assert utf8(id(<<0xE2, 0x82, 0x2C:7>>)) == Error(Nil)
+  assert utf8(id(<<>>)) == Error(Nil)
+  assert utf8(id(<<0x41:7>>)) == Error(Nil)
+  // Unaligned
+  let assert <<_:3, c:utf8_codepoint, rest:bits>> = id(<<1:3, "€":utf8, 5:5>>)
+  assert c == codepoint(0x20AC)
+  assert rest == <<5:5>>
+
+  // UTF-16
+  assert utf16(id(<<"🌍":utf16>>)) == Ok(#(codepoint(127_757), <<>>))
+  assert utf16(id(<<"a":utf16, 1>>)) == Ok(#(codepoint(0x61), <<1>>))
+  assert utf16(id(<<0xFF, 0xFF>>)) == Ok(#(codepoint(0xFFFF), <<>>))
+  assert utf16_little(id(<<"🌍":utf16-little, 7>>))
+    == Ok(#(codepoint(127_757), <<7>>))
+  assert utf16_little(id(<<"a":utf16-little>>)) == Ok(#(codepoint(0x61), <<>>))
+  // Read with the other endianness, the first unit is a codepoint on its own
+  assert utf16_little(id(<<"🌍":utf16>>))
+    == Ok(#(codepoint(0x3CD8), <<0xDF, 0x0D>>))
+  // Unpaired surrogates, truncated
+  assert utf16(id(<<0xD8, 0x3C>>)) == Error(Nil)
+  assert utf16(id(<<0xD8, 0x3C, 0xDF>>)) == Error(Nil)
+  assert utf16(id(<<0xDF, 0x0D, 0x00, 0x41>>)) == Error(Nil)
+  assert utf16(id(<<0xD8, 0x3C, 0x00, 0x41>>)) == Error(Nil)
+  assert utf16_little(id(<<0x3C, 0xD8, 0x3C, 0xD8>>)) == Error(Nil)
+  assert utf16(id(<<0x41>>)) == Error(Nil)
+
+  // UTF-32
+  assert utf32(id(<<"🌍":utf32>>)) == Ok(#(codepoint(127_757), <<>>))
+  assert utf32(id(<<0x10FFFF:32, 3>>)) == Ok(#(codepoint(0x10FFFF), <<3>>))
+  assert utf32_little(id(<<"🌍":utf32-little, 2:2>>))
+    == Ok(#(codepoint(127_757), <<2:2>>))
+  assert utf32(id(<<0x110000:32>>)) == Error(Nil)
+  assert utf32(id(<<0xD800:32>>)) == Error(Nil)
+  assert utf32(id(<<0xDFFF:32>>)) == Error(Nil)
+  assert utf32(id(<<0:24>>)) == Error(Nil)
+  assert utf32_little(id(<<0x110000:32-little>>)) == Error(Nil)
+
+  // The language tests
+  let assert <<cp:utf16_codepoint-little>> = id(<<"🌍":utf16-little>>)
+  assert cp == codepoint(127_757)
+  let assert <<cp:utf32_codepoint-little>> = id(<<"🌍":utf32-little>>)
+  assert cp == codepoint(127_757)
+
+  // Segments after codepoints
+  assert mixed(id(<<"é":utf8, "🌍":utf16, 2, 7, 8, "€":utf32-little, 1.5:float-32, 9>>))
+    == Ok(#(
+      codepoint(0xE9),
+      codepoint(127_757),
+      <<7, 8>>,
+      codepoint(0x20AC),
+      <<9>>,
+    ))
+  assert mixed(id(<<"é":utf8, "🌍":utf16, 2, 7, 8, "€":utf32-little, 1.5:float-32>>))
+    == Ok(#(codepoint(0xE9), codepoint(127_757), <<7, 8>>, codepoint(0x20AC), <<>>))
+  assert mixed(id(<<"é":utf8, "🌍":utf16, 3, 7, 8, "€":utf32-little, 1.5:float-32>>))
+    == Error(Nil)
+  assert mixed(id(<<"é":utf8, 0xD8, 0x3C, 2, 7, 8, "€":utf32-little, 1.5:float-32>>))
+    == Error(Nil)
+
+  // Several clauses
+  assert classify(id(<<"ab":utf8, 1>>)) == 1
+  assert classify(id(<<"€":utf8>>)) == 2
+  assert classify(id(<<"€":utf8, 0>>)) == 3
+  assert classify(id(<<"a€":utf8, 1, 2>>)) == 6
+  assert classify(id(<<"a€":utf8, 1:4>>)) == 0
+  assert classify(id(<<0xFF, 0xFF>>)) == 5
+  assert classify(id(<<0xFF, 0xFF, 0xFF>>)) == 0
+  assert classify(id(<<"aé":utf8>>)) == 4
+  assert classify(id(<<"€€":utf8>>)) == 4
+  assert count(id(<<"añ€🌍":utf8>>), 0) == 4
+  assert count(id(<<"añ€🌍":utf8, 0xFF>>), 0) == -1
+  assert count(id(<<>>), 0) == 0
+  assert first_two(id(<<"🌍🌍":utf16-little>>)) == 2
+  assert first_two(id(<<"🌍a":utf16-little>>)) == 1
+  assert first_two(id(<<"a":utf16-little>>)) == 1
+  assert first_two(id(<<0x00, 0xD8>>)) == 0
+"#,
+            r#"
+fn utf8(bits: BitArray) -> Result(#(UtfCodepoint, BitArray), Nil) {
+  case bits {
+    <<c:utf8_codepoint, rest:bits>> -> Ok(#(c, rest))
+    _ -> Error(Nil)
+  }
+}
+
+fn utf16(bits: BitArray) -> Result(#(UtfCodepoint, BitArray), Nil) {
+  case bits {
+    <<c:utf16_codepoint, rest:bits>> -> Ok(#(c, rest))
+    _ -> Error(Nil)
+  }
+}
+
+fn utf16_little(bits: BitArray) -> Result(#(UtfCodepoint, BitArray), Nil) {
+  case bits {
+    <<c:utf16_codepoint-little, rest:bits>> -> Ok(#(c, rest))
+    _ -> Error(Nil)
+  }
+}
+
+fn utf32(bits: BitArray) -> Result(#(UtfCodepoint, BitArray), Nil) {
+  case bits {
+    <<c:utf32_codepoint, rest:bits>> -> Ok(#(c, rest))
+    _ -> Error(Nil)
+  }
+}
+
+fn utf32_little(bits: BitArray) -> Result(#(UtfCodepoint, BitArray), Nil) {
+  case bits {
+    <<c:utf32_codepoint-little, rest:bits>> -> Ok(#(c, rest))
+    _ -> Error(Nil)
+  }
+}
+
+fn mixed(
+  bits: BitArray,
+) -> Result(
+  #(UtfCodepoint, UtfCodepoint, BitArray, UtfCodepoint, BitArray),
+  Nil,
+) {
+  case bits {
+    <<
+      a:utf8_codepoint,
+      b:utf16_codepoint,
+      len,
+      payload:bytes-size(len),
+      c:utf32_codepoint-little,
+      1.5:float-32,
+      rest:bytes,
+    >> -> Ok(#(a, b, payload, c, rest))
+    _ -> Error(Nil)
+  }
+}
+
+fn classify(bits: BitArray) -> Int {
+  case bits {
+    <<"ab":utf8, _:bits>> -> 1
+    <<_:utf8_codepoint>> -> 2
+    <<_:utf8_codepoint, 0>> -> 3
+    <<_:utf8_codepoint, _:utf8_codepoint>> -> 4
+    <<_:16>> -> 5
+    <<_:utf8_codepoint, _:utf8_codepoint, rest:bytes>> -> 4 + count_bytes(rest)
+    _ -> 0
+  }
+}
+
+fn count_bytes(bits: BitArray) -> Int {
+  case bits {
+    <<_, rest:bytes>> -> 1 + count_bytes(rest)
+    _ -> 0
+  }
+}
+
+fn count(bits: BitArray, acc: Int) -> Int {
+  case bits {
+    <<_:utf8_codepoint, rest:bits>> -> count(rest, acc + 1)
+    <<>> -> acc
+    _ -> -1
+  }
+}
+
+fn first_two(bits: BitArray) -> Int {
+  case bits {
+    <<a:utf16_codepoint-little, b:utf16_codepoint-little, _:bits>>
+      if a == b
+    -> 2
+    <<_:utf16_codepoint-little, _:bits>> -> 1
+    _ -> 0
+  }
+}
 "#,
         ),
         &[],

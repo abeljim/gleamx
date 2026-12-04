@@ -206,7 +206,40 @@ impl Body<'_, '_, '_> {
                 let size = self.int(*size);
                 self.runtime_call("gleam_rt_bits_matches", &[bits, offset, expected, size])
             }
+            BitArrayOp::CodepointLength {
+                bits,
+                offset,
+                encoding,
+                endianness,
+            } => {
+                let args = self.codepoint_args(*bits, *offset, *encoding, *endianness);
+                self.runtime_call("gleam_rt_bits_codepoint_length", &args)
+            }
+            BitArrayOp::ReadCodepoint {
+                bits,
+                offset,
+                encoding,
+                endianness,
+            } => {
+                let args = self.codepoint_args(*bits, *offset, *encoding, *endianness);
+                self.runtime_call("gleam_rt_bits_read_codepoint", &args)
+            }
         }
+    }
+
+    /// The arguments of a runtime codepoint read: the bit array, offset,
+    /// flags.
+    fn codepoint_args(
+        &mut self,
+        bits: Var,
+        offset: Var,
+        encoding: Encoding,
+        endianness: Endianness,
+    ) -> [Value; 3] {
+        let bits = self.var(bits);
+        let offset = self.raw(offset);
+        let flags = self.int(flags(endianness, encoding, false));
+        [bits, offset, flags]
     }
 
     /// The arguments of a runtime read: the bit array, offset, size, flags.
