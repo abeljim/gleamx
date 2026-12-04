@@ -63,7 +63,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(256)))]
 
     /// (a) `print` and `to_bitcode` never panic, on anything the generator
-    /// builds (including inputs that trigger known reference bugs).
+    /// builds (including modules that are invalid by construction).
     #[test]
     fn print_and_bitcode_never_panic(bytes in tape()) {
         outputs(&bytes, Mode::Any);
@@ -130,12 +130,12 @@ mod llvm {
         }
     }
 
-    /// `oracle/llvm_check.sh`'s `normalise`: the module reprinted with value
-    /// names discarded (the bitcode only names basic blocks) and without the
-    /// `; ModuleID` line.
+    /// `oracle/llvm_check.sh`'s `normalise`: the module reprinted without the
+    /// `; ModuleID` line. Value names are compared too: the bitcode's value
+    /// symbol tables name arguments, instructions and blocks (a gleamx fix).
     fn normalise(tools: &Tools, module: &Path) -> Result<String, String> {
         let text = run(Command::new(&tools.opt)
-            .args(["-S", "-discard-value-names", "-passes=verify"])
+            .args(["-S", "-passes=verify"])
             .arg(module)
             .args(["-o", "-"]))?;
         Ok(String::from_utf8_lossy(&text)

@@ -3,8 +3,9 @@
 //! and that `print` and `to_bitcode` don't panic and are repeatable.
 //!
 //! The first byte's low bit picks the generator mode: `Mode::LlvmValid`
-//! (modules LLVM 22 accepts) or `Mode::Any` (also triggers the non-panicking
-//! reference bugs listed in UPSTREAM.md). Run from `compiler-llvm-ir/`:
+//! (modules LLVM 22 accepts) or `Mode::Any` (also modules that are invalid by
+//! construction, such as `x86_amx` parameters and token-typed globals). Run
+//! from `compiler-llvm-ir/`:
 //!
 //! ```sh
 //! cargo +nightly fuzz run builder -- -max_total_time=60

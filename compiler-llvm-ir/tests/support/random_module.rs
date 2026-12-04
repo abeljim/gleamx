@@ -7,36 +7,36 @@
 //! shrinking the bytes shrinks the module. Types are tracked alongside values,
 //! so every instruction type-checks, and values are only used where they
 //! dominate (the entry block's values everywhere, a block's own values in
-//! that block, and a predecessor's values in a phi).
+//! that block, and a predecessor's values in a phi) or in unreachable blocks,
+//! which may use any value, including one defined in a block laid out after
+//! them (a forward reference).
 //!
 //! [`Mode::LlvmValid`] restricts generation to modules LLVM 22 accepts and
-//! for which the text and the bitcode agree. It leaves out what UPSTREAM.md
-//! lists under "Known reference bugs" (and the reference panics listed there,
-//! which [`Mode::Any`] avoids too):
+//! for which the text and the bitcode agree. Every reference bug UPSTREAM.md
+//! lists under "gleamx fixes" is fixed, so this mode covers those APIs too:
+//! named structs whose field types are interned after them, unnamed
+//! identified structs, phis of a struct type that contains a struct type
+//! twice, `phi fast`, scalable vectors and `x86_mmx` in signatures, `bfloat`
+//! constants, `getelementptr` constants with `inrange`, `freeze`, `nuw nsw`,
+//! `fcmp false`/`true`, branch weights, `unpredictable` switches, forward
+//! references, unnamed globals and blocks, `takeName`, `Global.delete`,
+//! partitions, calling conventions LLVM 22 has no keyword for, the
+//! `captures`, `memory`, `nofpclass`, `allockind`, `initializes`,
+//! `dead_on_return`, `range` and `nooutline` attributes, named metadata names
+//! that are not identifiers, `none` tuple entries, `DIFile`s without a
+//! directory or a filename, `DISubroutineType`s without types, debug types
+//! with a file and a line, vector and `void *` debug types, `DILexicalBlock`s,
+//! and bare metadata strings as call operands. It leaves out only:
 //!
-//! - text: named-metadata names that are not identifiers, `takeName`, several
-//!   `nofpclass` groups, `allockind`, call conventions LLVM 22 lacks, `br`
-//!   with `then_likely`/`else_likely` weights, `switch` with `unpredictable`,
-//!   `DIFile` without a directory, `DISubroutineType` without types,
-//!   `DICompositeType`/`DIDerivedType` with a file or line, vector debug types,
-//!   `DILexicalBlock`, `none` entries in metadata tuples;
-//! - bitcode: scalable vectors, `captures(...)`, `memory(...)` with a non-none
-//!   `other` location, `bfloat` constants, `nsw`/`nuw` on constant `add`/`sub`,
-//!   `phi fast`;
-//! - rejected by LLVM 22: `x86_mmx`, `denormal_fpenv`/`nooutline`, `shl`
-//!   constant expressions; invalid by construction: `x86_amx`, token-typed
-//!   globals;
-//! - reference panics (both modes): `Global.delete` on owned globals, unnamed
-//!   identified structs, empty block names in unstripped modules, bare
-//!   metadata strings as call operands, `initializes`/`dead_on_return`/`range`;
-//! - found by these tests (also in UPSTREAM.md): named structs whose field
-//!   types are interned after them (the bitcode forward-references them), and
-//!   phis of a struct type that contains one struct type twice (`isSized`
-//!   says unsized and `phi` asserts; both modes).
+//! - what is invalid by construction (`oracle/known_failures.txt`): `x86_amx`
+//!   outside AMX intrinsics and token-typed globals;
+//! - `phi fast` with a debug location: LLVM 22's parser drops the fast-math
+//!   flags of a phi with a metadata attachment, so the text would lose them
+//!   (an LLVM bug; the builder's text and bitcode are right);
+//! - calling conventions the verifier restricts (see [`CALL_CONVS`]).
 //!
-//! [`Mode::Any`] adds some of the non-panicking bug triggers above (scalable
-//! vectors, `bfloat` and `shl`/`nsw` constants, `phi fast`, branch weights,
-//! `unpredictable` switches, `DIFile` without a directory), which only matter
+//! Neither mode uses `denormal_fpenv`, which the builder refuses (see
+//! UPSTREAM.md). [`Mode::Any`] adds the first two groups, which only matter
 //! for "never panics" and interning checks.
 
 #![allow(dead_code)]
@@ -203,6 +203,8 @@ struct Debug {
     int_ty: Metadata,
     float_ty: Metadata,
     pair_ty: Metadata,
+    vector_ty: Metadata,
+    void_ptr_ty: Metadata,
 }
 
 struct Gen<'t> {
@@ -226,25 +228,29 @@ struct Gen<'t> {
     name_counter: u32,
 }
 
-/// Integer `bin` tags (`WipFunction.bin` rejects the `nuw nsw` forms).
+/// Integer `bin` tags.
 const INT_BIN: &[FunctionInstructionTag] = {
     use FunctionInstructionTag as T;
     &[
         T::Add,
         T::AddNsw,
         T::AddNuw,
+        T::AddNuwNsw,
         T::Sub,
         T::SubNsw,
         T::SubNuw,
+        T::SubNuwNsw,
         T::Mul,
         T::MulNsw,
         T::MulNuw,
+        T::MulNuwNsw,
         T::And,
         T::Or,
         T::Xor,
         T::Shl,
         T::ShlNsw,
         T::ShlNuw,
+        T::ShlNuwNsw,
         T::Lshr,
         T::LshrExact,
         T::Ashr,
@@ -293,6 +299,7 @@ const INT_CONDS: &[IntegerCondition] = {
 const FLOAT_CONDS: &[FloatCondition] = {
     use FloatCondition as C;
     &[
+        C::False,
         C::Oeq,
         C::Ogt,
         C::Oge,
@@ -307,10 +314,69 @@ const FLOAT_CONDS: &[FloatCondition] = {
         C::Ult,
         C::Ule,
         C::Une,
+        C::True,
     ]
 };
 
 const SYNC_SCOPES: &[SyncScope] = &[SyncScope::System, SyncScope::Singlethread];
+
+/// Calling conventions for the module's functions, including the ones LLVM 22
+/// has no keyword for (printed as `cc<N>`). Left out are the ones LLVM 22's
+/// verifier restricts: kernels (`amdgpu_kernel`, `spir_kernel`,
+/// `ptx_kernel`) and AMDGPU shaders cannot be called, kernels must return
+/// `void`, and `x86_intrcc` needs a `byval` first parameter.
+const CALL_CONVS: &[CallConv] = &[
+    CallConv::CCC,
+    CallConv::FASTCC,
+    CallConv::COLDCC,
+    CallConv::GHCCC,
+    CallConv::WEBKIT_JSCC,
+    CallConv::ANYREGCC,
+    CallConv::PRESERVE_MOSTCC,
+    CallConv::PRESERVE_ALLCC,
+    CallConv::SWIFTCC,
+    CallConv::CXX_FAST_TLSCC,
+    CallConv::TAILCC,
+    CallConv::CFGUARD_CHECKCC,
+    CallConv::SWIFTTAILCC,
+    CallConv::PRESERVE_NONECC,
+    CallConv::X86_STDCALLCC,
+    CallConv::X86_FASTCALLCC,
+    CallConv::ARM_APCSCC,
+    CallConv::ARM_AAPCSCC,
+    CallConv::ARM_AAPCS_VFPCC,
+    CallConv::MSP430_INTRCC,
+    CallConv::X86_THISCALLCC,
+    CallConv::PTX_DEVICE,
+    CallConv::SPIR_FUNC,
+    CallConv::INTEL_OCL_BICC,
+    CallConv::X86_64_SYSVCC,
+    CallConv::WIN64CC,
+    CallConv::X86_VECTORCALLCC,
+    CallConv::HHVMCC,
+    CallConv::HHVM_CCC,
+    CallConv::AVR_INTRCC,
+    CallConv::AVR_SIGNALCC,
+    CallConv::AVR_BUILTINCC,
+    CallConv::X86_REGCALLCC,
+    CallConv::MSP430_BUILTINCC,
+    CallConv::AARCH64_VECTOR_PCS,
+    CallConv::AARCH64_SVE_VECTOR_PCS,
+    CallConv::M68K_INTRCC,
+    CallConv::AARCH64_SME_PRESERVEMOST_FROM_X0,
+    CallConv::AARCH64_SME_PRESERVEMOST_FROM_X2,
+    CallConv::M68K_RTDCC,
+    CallConv::RISCV_VECTORCALLCC,
+];
+
+/// The calling conventions LLVM 22's verifier forbids on a vararg function
+/// ("Calling convention does not support varargs or perfect forwarding!").
+const NO_VARARG_CALL_CONVS: &[CallConv] = &[
+    CallConv::FASTCC,
+    CallConv::COLDCC,
+    CallConv::INTEL_OCL_BICC,
+    CallConv::PTX_DEVICE,
+];
 
 /// Types `load atomic`/`store atomic`/`atomicrmw xchg` accept, with their
 /// size in bytes (the alignment the generator gives them).
@@ -477,17 +543,18 @@ impl Gen<'_> {
                 self.intern(b, "struct_type", move |b| b.struct_type(kind, &fields))
             }
             _ => {
-                // Named structs need a name: unnamed identified structs make
-                // the reference's toBitcode panic.
-                self.name_counter += 1;
-                let name = format!("T{}.{}", self.name_counter, self.t.pick(NAMES));
-                let name = self.string(b, &name);
-                // The reference writes the type table in interning order, so
-                // a named struct whose field types are interned after it
-                // forward-references them, which LLVM rejects ("Only named
-                // structs can be forward referenced"). Valid modules intern
-                // the fields first.
-                let fields_first = self.valid() || self.t.chance(2);
+                // An identified struct, sometimes unnamed (`%0`).
+                let name = if self.t.chance(4) {
+                    IrString::EMPTY
+                } else {
+                    self.name_counter += 1;
+                    let name = format!("T{}.{}", self.name_counter, self.t.pick(NAMES));
+                    self.string(b, &name)
+                };
+                // The field types are interned before or after the struct
+                // (the usual order for a recursive type, which the TYPE block
+                // has to reorder).
+                let fields_first = self.t.chance(2);
                 let early_fields: Vec<Type> = if fields_first {
                     (0..1 + self.t.below(3)).map(|_| field(self, b)).collect()
                 } else {
@@ -534,10 +601,6 @@ impl Gen<'_> {
     }
 
     fn float_const(&mut self, b: &mut Builder, ty: Type) -> Constant {
-        if ty == Type::BFLOAT && self.valid() {
-            // The reference writes bfloat constants' bits wrongly.
-            return self.intern(b, "zero_init_const", move |b| b.zero_init_const(ty));
-        }
         let value = match self.t.below(6) {
             0 => 0.0,
             1 => -0.0,
@@ -582,8 +645,15 @@ impl Gen<'_> {
                 ConstantGetElementPtrKind::Normal,
                 ConstantGetElementPtrKind::Inbounds,
             ]);
+            let inrange = if self.t.chance(3) {
+                let start = self.t.below(64) as i64 - 32;
+                let end = start + 1 + self.t.below(64) as i64;
+                Some(ConstantGetElementPtrInRange { start, end })
+            } else {
+                None
+            };
             self.intern(b, "gep_const", move |b| {
-                b.gep_const(kind, Type::I8, global, None, &[index])
+                b.gep_const(kind, Type::I8, global, inrange, &[index])
             })
         } else {
             global
@@ -676,17 +746,22 @@ impl Gen<'_> {
         if !self.strip && self.t.chance(2) {
             self.debug_info(b);
         }
-        if !self.valid() {
-            // Scalable vectors print and encode (the bitcode loses the
-            // scalable flag): only in declarations' signatures.
+        if self.t.chance(3) {
+            // Scalable vectors and `x86_mmx` (printed as `<1 x i64>`), only
+            // in declarations' signatures.
             let scalable = self.intern(b, "vector_type", |b| {
                 b.vector_type(TypeVectorKind::Scalable, 4, Type::I32)
             });
-            let ty = self.intern(b, "fn_type", move |b| {
-                b.fn_type(Type::VOID, &[scalable], TypeFunctionKind::Normal)
-            });
-            let name = self.symbol(b, "scalable");
-            b.add_function(ty, name, AddrSpace::DEFAULT);
+            self.declaration(b, "scalable", &[scalable, Type::X86_MMX]);
+        }
+        if !self.valid() && self.t.chance(3) {
+            // Invalid by construction: `x86_amx` outside AMX intrinsics and a
+            // token-typed global.
+            self.declaration(b, "amx", &[Type::X86_AMX]);
+            let name = self.symbol(b, "token");
+            let v = b.add_variable(name, Type::TOKEN, AddrSpace::DEFAULT);
+            let none = self.intern(b, "none_const", |b| b.none_const(Type::TOKEN));
+            v.set_initializer(none, b);
         }
         for _ in 0..self.t.below(6) {
             self.variable(b);
@@ -704,6 +779,7 @@ impl Gen<'_> {
         for _ in 0..self.t.below(3) {
             self.alias(b);
         }
+        self.rename_and_delete(b);
         for (f, subprogram) in defined {
             self.body(b, f, subprogram);
         }
@@ -715,16 +791,90 @@ impl Gen<'_> {
         }
     }
 
+    /// Declares `void @<prefix>N(params...)`, outside `self.functions` (so
+    /// nothing calls it).
+    fn declaration(&mut self, b: &mut Builder, prefix: &str, params: &[Type]) {
+        let params = params.to_vec();
+        let ty = self.intern(b, "fn_type", move |b| {
+            b.fn_type(Type::VOID, &params, TypeFunctionKind::Normal)
+        });
+        let name = self.symbol(b, prefix);
+        b.add_function(ty, name, AddrSpace::DEFAULT);
+    }
+
+    /// `takeName` between two of the globals, and `delete` on a global
+    /// nothing refers to.
+    fn rename_and_delete(&mut self, b: &mut Builder) {
+        let mut globals: Vec<GlobalIndex> = self
+            .variables
+            .iter()
+            .map(|v| v.ptr_const(b).global)
+            .chain(self.functions.iter().map(|f| f.ptr_const(b).global))
+            .collect();
+        if globals.len() >= 2 && self.t.chance(3) {
+            let receiver = self.t.pick(&globals);
+            globals.retain(|&global| global != receiver);
+            let donor = self.t.pick(&globals);
+            receiver.take_name(donor, b);
+        }
+        if self.t.chance(3) {
+            // A variable, a declaration, a definition or an alias, deleted
+            // right away.
+            let global = match self.t.below(4) {
+                0 => {
+                    let name = self.symbol(b, "dead");
+                    b.add_variable(name, Type::I32, AddrSpace::DEFAULT)
+                        .ptr_const(b)
+                        .global
+                }
+                1 | 2 => {
+                    let ty = self.intern(b, "fn_type", |b| {
+                        b.fn_type(Type::VOID, &[], TypeFunctionKind::Normal)
+                    });
+                    let name = self.symbol(b, "dead");
+                    let f = b.add_function(ty, name, AddrSpace::DEFAULT);
+                    if self.t.chance(2) {
+                        let mut wip = WipFunction::init(
+                            b,
+                            WipFunctionInitOptions {
+                                function: f,
+                                strip: self.strip,
+                            },
+                        );
+                        wip.cursor = WipFunctionCursor {
+                            block: wip.block(0, b"entry"),
+                            instruction: 0,
+                        };
+                        wip.ret_void();
+                        wip.finish();
+                        wip.deinit();
+                    }
+                    f.ptr_const(b).global
+                }
+                _ => {
+                    let name = self.symbol(b, "dead");
+                    let aliasee = self.intern(b, "null_const", |b| b.null_const(Type::PTR));
+                    b.add_alias(name, Type::PTR, AddrSpace::DEFAULT, aliasee)
+                        .ptr_const(b)
+                        .global
+                }
+            };
+            global.delete(b);
+        }
+    }
+
     fn debug_info(&mut self, b: &mut Builder) {
-        let filename = self.metadata_string(b, "random.gleam");
-        let directory = if self.valid() || self.t.chance(2) {
+        let filename = if self.t.chance(6) {
+            None
+        } else {
+            Some(self.metadata_string(b, "random.gleam"))
+        };
+        let directory = if self.t.chance(2) {
             Some(self.metadata_string(b, "/src"))
         } else {
             None
         };
-        let file = self.intern(b, "debug_file", move |b| {
-            b.debug_file(Some(filename), directory)
-        });
+        let file = self.intern(b, "debug_file", move |b| b.debug_file(filename, directory));
         let producer = self.metadata_string(b, "gleam-llvm-ir proptest");
         let optimized = self.t.chance(2);
         let cu = b.debug_compile_unit(
@@ -761,14 +911,29 @@ impl Gen<'_> {
         let float_ty = self.intern(b, "debug_float_type", move |b| {
             b.debug_float_type(Some(float_name), 64)
         });
+        // Composite and derived types, sometimes with a file and a line.
+        let (type_file, line) = if self.t.chance(2) {
+            (Some(file), self.t.below(100) as u32)
+        } else {
+            (None, 0)
+        };
         let pair_name = self.metadata_string(b, "Pair");
         let a = self.metadata_string(b, "a");
         let member_a = self.intern(b, "debug_member_type", move |b| {
-            b.debug_member_type(Some(a), None, None, 0, Some(int_ty), 64, 64, 0)
+            b.debug_member_type(Some(a), type_file, None, line, Some(int_ty), 64, 64, 0)
         });
         let second = self.metadata_string(b, "b");
         let member_b = self.intern(b, "debug_member_type", move |b| {
-            b.debug_member_type(Some(second), None, None, 0, Some(float_ty), 64, 64, 64)
+            b.debug_member_type(
+                Some(second),
+                type_file,
+                None,
+                line,
+                Some(float_ty),
+                64,
+                64,
+                64,
+            )
         });
         let fields = self.intern(b, "metadata_tuple", move |b| {
             b.metadata_tuple(&[member_a, member_b])
@@ -776,14 +941,39 @@ impl Gen<'_> {
         let pair_ty = self.intern(b, "debug_struct_type", move |b| {
             b.debug_struct_type(
                 Some(pair_name),
-                None,
+                type_file,
                 Some(cu),
-                0,
+                line,
                 None,
                 128,
                 64,
                 Some(fields),
             )
+        });
+        // `<4 x i64>`: a vector type with a subrange.
+        let zero = self.intern(b, "int_const", |b| b.int_const(Type::I64, 0));
+        let zero = self.intern(b, "metadata_constant", move |b| b.metadata_constant(zero));
+        let four = self.intern(b, "int_const", |b| b.int_const(Type::I64, 4));
+        let four = self.intern(b, "metadata_constant", move |b| b.metadata_constant(four));
+        let subrange = self.intern(b, "debug_subrange", move |b| {
+            b.debug_subrange(Some(zero), Some(four))
+        });
+        let subranges = self.intern(b, "metadata_tuple", move |b| b.metadata_tuple(&[subrange]));
+        let vector_ty = self.intern(b, "debug_vector_type", move |b| {
+            b.debug_vector_type(
+                None,
+                type_file,
+                None,
+                line,
+                Some(int_ty),
+                256,
+                256,
+                Some(subranges),
+            )
+        });
+        // `void *`: a pointer type without a base type.
+        let void_ptr_ty = self.intern(b, "debug_pointer_type", move |b| {
+            b.debug_pointer_type(None, type_file, None, line, None, 64, 64, 0)
         });
         self.debug = Some(Debug {
             file,
@@ -791,6 +981,8 @@ impl Gen<'_> {
             int_ty,
             float_ty,
             pair_ty,
+            vector_ty,
+            void_ptr_ty,
         });
     }
 
@@ -819,6 +1011,11 @@ impl Gen<'_> {
     /// Visibility, unnamed_addr and (for definitions) a comdat.
     fn global_properties(&mut self, b: &mut Builder, global: GlobalIndex, linkage: Linkage) {
         global.set_linkage(linkage, b);
+        if self.t.chance(6) {
+            let partition = self.t.pick(&["part", "part \"two\""]);
+            let partition = self.string(b, partition);
+            global.ptr(b).partition = partition;
+        }
         if !Self::is_local(linkage) && self.t.chance(3) {
             let visibility = self.t.pick(&[Visibility::Hidden, Visibility::Protected]);
             global.set_visibility(visibility, b);
@@ -950,6 +1147,12 @@ impl Gen<'_> {
         let linkage = self.linkage(defined);
         let global = f.ptr_const(b).global;
         self.global_properties(b, global, linkage);
+        if self.t.chance(3) {
+            let call_conv = self.t.pick(CALL_CONVS);
+            if kind == TypeFunctionKind::Normal || !NO_VARARG_CALL_CONVS.contains(&call_conv) {
+                f.set_call_conv(call_conv, b);
+            }
+        }
         self.function_attributes(b, f, ret, &f.type_of(b).function_parameters(b));
         if !defined {
             return None;
@@ -961,11 +1164,15 @@ impl Gen<'_> {
         let subprogram = match self.debug {
             Some(debug) if self.t.chance(2) => {
                 let int_ty = debug.int_ty;
-                let types = self.intern(b, "metadata_tuple", move |b| {
-                    b.metadata_tuple(&[int_ty, int_ty])
-                });
+                let types = if self.t.chance(4) {
+                    None
+                } else {
+                    Some(self.intern(b, "metadata_tuple", move |b| {
+                        b.metadata_tuple(&[int_ty, int_ty])
+                    }))
+                };
                 let sp_ty = self.intern(b, "debug_subroutine_type", move |b| {
-                    b.debug_subroutine_type(Some(types))
+                    b.debug_subroutine_type(types)
                 });
                 let sp_name = self.metadata_string(b, "random_function");
                 let line = self.t.below(100) as u32;
@@ -1008,40 +1215,142 @@ impl Gen<'_> {
             return;
         }
         let mut attributes = Vec::new();
-        let function = self.t.pick(&[
-            Attribute::Nounwind,
-            Attribute::Noinline,
-            Attribute::Cold,
-            Attribute::Willreturn,
-            Attribute::Nosync,
-            Attribute::Nofree,
-            Attribute::Mustprogress,
-            Attribute::Optsize,
-        ]);
-        attributes.push(self.attribute_set(b, &[function]));
-        let ret_attrs: &[Attribute] = if ret != Type::VOID && self.t.chance(2) {
-            &[Attribute::Noundef]
-        } else {
-            &[]
+        let function = match self.t.below(11) {
+            0 => {
+                let effect = |g: &mut Self| {
+                    g.t.pick(&[
+                        AttributeMemoryEffect::None,
+                        AttributeMemoryEffect::Read,
+                        AttributeMemoryEffect::Write,
+                        AttributeMemoryEffect::Readwrite,
+                    ])
+                };
+                Attribute::Memory(AttributeMemory {
+                    argmem: effect(self),
+                    inaccessiblemem: effect(self),
+                    other: effect(self),
+                    _padding: 0,
+                })
+            }
+            1 => {
+                let free = self.t.chance(2);
+                Attribute::Allockind(AttributeAllocKind {
+                    alloc: !free,
+                    realloc: false,
+                    free,
+                    uninitialized: !free && self.t.chance(2),
+                    zeroed: false,
+                    aligned: !free && self.t.chance(2),
+                    _padding: 0,
+                })
+            }
+            _ => self.t.pick(&[
+                Attribute::Nounwind,
+                Attribute::Noinline,
+                Attribute::Cold,
+                Attribute::Willreturn,
+                Attribute::Nosync,
+                Attribute::Nofree,
+                Attribute::Mustprogress,
+                Attribute::Optsize,
+                Attribute::Nooutline,
+            ]),
         };
-        attributes.push(self.attribute_set(b, ret_attrs));
+        attributes.push(self.attribute_set(b, &[function]));
+        let ret_attrs: Vec<Attribute> = if ret != Type::VOID && self.t.chance(2) {
+            let mut chosen = vec![Attribute::Noundef];
+            chosen.extend(self.value_attribute(b, ret));
+            chosen
+        } else {
+            Vec::new()
+        };
+        attributes.push(self.attribute_set(b, &ret_attrs));
         for &param in params {
-            let candidates: &[Attribute] = if param == Type::PTR {
-                &[Attribute::Noalias, Attribute::Nonnull, Attribute::Noundef]
-            } else if param.is_integer(b) {
-                &[Attribute::Zeroext, Attribute::Signext, Attribute::Noundef]
-            } else {
-                &[Attribute::Noundef]
-            };
-            let chosen: Vec<Attribute> = if self.t.chance(2) {
-                vec![self.t.pick(candidates)]
-            } else {
-                Vec::new()
-            };
+            let mut chosen: Vec<Attribute> = Vec::new();
+            if self.t.chance(2) {
+                if param == Type::PTR {
+                    chosen.push(self.pointer_attribute(b));
+                } else if param.is_integer(b) {
+                    chosen.push(self.t.pick(&[Attribute::Zeroext, Attribute::Signext]));
+                }
+                chosen.extend(self.value_attribute(b, param));
+                if self.t.chance(2) && !chosen.contains(&Attribute::Noundef) {
+                    chosen.push(Attribute::Noundef);
+                }
+            }
             attributes.push(self.attribute_set(b, &chosen));
         }
         let attributes = self.intern(b, "fn_attrs", move |b| b.fn_attrs(&attributes));
         f.set_attributes(attributes, b);
+    }
+
+    /// A pointer parameter attribute.
+    fn pointer_attribute(&mut self, b: &mut Builder) -> Attribute {
+        match self.t.below(6) {
+            0 => {
+                let components = |g: &mut Self| AttributeCapturesComponents {
+                    address_is_null: g.t.chance(2),
+                    address: g.t.chance(2),
+                    read_provenance: g.t.chance(2),
+                    provenance: g.t.chance(2),
+                };
+                Attribute::Captures(AttributeCaptures {
+                    other: components(self),
+                    ret: components(self),
+                    _padding: 0,
+                })
+            }
+            1 => Attribute::DeadOnReturn(None),
+            2 => {
+                // Sorted ranges with a gap between them.
+                let first = self.t.below(16) as i64 - 8;
+                let ranges = if self.t.chance(2) {
+                    vec![[first, first + 4]]
+                } else {
+                    vec![[first, first + 4], [first + 8, first + 16]]
+                };
+                Attribute::Initializes(self.intern(b, "initializes_ranges", move |b| {
+                    b.initializes_ranges(&ranges)
+                }))
+            }
+            _ => self
+                .t
+                .pick(&[Attribute::Noalias, Attribute::Nonnull, Attribute::Noundef]),
+        }
+    }
+
+    /// A `range` attribute for an integer (or integer vector) `ty`, or a
+    /// `nofpclass` attribute for a floating-point (or floating-point vector)
+    /// `ty`, sometimes; nothing for other types.
+    fn value_attribute(&mut self, b: &mut Builder, ty: Type) -> Option<Attribute> {
+        let scalar_ty = ty.is_integer(b) || ty.is_floating_point() || ty.is_vector(b);
+        if !scalar_ty || !self.t.chance(2) {
+            return None;
+        }
+        let scalar = ty.scalar_type(b);
+        if scalar.is_integer(b) {
+            let bits = scalar.scalar_bits(b);
+            let (lower, upper) = if bits < 4 { (0, 1) } else { (-1, 7) };
+            let lower = self.intern(b, "int_const", move |b| b.int_const(scalar, lower));
+            let upper = self.intern(b, "int_const", move |b| b.int_const(scalar, upper));
+            Some(Attribute::Range([lower, upper]))
+        } else if scalar.is_floating_point() {
+            Some(Attribute::Nofpclass(AttributeFpClass {
+                signaling_nan: self.t.chance(2),
+                quiet_nan: self.t.chance(2),
+                negative_infinity: self.t.chance(2),
+                negative_normal: self.t.chance(2),
+                negative_subnormal: self.t.chance(2),
+                negative_zero: self.t.chance(2),
+                positive_zero: self.t.chance(2),
+                positive_subnormal: self.t.chance(2),
+                positive_normal: self.t.chance(2),
+                positive_infinity: true,
+                _padding: 0,
+            }))
+        } else {
+            None
+        }
     }
 
     fn attribute_set(&mut self, b: &mut Builder, attributes: &[Attribute]) -> Attributes {
@@ -1060,21 +1369,30 @@ impl Gen<'_> {
         for _ in 0..self.t.below(3) {
             let mut elements = Vec::new();
             for _ in 0..self.t.below(4) {
-                let element = match self.t.below(3) {
-                    0 => self.metadata_string(b, "text").to_metadata(),
+                let element = match self.t.below(4) {
+                    0 => self.metadata_string(b, "text").to_metadata().to_optional(),
                     1 => {
                         let ty = self.t.pick(&self.ints.clone());
                         let value = self.int_const(b, ty);
                         self.intern(b, "metadata_constant", move |b| b.metadata_constant(value))
+                            .to_optional()
                     }
-                    _ => self.intern(b, "metadata_tuple", |b| b.metadata_tuple(&[])),
+                    2 => MetadataOptional::NONE,
+                    _ => self
+                        .intern(b, "metadata_tuple", |b| b.metadata_tuple(&[]))
+                        .to_optional(),
                 };
                 elements.push(element);
             }
-            let tuple = self.intern(b, "metadata_tuple", move |b| b.metadata_tuple(&elements));
+            let tuple = self.intern(b, "metadata_tuple_optionals", move |b| {
+                b.metadata_tuple_optionals(&elements)
+            });
             operands.push(tuple);
         }
-        let name = self.t.pick(&["gleam.meta", "random.named"]);
+        // Names that are not identifiers are escaped (`!needs\5Cescape`).
+        let name = self
+            .t
+            .pick(&["gleam.meta", "random.named", "needs\\escape", "with space"]);
         let name = self.string(b, name);
         b.add_named_metadata(name, &operands);
     }
@@ -1115,17 +1433,30 @@ impl Gen<'_> {
                 strip: self.strip,
             },
         );
-        let blocks: Vec<WipFunctionBlockIndex> = (0..blocks_len)
+        // Some blocks are unnamed (numbered); after the planned blocks come up
+        // to two unreachable ones (no predecessors).
+        let dead_len = if self.t.chance(3) {
+            1 + self.t.below(2)
+        } else {
+            0
+        };
+        let blocks: Vec<WipFunctionBlockIndex> = (0..blocks_len + dead_len)
             .map(|i| {
-                let name = format!("b{i}");
-                wip.block(predecessors[i].len() as u32, name.as_bytes())
+                let name = if self.t.chance(5) {
+                    std::string::String::new()
+                } else {
+                    format!("b{i}")
+                };
+                let incoming = predecessors.get(i).map_or(0, Vec::len);
+                wip.block(incoming as u32, name.as_bytes())
             })
             .collect();
         let mut body = Body {
-            values: vec![Vec::new(); blocks_len],
-            allocas: vec![Vec::new(); blocks_len],
+            values: vec![Vec::new(); blocks_len + dead_len],
+            allocas: vec![Vec::new(); blocks_len + dead_len],
             subprogram,
             current: 0,
+            unreachable: false,
         };
         for (index, &ty) in params.iter().enumerate() {
             body.values[0].push((wip.arg(index as u32), ty));
@@ -1160,6 +1491,22 @@ impl Gen<'_> {
                 }
             }
         }
+        // The unreachable blocks are laid out in creation order, after the
+        // others; each may use any value, so filling them last first makes
+        // the earlier ones use values defined after them.
+        body.unreachable = true;
+        for i in (blocks_len..blocks_len + dead_len).rev() {
+            body.current = i;
+            wip.cursor = WipFunctionCursor {
+                block: blocks[i],
+                instruction: 0,
+            };
+            for _ in 0..1 + self.t.below(8) {
+                self.instruction(&mut wip, &mut body, f);
+            }
+            self.locate(&mut wip, &body);
+            wip.unreachable();
+        }
         wip.finish();
         wip.deinit();
     }
@@ -1168,12 +1515,26 @@ impl Gen<'_> {
     /// info (every instruction gets one, so calls do too).
     fn locate(&mut self, wip: &mut WipFunction<'_>, body: &Body) {
         if let Some(sp) = body.subprogram {
+            let scope = self.scope(wip.builder, sp);
             wip.debug_location = DebugLocation::Location(DebugLocationLocation {
                 line: 1 + self.t.below(200) as u32,
                 column: self.t.below(80) as u32,
-                scope: sp.to_optional(),
+                scope: scope.to_optional(),
                 inlined_at: MetadataOptional::NONE,
             });
+        }
+    }
+
+    /// The subprogram `sp`, or a new lexical block in it (`DILexicalBlock`s
+    /// are distinct, so this is not an interning call).
+    fn scope(&mut self, b: &mut Builder, sp: Metadata) -> Metadata {
+        match self.debug {
+            Some(debug) if self.t.chance(4) => {
+                let line = self.t.below(100) as u32;
+                let column = self.t.below(80) as u32;
+                b.debug_lexical_block(Some(sp), Some(debug.file), line, column)
+            }
+            _ => sp,
         }
     }
 
@@ -1207,20 +1568,15 @@ impl Gen<'_> {
         predecessors: &[usize],
         blocks: &[WipFunctionBlockIndex],
     ) {
-        // `phi fast` loses its flags in the reference's bitcode.
-        let fast = !self.valid() && self.t.chance(4);
+        // LLVM 22's parser drops a phi's fast-math flags when the phi has a
+        // metadata attachment (`LLParser::parseInstruction` returns before
+        // setting them when `parsePHI` ate the comma), so LLVM-valid modules
+        // only have `phi fast` without a debug location.
+        let fast = (!self.valid() || body.subprogram.is_none()) && self.t.chance(4);
         let ty = if fast {
             Type::DOUBLE
         } else {
             self.value_type()
-        };
-        // The reference's `isSized` reports a struct containing the same
-        // struct type twice as unsized (its visited set is never popped), and
-        // `phi` asserts on it.
-        let ty = if ty.is_sized(wip.builder) {
-            ty
-        } else {
-            Type::I32
         };
         self.locate(wip, body);
         let name = self.name();
@@ -1277,17 +1633,12 @@ impl Gen<'_> {
             }
             (2, 0 | 1) => {
                 let cond = self.operand(wip, body, Type::I1);
-                let mut weights = vec![
+                let weights = self.t.pick(&[
                     WipFunctionBrCondWeights::None,
                     WipFunctionBrCondWeights::Unpredictable,
-                ];
-                if !self.valid() {
-                    weights.extend([
-                        WipFunctionBrCondWeights::ThenLikely,
-                        WipFunctionBrCondWeights::ElseLikely,
-                    ]);
-                }
-                let weights = self.t.pick(&weights);
+                    WipFunctionBrCondWeights::ThenLikely,
+                    WipFunctionBrCondWeights::ElseLikely,
+                ]);
                 wip.br_cond(cond, targets[0], targets[1], weights);
             }
             (_, 2) => {
@@ -1297,7 +1648,7 @@ impl Gen<'_> {
             _ => {
                 let ty = self.t.pick(&[Type::I8, Type::I16, Type::I32, Type::I64]);
                 let value = self.operand(wip, body, ty);
-                let weights = if !self.valid() && self.t.chance(2) {
+                let weights = if self.t.chance(2) {
                     FunctionInstructionBrCondWeights::UNPREDICTABLE
                 } else {
                     FunctionInstructionBrCondWeights::NONE
@@ -1320,7 +1671,7 @@ impl Gen<'_> {
         use FunctionInstructionTag as T;
         self.locate(wip, body);
         let name = self.name();
-        let result = match self.t.below(24) {
+        let result = match self.t.below(25) {
             0 | 1 => {
                 let ty = self.int_or_int_vector();
                 let lhs = self.operand(wip, body, ty);
@@ -1435,6 +1786,10 @@ impl Gen<'_> {
                 let ty = self.int_or_int_vector();
                 let val = self.operand(wip, body, ty);
                 Some(wip.not(val, name))
+            }
+            23 => {
+                let (val, _) = self.any_operand(wip, body);
+                Some(wip.freeze(val, name))
             }
             _ => None,
         };
@@ -1782,6 +2137,7 @@ impl Gen<'_> {
             FunctionInstructionCallKind::Notail,
         ]);
         let callee_value = callee.to_value(wip.builder);
+        let call_conv = callee.ptr_const(wip.builder).call_conv;
         let name = if ty.function_return(wip.builder) == Type::VOID {
             &b""[..]
         } else {
@@ -1789,7 +2145,7 @@ impl Gen<'_> {
         };
         Some(wip.call(
             kind,
-            CallConv::DEFAULT,
+            call_conv,
             FunctionAttributes::NONE,
             ty,
             callee_value,
@@ -1805,7 +2161,7 @@ impl Gen<'_> {
         name: &[u8],
     ) -> Option<Value> {
         let attrs = FunctionAttributes::NONE;
-        match self.t.below(7) {
+        match self.t.below(8) {
             0 => {
                 let ty = self.t.pick(&self.ints.clone());
                 let x = self.operand(wip, body, ty);
@@ -1905,6 +2261,20 @@ impl Gen<'_> {
                 wip.call_intrinsic(FastMathKind::Normal, attrs, id, &[Type::PTR], &[ptr], b"");
                 None
             }
+            6 => {
+                // A bare metadata string operand (a type id).
+                let ptr = self.operand(wip, body, Type::PTR);
+                let type_id = self.metadata_string(wip.builder, "_ZTS6Random");
+                let args = [ptr, type_id.to_metadata().to_value()];
+                Some(wip.call_intrinsic(
+                    FastMathKind::Normal,
+                    attrs,
+                    Intrinsic::TypeTest,
+                    &[],
+                    &args,
+                    name,
+                ))
+            }
             _ => {
                 wip.call_intrinsic(
                     FastMathKind::Normal,
@@ -1926,10 +2296,17 @@ impl Gen<'_> {
         };
         let var_name = self.metadata_string(wip.builder, "local");
         let line = self.t.below(100) as u32;
-        let ty = self.t.pick(&[debug.int_ty, debug.float_ty, debug.pair_ty]);
+        let ty = self.t.pick(&[
+            debug.int_ty,
+            debug.float_ty,
+            debug.pair_ty,
+            debug.vector_ty,
+            debug.void_ptr_ty,
+        ]);
         let file = debug.file;
+        let scope = self.scope(wip.builder, sp);
         let variable = self.intern(wip.builder, "debug_local_var", move |b| {
-            b.debug_local_var(Some(var_name), Some(file), Some(sp), line, Some(ty))
+            b.debug_local_var(Some(var_name), Some(file), Some(scope), line, Some(ty))
         });
         let allocas = &body.allocas[body.current];
         let (id, value) = if !allocas.is_empty() && self.t.chance(2) {
@@ -1966,17 +2343,23 @@ struct Body {
     allocas: Vec<Vec<Value>>,
     subprogram: Option<Metadata>,
     current: usize,
+    /// Whether the current block is unreachable, so it may use every value.
+    unreachable: bool,
 }
 
 impl Body {
-    /// Values usable in the current block: the entry block's and its own.
-    fn available(&self) -> impl Iterator<Item = &(Value, Type)> {
+    /// Values usable in the current block: the entry block's and its own, or
+    /// every value in an unreachable block.
+    fn available(&self) -> Box<dyn Iterator<Item = &(Value, Type)> + '_> {
+        if self.unreachable {
+            return Box::new(self.values.iter().flatten());
+        }
         let own: &[(Value, Type)] = if self.current == 0 {
             &[]
         } else {
             &self.values[self.current]
         };
-        self.values[0].iter().chain(own)
+        Box::new(self.values[0].iter().chain(own))
     }
 
     fn push(&mut self, value: Value, ty: Type) {
