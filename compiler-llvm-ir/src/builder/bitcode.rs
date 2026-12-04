@@ -442,17 +442,23 @@ const fn array_fixed_width(ops: &[AbbrevOp], index: usize) -> u16 {
 /// operands its abbreviation lacks appended.
 // zig: reference/Builder.zig:15493 abbrevOperands (gleamx fix)
 fn abbrev_operands<A: crate::bitcode_writer::Abbrev>(params: &A) -> Vec<u64> {
-    let mut field_index = 0;
+    /// Collects every field's identity-adapted scalar.
+    struct Scalars(Vec<u64>);
+    impl crate::bitcode_writer::AbbrevFieldVisitor for Scalars {
+        fn visit<F: crate::bitcode_writer::AbbrevField>(&mut self, field: &F) {
+            self.0
+                .push(field.scalar(&crate::bitcode_writer::IdentityAdapter));
+        }
+    }
+    let mut scalars = Scalars(Vec::with_capacity(A::FIELD_COUNT));
+    params.visit_fields(&mut scalars);
+    let mut fields = scalars.0.into_iter();
     A::OPS[1..]
         .iter()
         .map(|op| match *op {
             AbbrevOp::Literal(value) => value as u64,
             AbbrevOp::Fixed(_) | AbbrevOp::FixedRuntime(_) | AbbrevOp::Vbr(_) => {
-                let value = params
-                    .field(field_index)
-                    .scalar(&crate::bitcode_writer::IdentityAdapter);
-                field_index += 1;
-                value
+                fields.next().unwrap()
             }
             _ => unreachable!(),
         })
@@ -632,8 +638,10 @@ fn value_and_type_operands(
     data: u32,
     func: &Function,
     builder: &Builder,
-) -> Vec<Value> {
+    operands: &mut Vec<Value>,
+) {
     use FunctionInstructionTag as T;
+    operands.clear();
     match tag {
         T::Call
         | T::MusttailCall
@@ -644,11 +652,12 @@ fn value_and_type_operands(
         | T::NotailCallFast
         | T::TailCallFast => {
             let mut extra = func.extra_data_trail::<FunctionInstructionCall>(data);
-            let args = extra.trail.next::<Value>(extra.data.args_len, func);
+            extra
+                .trail
+                .next_into::<Value>(extra.data.args_len, func, operands);
             let params_len = extra.data.ty.function_parameters(builder).len();
-            std::iter::once(extra.data.callee)
-                .chain(args[params_len..].iter().copied())
-                .collect()
+            operands.drain(..params_len);
+            operands.insert(0, extra.data.callee);
         }
         T::Add
         | T::AddNsw
@@ -730,7 +739,7 @@ fn value_and_type_operands(
         | T::IcmpUge
         | T::IcmpUgt
         | T::IcmpUle
-        | T::IcmpUlt => vec![func.extra_data::<FunctionInstructionBinary>(data).lhs],
+        | T::IcmpUlt => operands.extend([func.extra_data::<FunctionInstructionBinary>(data).lhs]),
         T::Addrspacecast
         | T::Bitcast
         | T::Fpext
@@ -746,52 +755,54 @@ fn value_and_type_operands(
         | T::TruncNsw
         | T::TruncNuwNsw
         | T::Uitofp
-        | T::Zext => vec![func.extra_data::<FunctionInstructionCast>(data).val],
-        T::Freeze | T::Fneg | T::FnegFast | T::Ret => vec![Value(data)],
-        T::Extractvalue => vec![
-            func.extra_data_trail::<FunctionInstructionExtractValue>(data)
-                .data
-                .val,
-        ],
+        | T::Zext => operands.extend([func.extra_data::<FunctionInstructionCast>(data).val]),
+        T::Freeze | T::Fneg | T::FnegFast | T::Ret => operands.extend([Value(data)]),
+        T::Extractvalue => operands.extend([func
+            .extra_data_trail::<FunctionInstructionExtractValue>(data)
+            .data
+            .val]),
         T::Insertvalue => {
             let extra = func
                 .extra_data_trail::<FunctionInstructionInsertValue>(data)
                 .data;
-            vec![extra.val, extra.elem]
+            operands.extend([extra.val, extra.elem])
         }
         T::Extractelement => {
             let extra = func.extra_data::<FunctionInstructionExtractElement>(data);
-            vec![extra.val, extra.index]
+            operands.extend([extra.val, extra.index])
         }
         T::Insertelement => {
             let extra = func.extra_data::<FunctionInstructionInsertElement>(data);
-            vec![extra.val, extra.index]
+            operands.extend([extra.val, extra.index])
         }
         T::Select | T::SelectFast => {
             let extra = func.extra_data::<FunctionInstructionSelect>(data);
-            vec![extra.lhs, extra.cond]
+            operands.extend([extra.lhs, extra.cond])
         }
-        T::Shufflevector => vec![
-            func.extra_data::<FunctionInstructionShuffleVector>(data)
-                .lhs,
-        ],
+        T::Shufflevector => operands.extend([func
+            .extra_data::<FunctionInstructionShuffleVector>(data)
+            .lhs]),
         T::Getelementptr | T::GetelementptrInbounds => {
             let mut extra = func.extra_data_trail::<FunctionInstructionGetElementPtr>(data);
-            let indices = extra.trail.next::<Value>(extra.data.indices_len, func);
-            std::iter::once(extra.data.base).chain(indices).collect()
+            extra
+                .trail
+                .next_into::<Value>(extra.data.indices_len, func, operands);
+            operands.insert(0, extra.data.base);
         }
-        T::Load | T::LoadAtomic => vec![func.extra_data::<FunctionInstructionLoad>(data).ptr],
+        T::Load | T::LoadAtomic => {
+            operands.extend([func.extra_data::<FunctionInstructionLoad>(data).ptr])
+        }
         T::Store | T::StoreAtomic => {
             let extra = func.extra_data::<FunctionInstructionStore>(data);
-            vec![extra.ptr, extra.val]
+            operands.extend([extra.ptr, extra.val])
         }
         T::Atomicrmw => {
             let extra = func.extra_data::<FunctionInstructionAtomicRmw>(data);
-            vec![extra.ptr, extra.val]
+            operands.extend([extra.ptr, extra.val])
         }
         T::Cmpxchg | T::CmpxchgWeak => {
             let extra = func.extra_data::<FunctionInstructionCmpXchg>(data);
-            vec![extra.ptr, extra.cmp]
+            operands.extend([extra.ptr, extra.cmp])
         }
         T::Arg
         | T::Block
@@ -806,7 +817,7 @@ fn value_and_type_operands(
         | T::RetVoid
         | T::Unreachable
         | T::VaArg
-        | T::Fence => Vec::new(),
+        | T::Fence => {}
     }
 }
 
@@ -2653,6 +2664,13 @@ impl Builder {
 
                     let mut has_location = false;
 
+                    // Buffers reused by every instruction (upstream reads
+                    // slices of `extra` and keeps the rest on the stack).
+                    let mut forward_operands: Vec<Value> = Vec::new();
+                    let mut forward_types: Vec<(Value, Type)> = Vec::new();
+                    let mut trail_values: Vec<Value> = Vec::new();
+                    let mut trail_blocks: Vec<FunctionBlockIndex> = Vec::new();
+
                     let mut block_incoming_len: u32 = 0;
                     for (instr_index, &FunctionInstruction { tag, data }) in
                         func.instructions.iter().enumerate()
@@ -2691,7 +2709,7 @@ impl Builder {
                         // upstream computes with `typeOf` inside the switch below
                         // (`pushValueAndType`, `writeFunctionRecord`,
                         // `writeCallRecord`), in the same order.
-                        let forward_types: Vec<(Value, Type)> = {
+                        {
                             let adapter = FunctionAdapter {
                                 metadata_adapter: MetadataAdapter {
                                     constant_adapter: ConstantAdapter {
@@ -2702,16 +2720,13 @@ impl Builder {
                                 func: &func,
                                 instruction_index,
                             };
-                            let forward: Vec<Value> =
-                                value_and_type_operands(tag, data, &func, self)
-                                    .into_iter()
-                                    .filter(|&value| adapter.is_forward_reference(value))
-                                    .collect();
-                            forward
-                                .into_iter()
-                                .map(|value| (value, value.type_of(function_index, self)))
-                                .collect()
-                        };
+                            value_and_type_operands(tag, data, &func, self, &mut forward_operands);
+                            forward_operands.retain(|&value| adapter.is_forward_reference(value));
+                        }
+                        forward_types.clear();
+                        for &value in &forward_operands {
+                            forward_types.push((value, value.type_of(function_index, self)));
+                        }
 
                         let adapter = FunctionAdapter {
                             metadata_adapter: MetadataAdapter {
@@ -2745,7 +2760,12 @@ impl Builder {
                                 }
 
                                 let call_conv = extra.data.info.call_conv;
-                                let args = extra.trail.next::<Value>(extra.data.args_len, &func);
+                                extra.trail.next_into(
+                                    extra.data.args_len,
+                                    &func,
+                                    &mut trail_values,
+                                );
+                                let args = &trail_values;
                                 let (tail, must_tail, no_tail) = match kind {
                                     T::Call => (false, false, false),
                                     T::TailCall => (true, false, false),
@@ -2771,7 +2791,7 @@ impl Builder {
                                         },
                                         type_id: extra.data.ty,
                                         callee: extra.data.callee,
-                                        args: &args,
+                                        args,
                                     },
                                 );
                             }
@@ -2789,7 +2809,12 @@ impl Builder {
                                 }
 
                                 let call_conv = extra.data.info.call_conv;
-                                let args = extra.trail.next::<Value>(extra.data.args_len, &func);
+                                extra.trail.next_into(
+                                    extra.data.args_len,
+                                    &func,
+                                    &mut trail_values,
+                                );
+                                let args = &trail_values;
                                 let (tail, must_tail, no_tail) = match kind {
                                     T::CallFast => (false, false, false),
                                     T::TailCallFast => (true, false, false),
@@ -2817,7 +2842,7 @@ impl Builder {
                                         fast_math: FastMath::FAST,
                                         type_id: extra.data.ty,
                                         callee: extra.data.callee,
-                                        args: &args,
+                                        args,
                                     },
                                 );
                             }
@@ -3295,13 +3320,17 @@ impl Builder {
                             kind @ (T::Getelementptr | T::GetelementptrInbounds) => {
                                 let mut extra =
                                     func.extra_data_trail::<FunctionInstructionGetElementPtr>(data);
-                                let indices =
-                                    extra.trail.next::<Value>(extra.data.indices_len, &func);
+                                extra.trail.next_into(
+                                    extra.data.indices_len,
+                                    &func,
+                                    &mut trail_values,
+                                );
+                                let indices = &trail_values;
                                 // gleamx fix: `[flags, ty, base, indices...]`, the base and
                                 // every index written with LLVM 22's `pushValueAndType`, so a
                                 // forward reference has its type.
                                 if adapter.is_forward_reference(extra.data.base)
-                                    || adapter.has_forward_reference(&indices)
+                                    || adapter.has_forward_reference(indices)
                                 {
                                     record.push((kind == T::GetelementptrInbounds) as u64);
                                     record.push(extra.data.type_.0 as u64);
@@ -3311,7 +3340,7 @@ impl Builder {
                                         &forward_types,
                                         extra.data.base,
                                     );
-                                    for &index in &indices {
+                                    for &index in indices {
                                         push_value_and_type(
                                             &mut record,
                                             &adapter,
@@ -3329,7 +3358,7 @@ impl Builder {
                                             is_inbounds: kind == T::GetelementptrInbounds,
                                             type_index: extra.data.type_,
                                             base: extra.data.base,
-                                            indices: &indices,
+                                            indices,
                                         },
                                         &adapter,
                                     );
@@ -3470,10 +3499,13 @@ impl Builder {
                             kind @ (T::Phi | T::PhiFast) => {
                                 let mut extra =
                                     func.extra_data_trail::<FunctionInstructionPhi>(data);
-                                let vals = extra.trail.next::<Value>(block_incoming_len, &func);
-                                let blocks = extra
+                                extra
                                     .trail
-                                    .next::<FunctionBlockIndex>(block_incoming_len, &func);
+                                    .next_into(block_incoming_len, &func, &mut trail_values);
+                                extra
+                                    .trail
+                                    .next_into(block_incoming_len, &func, &mut trail_blocks);
+                                let (vals, blocks) = (&trail_values, &trail_blocks);
 
                                 record.reserve(
                                     1 + block_incoming_len as usize * 2
@@ -3482,7 +3514,7 @@ impl Builder {
 
                                 record.push(extra.data.type_.0 as u64);
 
-                                for (&val, &block) in vals.iter().zip(&blocks) {
+                                for (&val, &block) in vals.iter().zip(blocks) {
                                     let offset_value = adapter.get_offset_value_signed_index(val);
                                     let abs_value = offset_value.unsigned_abs();
                                     // zig: reference/Builder.zig:17689 toBitcode (Roc addition)

@@ -249,7 +249,9 @@ General:
   `nextMut` returns the raw `&mut [u32]` words, since `[u32]` cannot be viewed
   as `[T]` without `unsafe`. Likewise fns that return `[]const T` views of an
   extra array (`Type.functionParameters`, `Type.structFields`,
-  `Attributes.slice`, ...) return `Vec<T>`.
+  `Attributes.slice`, ...) return `Vec<T>`. Hot loops use the Rust-only
+  `next_into(len, ..., &mut buffer)` instead, which refills a buffer the loop
+  reuses (`toBitcode`'s function block loop).
 - Every hash map hashes with `crate::intern::FastHashBuilder` (foldhash with
   its fixed seed) instead of Zig's Wyhash/`AutoContext` hashes, and interning
   hashes use `crate::intern::hash_of` (64-bit foldhash) instead of truncated
@@ -281,6 +283,11 @@ Per region:
   `BlockAbbrev::ABBREV_ID`. The `get(param: anytype)` adapters are the
   `Adapter` trait (one method per adapted type, identity defaults), and each
   record field type knows its adapter method via `AbbrevValue`.
+  `writeAbbrevAdapted` is generic over the adapter (`anytype` upstream), and
+  its `inline for` over the record's fields is `Abbrev::visit_fields`, which
+  calls an `AbbrevFieldVisitor` with each field, statically typed, in
+  declaration order; each field takes the next non-literal op, exactly as
+  upstream's loop over `ops` assigns them.
 - `ir.rs`: `@Int(.unsigned, @bitSizeOf(Builder.Alignment))` fields are `u8`,
   `u28` is `u32`; `std.dwarf` literals are inlined (`LANG.C99` = 0x0c,
   `TAG.base_type` = 0x24).
@@ -472,6 +479,9 @@ Phase 2, `bitcode.rs` (`toBitcode`):
 - The loops over variables and functions that write GLOBALVAR and FUNCTION
   records iterate by index: a global's partition (a gleamx fix) interns a
   strtab string, which needs `&mut Builder` inside the loop.
+- `value_and_type_operands` fills a buffer the function block loop reuses,
+  and the loop keeps `forward_types` and the call argument, GEP index and phi
+  incoming buffers across instructions.
 - `std.math.big.int.Const.toInt` and `writeTwosComplement` (with its
   `fitsInTwosComp` assertion) are reimplemented over the `u64` limbs; the
   `std.dwarf.ATE`/`TAG` values are inlined.

@@ -1365,6 +1365,19 @@ impl FunctionExtraDataTrail {
         self.index = trail.index;
         items
     }
+
+    /// [`FunctionExtraDataTrail::next`] into a reused buffer (see
+    /// [`ExtraDataTrail::next_into`]).
+    pub(crate) fn next_into<T: ExtraWord>(
+        &mut self,
+        len: u32,
+        function: &Function,
+        out: &mut Vec<T>,
+    ) {
+        let mut trail = ExtraDataTrail { index: self.index };
+        trail.next_into(len, &function.extra, out);
+        self.index = trail.index;
+    }
 }
 
 /// `DebugLocation`.

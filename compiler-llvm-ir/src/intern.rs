@@ -298,6 +298,20 @@ impl ExtraDataTrail {
         items
     }
 
+    /// [`ExtraDataTrail::next`] into a reused buffer: clears `out` and fills
+    /// it with the next `len` words as `T`s (upstream's `next` returns a
+    /// slice of `extra`, so it never allocates either).
+    pub fn next_into<T: ExtraWord>(&mut self, len: u32, extra: &[u32], out: &mut Vec<T>) {
+        let start = self.index as usize;
+        out.clear();
+        out.extend(
+            extra[start..start + len as usize]
+                .iter()
+                .map(|&word| T::from_word(word)),
+        );
+        self.index += len;
+    }
+
     /// `trail.nextMut(len, T, ...)`: the next `len` raw words, writable in
     /// place (convert with [`ExtraWord`]).
     pub fn next_mut<'a>(&mut self, len: u32, extra: &'a mut [u32]) -> &'a mut [u32] {

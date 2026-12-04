@@ -1230,7 +1230,7 @@ fn constant_canonical_small_int(
     // `fitsInTwosComp(.signed, bits)`.
     let fits_signed = magnitude == 0
         || (bits != 0
-            && (bits - 1 >= 128
+            && (bits > 128
                 || if negative {
                     magnitude <= 1u128 << (bits - 1)
                 } else {
