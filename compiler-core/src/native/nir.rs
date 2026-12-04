@@ -794,7 +794,7 @@ fn print_segment(function: &Function, segment: &Segment, out: &mut String) -> fm
             endianness,
         } => write!(
             out,
-            "int {}:{} {}",
+            "int({}, {}) {}",
             v(*value),
             v(*size),
             endianness_name(*endianness)
@@ -805,23 +805,23 @@ fn print_segment(function: &Function, segment: &Segment, out: &mut String) -> fm
             endianness,
         } => write!(
             out,
-            "float {}:{} {}",
+            "float({}, {}) {}",
             v(*value),
             v(*size),
             endianness_name(*endianness)
         ),
-        Segment::Bits { value, size: None } => write!(out, "bits {}", v(*value)),
+        Segment::Bits { value, size: None } => write!(out, "bits({})", v(*value)),
         Segment::Bits {
             value,
             size: Some(size),
-        } => write!(out, "bits {}:{}", v(*value), v(*size)),
+        } => write!(out, "bits({}, {})", v(*value), v(*size)),
         Segment::String {
             value,
             encoding,
             endianness,
         } => write!(
             out,
-            "string {} {} {}",
+            "string({}) {} {}",
             v(*value),
             encoding_name(*encoding),
             endianness_name(*endianness)
@@ -832,7 +832,7 @@ fn print_segment(function: &Function, segment: &Segment, out: &mut String) -> fm
             endianness,
         } => write!(
             out,
-            "codepoint {} {} {}",
+            "codepoint({}) {} {}",
             v(*value),
             encoding_name(*encoding),
             endianness_name(*endianness)

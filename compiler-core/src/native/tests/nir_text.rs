@@ -2,11 +2,13 @@
 //! `parse(&module.to_string()) == module` for modules whose variables all
 //! appear in the code and whose functions are on line 1.
 
+use crate::native::bits::Bits;
 use crate::native::nir::{
-    Constant, ConstantValue, Expr, External, Function, JoinId, Linkage, Module, ObjectLayout,
-    PanicKind, PrimOp, Repr, Stmt, SwitchOn, Var, VarInfo,
+    BitArrayOp, Constant, ConstantValue, Encoding, Endianness, Expr, External, Function, JoinId,
+    Linkage, Module, ObjectLayout, PanicKind, PrimOp, Repr, Segment, Stmt, SwitchOn, Var, VarInfo,
 };
 use ecow::EcoString;
+use num_bigint::BigInt;
 
 const PRIM_OPS: [PrimOp; 25] = [
     PrimOp::IntAdd,
@@ -77,6 +79,12 @@ fn tokenize(text: &str) -> Vec<Token> {
         } else if c == '-' && chars.get(i + 1) == Some(&'>') {
             tokens.push(Token::Punct("->"));
             i += 2;
+        } else if c == '<' && chars.get(i + 1) == Some(&'<') {
+            tokens.push(Token::Punct("<<"));
+            i += 2;
+        } else if c == '>' && chars.get(i + 1) == Some(&'>') {
+            tokens.push(Token::Punct(">>"));
+            i += 2;
         } else if c.is_ascii_digit() || (c == '-' && chars[i + 1].is_ascii_alphanumeric()) {
             let start = i;
             i += 1;
@@ -133,6 +141,7 @@ fn tokenize(text: &str) -> Vec<Token> {
                 '/' => "/",
                 '.' => ".",
                 '#' => "#",
+                ':' => ":",
                 _ => panic!("unexpected character {c:?}"),
             };
             tokens.push(Token::Punct(punct));
@@ -321,6 +330,11 @@ impl Parser {
                 ConstantValue::FunctionRef { symbol, arity }
             }
             Token::Word(word) if word == "const" => ConstantValue::ConstantRef(self.string()),
+            Token::Punct("<<") => {
+                self.position -= 1;
+                let (bytes, size) = self.bits_literal();
+                ConstantValue::BitArray { bytes, size }
+            }
             _ => {
                 self.position -= 1;
                 self.fail("a constant")
@@ -381,6 +395,185 @@ impl Parser {
                 self.fail("a variable")
             }
         }
+    }
+
+    /// `<<1, 2, 3:4>>`: bytes, the last one possibly with a size in bits.
+    fn bits_literal(&mut self) -> (Vec<u8>, u64) {
+        self.expect("<<");
+        let mut bits = Bits::new();
+        while !self.at_punct(">>") {
+            if !bits.is_empty() {
+                self.expect(",");
+            }
+            let value: u8 = self.int();
+            let size = if self.at_punct(":") {
+                self.position += 1;
+                self.int()
+            } else {
+                8
+            };
+            bits.push_int(&BigInt::from(value), size, Endianness::Big);
+        }
+        self.position += 1;
+        let size = bits.len();
+        (bits.into_bytes(), size)
+    }
+
+    fn endianness(&mut self) -> Endianness {
+        match self.word().as_str() {
+            "big" => Endianness::Big,
+            "little" => Endianness::Little,
+            word => panic!("bad endianness {word}"),
+        }
+    }
+
+    fn encoding(&mut self) -> Encoding {
+        match self.word().as_str() {
+            "utf8" => Encoding::Utf8,
+            "utf16" => Encoding::Utf16,
+            "utf32" => Encoding::Utf32,
+            word => panic!("bad encoding {word}"),
+        }
+    }
+
+    /// `(v1, v2, v3)`
+    fn three_vars(&mut self) -> (Var, Var, Var) {
+        self.expect("(");
+        match self.vars_until(")").as_slice() {
+            [a, b, c] => (*a, *b, *c),
+            vars => panic!("expected three variables, got {}", vars.len()),
+        }
+    }
+
+    fn segment(&mut self) -> Segment {
+        if self.at_punct("<<") {
+            let (bytes, size) = self.bits_literal();
+            return Segment::Literal { bytes, size };
+        }
+        let kind = self.word();
+        self.expect("(");
+        let vars = self.vars_until(")");
+        match (kind.as_str(), vars.as_slice()) {
+            ("int", [value, size]) => Segment::Int {
+                value: *value,
+                size: *size,
+                endianness: self.endianness(),
+            },
+            ("float", [value, size]) => Segment::Float {
+                value: *value,
+                size: *size,
+                endianness: self.endianness(),
+            },
+            ("bits", [value]) => Segment::Bits {
+                value: *value,
+                size: None,
+            },
+            ("bits", [value, size]) => Segment::Bits {
+                value: *value,
+                size: Some(*size),
+            },
+            ("string", [value]) => Segment::String {
+                value: *value,
+                encoding: self.encoding(),
+                endianness: self.endianness(),
+            },
+            ("codepoint", [value]) => Segment::Codepoint {
+                value: *value,
+                encoding: self.encoding(),
+                endianness: self.endianness(),
+            },
+            _ => panic!("bad segment {kind}"),
+        }
+    }
+
+    /// A bit array operation named `name`, if it is one.
+    fn bit_array_op(&mut self, name: &str) -> Option<BitArrayOp> {
+        Some(match name {
+            "bits" => {
+                self.expect("[");
+                let mut segments = vec![];
+                while !self.at_punct("]") {
+                    if !segments.is_empty() {
+                        self.expect(",");
+                    }
+                    segments.push(self.segment());
+                }
+                self.position += 1;
+                BitArrayOp::Build(segments)
+            }
+            "bits_length" => {
+                self.expect("(");
+                let bits = self.var();
+                self.expect(")");
+                BitArrayOp::Length { bits }
+            }
+            "bits_read_int" => {
+                let (bits, offset, size) = self.three_vars();
+                let endianness = self.endianness();
+                let signed = match self.word().as_str() {
+                    "signed" => true,
+                    "unsigned" => false,
+                    word => panic!("bad signedness {word}"),
+                };
+                BitArrayOp::ReadInt {
+                    bits,
+                    offset,
+                    size,
+                    endianness,
+                    signed,
+                }
+            }
+            "bits_read_float" => {
+                let (bits, offset, size) = self.three_vars();
+                BitArrayOp::ReadFloat {
+                    bits,
+                    offset,
+                    size,
+                    endianness: self.endianness(),
+                }
+            }
+            "bits_is_finite_float" => {
+                let (bits, offset, size) = self.three_vars();
+                BitArrayOp::IsFiniteFloat {
+                    bits,
+                    offset,
+                    size,
+                    endianness: self.endianness(),
+                }
+            }
+            "bits_slice" => {
+                self.expect("(");
+                match self.vars_until(")").as_slice() {
+                    [bits, offset] => BitArrayOp::Slice {
+                        bits: *bits,
+                        offset: *offset,
+                        size: None,
+                    },
+                    [bits, offset, size] => BitArrayOp::Slice {
+                        bits: *bits,
+                        offset: *offset,
+                        size: Some(*size),
+                    },
+                    _ => panic!("bad bits_slice"),
+                }
+            }
+            "bits_matches" => {
+                self.expect("(");
+                let bits = self.var();
+                self.expect(",");
+                let offset = self.var();
+                self.expect(",");
+                let (expected, size) = self.bits_literal();
+                self.expect(")");
+                BitArrayOp::Matches {
+                    bits,
+                    offset,
+                    expected,
+                    size,
+                }
+            }
+            _ => return None,
+        })
     }
 
     /// Comma separated variables, then `close`.
@@ -600,6 +793,9 @@ impl Parser {
                     }
                 }
                 name => {
+                    if let Some(op) = self.bit_array_op(name) {
+                        return Expr::BitArray(op);
+                    }
                     let op = PRIM_OPS
                         .iter()
                         .copied()

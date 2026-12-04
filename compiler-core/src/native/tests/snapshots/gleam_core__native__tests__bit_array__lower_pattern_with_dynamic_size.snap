@@ -19,8 +19,8 @@ module my/mod
 
 fn "my/mod.main"(v0:bits*) {
   join j0() {
-    let v56* = #0(v0:bits*, v0:bits*)
-    return v56*
+    let v54* = #0(v0:bits*, v0:bits*)
+    return v54*
   }
   let v1! = bits_length(v0:bits*)
   let v2! = 8
@@ -49,42 +49,40 @@ fn "my/mod.main"(v0:bits*) {
       return v22*
     } else {
       let v23! = 0
-      let v24! = 8
-      let v25! = bits_matches(v0:bits*, v23!, <<18>>)
-      if v25! {
-        let v26! = bits_length(v0:bits*)
-        let v27! = 13
-        let v28! = int_gt_eq(v26!, v27!)
-        if v28! {
-          let v29! = bits_length(v0:bits*)
-          let v30! = 29
-          let v31! = int_gt_eq(v29!, v30!)
-          if v31! {
-            let v32! = 13
-            let v33! = 16
-            let v34! = bits_is_finite_float(v0:bits*, v32!, v33!) big
-            join j1(v35!) {
-              if v35! {
-                let v40! = bits_length(v0:bits*)
-                let v41! = 45
-                let v42! = int_gt_eq(v40!, v41!)
-                if v42! {
-                  let v43! = 29
-                  let v44! = 16
-                  let v45! = bits_matches(v0:bits*, v43!, <<111, 107>>)
-                  if v45! {
-                    let v46! = bits_length(v0:bits*)
-                    let v47! = 45
-                    let v48! = int_sub(v46!, v47!)
-                    let v49! = 8
-                    let v50! = int_rem(v48!, v49!)
-                    let v51! = 0
-                    let v52! = eq_immediate(v50!, v51!)
-                    if v52! {
-                      let v53* = bits[]
-                      let v54* = bits[]
-                      let v55* = #0(v53*, v54*)
-                      return v55*
+      let v24! = bits_matches(v0:bits*, v23!, <<18>>)
+      if v24! {
+        let v25! = bits_length(v0:bits*)
+        let v26! = 13
+        let v27! = int_gt_eq(v25!, v26!)
+        if v27! {
+          let v28! = bits_length(v0:bits*)
+          let v29! = 29
+          let v30! = int_gt_eq(v28!, v29!)
+          if v30! {
+            let v31! = 13
+            let v32! = 16
+            let v33! = bits_is_finite_float(v0:bits*, v31!, v32!) big
+            join j1(v34!) {
+              if v34! {
+                let v39! = bits_length(v0:bits*)
+                let v40! = 45
+                let v41! = int_gt_eq(v39!, v40!)
+                if v41! {
+                  let v42! = 29
+                  let v43! = bits_matches(v0:bits*, v42!, <<111, 107>>)
+                  if v43! {
+                    let v44! = bits_length(v0:bits*)
+                    let v45! = 45
+                    let v46! = int_sub(v44!, v45!)
+                    let v47! = 8
+                    let v48! = int_rem(v46!, v47!)
+                    let v49! = 0
+                    let v50! = eq_immediate(v48!, v49!)
+                    if v50! {
+                      let v51* = bits[]
+                      let v52* = bits[]
+                      let v53* = #0(v51*, v52*)
+                      return v53*
                     } else {
                       jump j0()
                     }
@@ -98,14 +96,14 @@ fn "my/mod.main"(v0:bits*) {
                 jump j0()
               }
             }
-            if v34! {
-              let v36* = bits_read_float(v0:bits*, v32!, v33!) big
-              let v37* = 1.5
-              let v38! = eq_float(v36*, v37*)
-              jump j1(v38!)
+            if v33! {
+              let v35* = bits_read_float(v0:bits*, v31!, v32!) big
+              let v36* = 1.5
+              let v37! = eq_float(v35*, v36*)
+              jump j1(v37!)
             } else {
-              let v39! = #0
-              jump j1(v39!)
+              let v38! = #0
+              jump j1(v38!)
             }
           } else {
             jump j0()

@@ -469,7 +469,7 @@ impl Lowerer<'_> {
         let endianness = from_ast_endianness(read_action.endianness);
         match value {
             BitArrayMatchedValue::LiteralString { bytes, .. } => {
-                let (offset, _) = self.read_position(paths, bits, id, read_action, location)?;
+                let offset = self.offset(paths, bits, id, &read_action.from, location)?;
                 Ok(self.bits_op(BitArrayOp::Matches {
                     bits,
                     offset,
@@ -480,7 +480,7 @@ impl Lowerer<'_> {
             BitArrayMatchedValue::LiteralInt {
                 bits: Ok(expected), ..
             } => {
-                let (offset, _) = self.read_position(paths, bits, id, read_action, location)?;
+                let offset = self.offset(paths, bits, id, &read_action.from, location)?;
                 let mut literal_bits = Bits::new();
                 for bit in expected.iter() {
                     literal_bits.push_bit(*bit);

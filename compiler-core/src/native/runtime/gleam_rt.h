@@ -35,9 +35,9 @@ typedef uint64_t gleam_value;
 
 typedef struct {
   uint32_t rc;   /* reference count; 0 = immortal (static data) */
-  uint16_t tag;  /* constructor tag (FIELDS), 0 otherwise */
+  uint16_t tag;  /* constructor tag (FIELDS), bit offset (BITS), 0 otherwise */
   uint8_t kind;  /* GLEAM_KIND_* */
-  uint8_t count; /* number of value fields (FIELDS, CLOSURE), 0 otherwise */
+  uint8_t count; /* number of value fields (FIELDS, CLOSURE, BITS), 0 otherwise */
 } gleam_header;
 
 enum {

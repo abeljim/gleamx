@@ -988,3 +988,45 @@ fn classify(bits: BitArray) -> Int {
         &[],
     );
 }
+
+// --- NIR ---------------------------------------------------------------------
+
+/// A slice long enough to share its bytes keeps them alive after the bit
+/// array it was taken from is dropped; a short one is a copy. Written as NIR,
+/// which also checks the printer and parser agree on bit array operations.
+#[test]
+fn slices_hold_a_reference_to_their_bytes() {
+    let module = super::rc::compile(
+        r#"
+module t
+
+fn "t.rest"(v0:bits*, v1:from!) {
+  let v2:rest* = bits_slice(v0:bits*, v1:from!)
+  return v2:rest*
+}
+
+fn "t.main"() {
+  let v0! = 7
+  let v1! = 600
+  let v2* = bits[<<1, 5:3>>, int(v0!, v1!) little]
+  let v3! = 5
+  let v4* = call "t.rest"(v2*, v3!)
+  let v5! = 400
+  let v6* = call "t.rest"(v4*, v5!)
+  let v7! = bits_length(v6*)
+  let v8! = 6
+  let v9! = 8
+  let v10! = bits_read_int(v4*, v8!, v9!) little unsigned
+  let v11! = 0
+  let v12! = bits_matches(v4*, v11!, <<1:3, 5:3, 0:2>>)
+  let v13* = #0(v7!, v10!, v12!, v6*)
+  return v13*
+}
+"#,
+    );
+    let zeros = vec!["0"; 25].join(", ");
+    assert_eq!(
+        super::rc::run(&module, "t.main"),
+        Ok(format!("#0(206, 7, 1, <<{zeros}, 0:6>>)"))
+    );
+}
