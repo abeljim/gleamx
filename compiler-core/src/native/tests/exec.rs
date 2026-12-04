@@ -81,6 +81,8 @@ cases!(
     equality,
     expressions_in_odd_places,
     float_arithmetic,
+    float_bit_arrays,
+    float_boxing,
     generics,
     hello,
     imported_types,
@@ -93,6 +95,7 @@ cases!(
     let_assert_message,
     long_lists,
     long_lists_mapped,
+    main_returns_float,
     main_returns_value,
     modules,
     panic_default,
@@ -538,7 +541,15 @@ fn check_native(case: &Case, modules: &[nir::Module]) {
         let file = crate::native::bitcode_file_name(&module.name);
         inputs.push(dir.write(&file, llvm::module(module)));
     }
-    let main = crate::native::function_symbol(ENTRY_MODULE, "main");
+    // `main` returning a `Float` is called through its `$boxed` wrapper.
+    let mut main = crate::native::function_symbol(ENTRY_MODULE, "main");
+    let boxed = crate::native::boxed_symbol(&main);
+    if modules
+        .iter()
+        .any(|module| module.functions.iter().any(|f| f.symbol == boxed))
+    {
+        main = boxed;
+    }
     inputs.push(dir.write("entry.bc", llvm::entry(&main, &[])));
     let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
     inputs.push(dir.write("gleam_rt.c", runtime::GLEAM_RT_C));

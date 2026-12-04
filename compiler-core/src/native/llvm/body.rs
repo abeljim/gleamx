@@ -338,7 +338,11 @@ impl Body<'_, '_, '_> {
                             body = rest;
                         }
                     }
-                    let value = self.expr(expr);
+                    let value = if self.function.repr(*var) == Repr::Float {
+                        self.unboxed_expr(expr)
+                    } else {
+                        self.expr(expr)
+                    };
                     for dropped in std::mem::take(&mut self.slow_drops) {
                         // Not fused (the operation had no slow path).
                         self.drop(dropped);
@@ -493,6 +497,7 @@ impl Body<'_, '_, '_> {
         let (scrutinee, encode): (Value, fn(i64) -> i64) = match (on, self.function.repr(value)) {
             (SwitchOn::Int, _) => (word, fixnum),
             (SwitchOn::Tag, Repr::Immediate) => (word, fixnum),
+            (SwitchOn::Tag, Repr::Float) => panic!("switch on the tag of an unboxed Float"),
             (SwitchOn::Tag, Repr::Boxed) => (self.header_tag(word), |key| key),
             (SwitchOn::Tag, Repr::Any) => {
                 let immediate_block = self.block();
@@ -827,17 +832,43 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// The `double` of a `Float` object.
-    fn unbox_float(&mut self, word: Value) -> Value {
-        let pointer = self.at(word, 8);
-        self.load(Type::DOUBLE, pointer, 8)
+    /// The value of an expression bound to an unboxed `Float` variable: the
+    /// bits of the double, as an `i64`. A literal is a constant, and a field
+    /// read reads the double of the boxed `Float` in the field.
+    fn unboxed_expr(&mut self, expr: &Expr) -> Value {
+        match expr {
+            Expr::Float(x) => self.int(x.to_bits()),
+            Expr::Field { .. } => {
+                let word = self.expr(expr);
+                self.unbox_float(word)
+            }
+            _ => self.expr(expr),
+        }
     }
 
-    /// A new `Float` object holding `x`.
-    fn box_float(&mut self, x: Value) -> Value {
+    /// The unboxed `Float` (bits, as an `i64`) of a `FLOAT` object.
+    fn unbox_float(&mut self, word: Value) -> Value {
+        let pointer = self.at(word, 8);
+        self.load(Type::I64, pointer, 8)
+    }
+
+    /// A new `FLOAT` object holding the unboxed `Float` `bits`.
+    fn box_float(&mut self, bits: Value) -> Value {
         let pointer = self.alloc(16, header_word(1, 0, KIND_FLOAT, 0));
-        self.store_at(pointer, 8, x);
+        self.store_at(pointer, 8, bits);
         self.word_of(pointer)
+    }
+
+    /// The `double` of an unboxed `Float`.
+    fn double(&mut self, bits: Value) -> Value {
+        self.wip
+            .cast(FunctionInstructionTag::Bitcast, bits, Type::DOUBLE, b"")
+    }
+
+    /// The unboxed `Float` of a `double`.
+    fn double_bits(&mut self, x: Value) -> Value {
+        self.wip
+            .cast(FunctionInstructionTag::Bitcast, x, Type::I64, b"")
     }
 
     /// `args` are the operands' words; `fixnums` says which are known to
@@ -922,21 +953,23 @@ impl Body<'_, '_, '_> {
             PrimOp::FloatSub => self.float_op(T::Fsub, a, b),
             PrimOp::FloatMul => self.float_op(T::Fmul, a, b),
             PrimOp::FloatDiv => {
-                let x = self.unbox_float(a);
-                let y = self.unbox_float(b);
+                let x = self.double(a);
+                let y = self.double(b);
                 let quotient = self.bin(T::Fdiv, x, y);
                 let zero = self.wip.builder.double_value(0.0);
                 let by_zero =
                     self.wip
                         .fcmp(FastMathKind::Normal, FloatCondition::Oeq, y, zero, b"");
                 let result = self.select(by_zero, zero, quotient);
-                self.box_float(result)
+                self.double_bits(result)
             }
             PrimOp::FloatNegate => {
-                let x = self.unbox_float(a);
+                let x = self.double(a);
                 let negated = self.wip.un(T::Fneg, x, b"");
-                self.box_float(negated)
+                self.double_bits(negated)
             }
+            PrimOp::FloatBox => self.box_float(a),
+            PrimOp::FloatUnbox => self.unbox_float(a),
             PrimOp::FloatLt => self.compare_floats(FloatCondition::Olt, a, b),
             PrimOp::FloatLtEq => self.compare_floats(FloatCondition::Ole, a, b),
             PrimOp::FloatGt => self.compare_floats(FloatCondition::Ogt, a, b),
@@ -1197,17 +1230,17 @@ impl Body<'_, '_, '_> {
     }
 
     fn compare_floats(&mut self, condition: FloatCondition, a: Value, b: Value) -> Value {
-        let x = self.unbox_float(a);
-        let y = self.unbox_float(b);
+        let x = self.double(a);
+        let y = self.double(b);
         let result = self.wip.fcmp(FastMathKind::Normal, condition, x, y, b"");
         self.bool_word(result)
     }
 
     fn float_op(&mut self, tag: FunctionInstructionTag, a: Value, b: Value) -> Value {
-        let x = self.unbox_float(a);
-        let y = self.unbox_float(b);
+        let x = self.double(a);
+        let y = self.double(b);
         let result = self.bin(tag, x, y);
-        self.box_float(result)
+        self.double_bits(result)
     }
 }
 

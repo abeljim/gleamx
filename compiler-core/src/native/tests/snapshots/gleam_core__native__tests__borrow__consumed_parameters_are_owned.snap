@@ -1,6 +1,6 @@
 ---
 source: compiler-core/src/native/tests/borrow.rs
-assertion_line: 114
+assertion_line: 117
 expression: "\nmodule t\n\nexternal string_length/1 from \"ffi.c\"\n\nfn \"t.pick\"(v0:a*, v1:b*, v2:flag!) {\n  let v3 = call_external \"string_length\"(v1)\n  if v2 {\n    return v0\n  } else {\n    let v4* = #0(v0, v3)\n    return v4\n  }\n}\n\nfn \"t.main\"() {\n  let v0* = \"a\"\n  let v1* = \"bc\"\n  let v2! = #1\n  let v3* = call \"t.pick\"(v0, v1, v2)\n  let v4! = #0\n  let v5* = call \"t.pick\"(v0, v1, v4)\n  let v6* = fn \"t.pick\"/3\n  let v7* = call_closure v6(v0, v1, v2)\n  let v8* = #0(v3, v5, v7)\n  return v8\n}\n"
 snapshot_kind: text
 ---
@@ -36,9 +36,9 @@ module t
 external string_length/1 from "ffi.c"
 
 fn "t.pick"(v0:a*, v1:b*, v2:flag!) {
-  let v3 = call "t.pick$borrow"(v0:a*, v1:b*, v2:flag!)
+  let v3* = call "t.pick$borrow"(v0:a*, v1:b*, v2:flag!)
   drop v1:b*
-  return v3
+  return v3*
 }
 
 private fn "t.pick$borrow"(v0:a*, &v1:b*, v2:flag!) {

@@ -1,0 +1,43 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(offset: Float) -> Float {\n  let shift = fn(x: Float) { x +. offset }\n  shift(1.0) +. shift(offset)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(offset: Float) -> Float {
+  let shift = fn(x: Float) { x +. offset }
+  shift(1.0) +. shift(offset)
+}
+
+
+----- NIR
+module my/mod
+
+private fn "my/mod.main$1"(v0*, v1*) {
+  let v3:offset% = v0*.0 (closure/1)
+  let v2:x% = float_unbox(v1*)
+  let v4% = float_add(v2:x%, v3:offset%)
+  let v5* = float_box(v4%)
+  return v5*
+}
+
+fn "my/mod.main"(v0:offset%) {
+  let v1* = float_box(v0:offset%)
+  let v2:shift* = closure "my/mod.main$1"[v1*]
+  let v3% = 1.0
+  let v4* = 1.0
+  let v5* = call_closure v2:shift*(v4*)
+  let v6% = float_unbox(v5*)
+  let v7* = call_closure v2:shift*(v1*)
+  let v8% = float_unbox(v7*)
+  let v9% = float_add(v6%, v8%)
+  return v9%
+}
+
+fn "my/mod.main$boxed"(v0*) {
+  let v1% = float_unbox(v0*)
+  let v2% = call "my/mod.main"(v1%)
+  let v3* = float_box(v2%)
+  return v3*
+}

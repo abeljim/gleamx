@@ -1,0 +1,57 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Body {\n  Body(x: Float, v: Float, mass: Float)\n}\n\npub fn step(b: Body, dt: Float) {\n  let x = b.x +. b.v *. dt\n  let swapped = case b {\n    Body(x: bx, v: v, mass: m) -> Body(v, bx, m)\n  }\n  #(Body(..b, x: x), swapped, [x, x])\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Body {
+  Body(x: Float, v: Float, mass: Float)
+}
+
+pub fn step(b: Body, dt: Float) {
+  let x = b.x +. b.v *. dt
+  let swapped = case b {
+    Body(x: bx, v: v, mass: m) -> Body(v, bx, m)
+  }
+  #(Body(..b, x: x), swapped, [x, x])
+}
+
+
+----- NIR
+module my/mod
+type "my/mod.Body$type"/0 = Body(Float, Float, Float)
+
+fn "my/mod.step"(v0:b*, v1:dt%) {
+  let v2% = v0:b*.0 (fields/3)
+  let v3% = v0:b*.1 (fields/3)
+  let v4% = float_mul(v3%, v1:dt%)
+  let v5:x% = float_add(v2%, v4%)
+  join j0(v6:swapped*) {
+    let v14% = v0:b*.1 (fields/3)
+    let v15% = v0:b*.2 (fields/3)
+    let v16* = float_box(v5:x%)
+    let v17* = v0:b*.1 (fields/3)
+    let v18* = v0:b*.2 (fields/3)
+    let v19* = #0(v16*, v17*, v18*)
+    let v20! = #0
+    let v21* = #1(v16*, v20!)
+    let v22* = #1(v16*, v21*)
+    let v23* = #0(v19*, v6:swapped*, v22*)
+    return v23*
+  }
+  let v7:bx% = v0:b*.0 (fields/3)
+  let v8:v% = v0:b*.1 (fields/3)
+  let v9:m% = v0:b*.2 (fields/3)
+  let v10* = v0:b*.1 (fields/3)
+  let v11* = v0:b*.0 (fields/3)
+  let v12* = v0:b*.2 (fields/3)
+  let v13* = #0(v10*, v11*, v12*)
+  jump j0(v13*)
+}
+
+fn "my/mod.step$boxed"(v0*, v1*) {
+  let v2% = float_unbox(v1*)
+  let v3* = call "my/mod.step"(v0*, v2%)
+  return v3*
+}

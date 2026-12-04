@@ -27,15 +27,21 @@ type "my/mod.Shape$type"/0 = Circle(Float) | Square(Float) | Empty
 fn "my/mod.area"(v0:shape) {
   switch tag v0:shape {
     0 ->
-      let v1:r* = v0:shape.0 (fields/1)
-      let v2* = float_mul(v1:r*, v1:r*)
-      return v2*
+      let v1:r% = v0:shape.0 (fields/1)
+      let v2% = float_mul(v1:r%, v1:r%)
+      return v2%
     1 ->
-      let v3:side* = v0:shape.0 (fields/1)
-      let v4* = float_mul(v3:side*, v3:side*)
-      return v4*
+      let v3:side% = v0:shape.0 (fields/1)
+      let v4% = float_mul(v3:side%, v3:side%)
+      return v4%
     _ ->
-      let v5* = 0.0
-      return v5*
+      let v5% = 0.0
+      return v5%
   }
+}
+
+fn "my/mod.area$boxed"(v0) {
+  let v1% = call "my/mod.area"(v0)
+  let v2* = float_box(v1%)
+  return v2*
 }

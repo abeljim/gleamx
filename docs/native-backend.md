@@ -30,7 +30,10 @@ aarch64, riscv64).
 
 ## Values
 
-Every Gleam value is one 64-bit word (`i64` in LLVM).
+Every Gleam value is one 64-bit word (`i64` in LLVM), except that a `Float`
+is *unboxed* wherever its static type is `Float`: the 64 bits of the IEEE 754
+double, which are not a word (they may look like a pointer). Where a word is
+needed it is boxed in a `FLOAT` object; see [Float boxing](#float-boxing).
 
 | Gleam value | Word |
 | --- | --- |
@@ -38,7 +41,7 @@ Every Gleam value is one 64-bit word (`i64` in LLVM).
 | `UtfCodepoint` | fixnum of the code point |
 | constructor without fields (incl. `Nil`, `True`, `False`, `[]`, `#()`) | immediate `(tag << 1) \| 1` |
 | constructor with fields, tuple, `[x, ..y]` | pointer to a `FIELDS` object |
-| `Float` | pointer to a `FLOAT` object |
+| `Float` | unboxed: the double's bits; boxed (in fields, closures, generic code): pointer to a `FLOAT` object |
 | `String` | pointer to a `STRING` object (UTF-8) |
 | `BitArray` | pointer to a `BITS` object |
 | function value | pointer to a `CLOSURE` object |
@@ -105,9 +108,11 @@ A variable's `Repr` comes from its type and lets `rc` and codegen skip work:
 - `Immediate`: never a pointer (`Bool`, `Nil`, `UtfCodepoint`, custom types
   whose constructors have no fields, and `Int`s known to be fixnums: literals
   in the fixnum range, bit array lengths). No reference counting.
-- `Boxed`: always a pointer (`Float`, `String`, `BitArray`, non-empty tuples, functions,
-  custom types whose constructors all have fields). No low-bit check.
+- `Boxed`: always a pointer (`String`, `BitArray`, non-empty tuples, functions,
+  custom types whose constructors all have fields, boxed `Float`s). No
+  low-bit check.
 - `Any`: either (`Int`, type variables, `List`, other custom types).
+- `Float`: an unboxed `Float`, not a word. No reference counting.
 
 Freeing an object drops its fields iteratively, with an explicit work list,
 so a long list does not overflow the C stack.
@@ -150,7 +155,7 @@ and `f` a wrapper calling it then dropping the borrowed arguments. Direct
 calls in the module call the worker; `Function::borrowed` lists its borrowed
 parameters, which `rc` and the validator use at call sites.
 
-Planned: unboxed `Int`/`Float` locals.
+Floats are unboxed (see "Float boxing"). Planned: unboxed `Int` locals.
 
 ## Ints
 
@@ -253,7 +258,9 @@ copying. Equality compares the bits, whatever the representation.
 NIR has one expression for bit arrays, `BitArray(BitArrayOp)`, which borrows
 its operands and returns an owned value (`nir.rs` documents each operation):
 `Build` (from segments), `Length`, `ReadInt`, `ReadFloat`, `IsFiniteFloat`,
-`Slice`, `Matches`, `CodepointLength` and `ReadCodepoint`. Offsets and sizes
+`Slice`, `Matches`, `CodepointLength` and `ReadCodepoint`; `float` segments
+are unboxed `Float`s (`gleam_rt_bits_put_float` takes and
+`gleam_rt_bits_read_float` returns the double's bits). Offsets and sizes
 are `Int` variables in bits. Lowering (`lower/bit_array.rs`) turns the
 decision trees' `RuntimeCheck::BitArray` tests (sizes, `bytes` alignment,
 non-negative read sizes, finite floats, valid codepoints, literal segments)
@@ -306,14 +313,19 @@ C externals read bit arrays with `gleam_bits_length`, `gleam_bits_byte`,
 - A Gleam function `f` in module `a/b` is the LLVM function `"a/b.f"`, with
   `tailcc`, `i64` parameters and an `i64` result. Gleam module names are
   unique in a build, so the names never clash. Private functions get internal
-  linkage.
+  linkage. A parameter or result whose *declared* type is `Float` is an
+  unboxed `Float`; every other one is a word (see
+  [Float boxing](#float-boxing)).
 - Anonymous functions become functions `"a/b.f$1"`, `"a/b.f$2"`, ... taking
   the closure as their first parameter, followed by the arguments.
 - Every call in tail position is a `tail call tailcc`, which LLVM guarantees to
   be a jump on the supported targets.
 - A function used as a value becomes a static closure `"a/b.f$closure"` whose
   code `"a/b.f$code"` drops the closure argument and tail calls `"a/b.f"`. Both
-  are `linkonce_odr`, emitted by every module that needs them.
+  are `linkonce_odr`, emitted by every module that needs them. Closures take
+  and return words, so a function with unboxed `Float` parameters or result
+  is used as a value through its wrapper `"a/b.f$boxed"` (the closure is
+  `"a/b.f$boxed$closure"`).
 - Module constants are constant `i64` globals `"a/b.NAME"` holding the word.
   A constant's initializer must be a link-time constant, and the word in
   another module's global is not one, so a constant referring to another
@@ -322,6 +334,72 @@ C externals read bit arrays with `gleam_bits_length`, `gleam_bits_byte`,
   lowering looks up in the interfaces of the build). Functions referred to
   by constants are not private, since the copies can refer to them.
   Functions read other modules' constants from their globals.
+
+## Float boxing
+
+A `Float` is unboxed wherever its static type is `Float` (`Repr::Float` in
+NIR): the bits of the double, in an `i64` (LLVM `bitcast`s it to a `double`
+for arithmetic, for free). It is not reference counted. Float primitives
+(arithmetic, comparisons, `==` on `Float`s, literals, bit array `float`
+segments) take and give unboxed `Float`s, so a loop over `Float`s allocates
+nothing.
+
+Some positions hold a uniform word whatever the value's type: there a
+`Float` is a `FLOAT` object (`header`, `double`), made by the primitive
+`float_box` (which allocates, rc 1) and read by `float_unbox`. Lowering
+boxes and unboxes (`Lowerer::coerce`) at these boundaries:
+
+- Object fields: constructor, tuple and list cell fields, and closure
+  captures hold boxed `Float`s. Reading a field at type `Float` reads the
+  double out of the box: an `Expr::Field` into a `Repr::Float` variable is
+  an unboxing read (no dup, no drop).
+- Generic code: a direct call to a Gleam function passes unboxed `Float`s
+  exactly for the parameters whose *declared* (generalised) type is `Float`,
+  and gets an unboxed result when the declared result is `Float`; the
+  callee's type comes from the module interfaces (the call site's type is
+  an instantiation). So `identity(1.5)` boxes its argument and unboxes its
+  result, while `float.add(a, b)` passes the doubles.
+- Closures take and return words: an anonymous function unboxes its `Float`
+  arguments on entry and boxes a `Float` result, and a closure call boxes
+  arguments and unboxes the result. A top-level function with unboxed
+  `Float` parameters or result is used as a value through its `$boxed`
+  wrapper (taking and returning words, calling the function), defined by
+  its module, as public as the function, for every public such function and
+  for the private ones used as values (also in constants, which other
+  modules copy). Constructor wrappers take words already.
+- C externals keep the C API: `gleam_value` arguments and results, `Float`s
+  boxed. The Gleam-ABI wrapper of an external with `Float` parameters or
+  result boxes and unboxes around the C call; its `$boxed` wrapper calls the
+  C function directly.
+- `echo` and `string.inspect` inspect a boxed `Float`.
+- Module constants are words: a `Float` constant is inlined as a literal,
+  and a constant holding `Float`s holds static `FLOAT` objects.
+- The entry module calls the `$boxed` wrapper of a `main` or test function
+  returning a `Float`, as it drops a word.
+
+Boxing allocates only when no word holding the `Float` is at hand: a literal
+is a static object; a `Float` read from a field is boxed by reading the field
+again as a word (so `Body(..b, x: x)` and `Point(p.y, p.x)` copy the other
+fields' boxes); a `Float` unboxed from a word (an argument of a closure, a
+generic function's result) is boxed in that word; and a `Float` boxed once
+in a scope is not boxed again there.
+
+Tail calls stay tail calls when the caller and the callee return the same
+representation, which is the case for self-recursive `Float` functions (the
+declared types are the same). A call whose result needs boxing or unboxing
+before it is returned (a closure returning a direct call's `Float`, a
+`Float` function returning a generic function's result) is not a tail call.
+
+The validator checks that unboxed `Float`s and words are not mixed up: what
+each primitive takes and gives, words in fields, closure and external calls,
+switches and conditions, jump arguments matching their parameters, calls to
+functions of the module matching their parameters, and one representation
+for all of a function's results. The interpreter keeps an unboxed `Float` as
+its bits too, and does not check it as a word.
+
+Records still store boxed `Float`s: computing a new field allocates its box
+(n-body style code allocates a `FLOAT` per updated field). Unboxed fields
+would need objects to say which of their fields are not words.
 
 ## String prefix patterns
 
@@ -691,6 +769,7 @@ the expected output unchanged.
 2. `BitArray`s and bit array patterns (done), string prefix patterns (done),
    `echo` and `string.inspect` (type descriptors, done), the `test/language`
    suite on native, a `gleam_stdlib` with native externals.
-3. Performance: Perceus reuse, borrow inference, unboxed Int/Float, inlining.
-   (Arbitrary precision `Int`s with fixnum fast paths: done.)
+3. Performance: Perceus reuse, borrow inference, unboxed Int, inlining.
+   (Arbitrary precision `Int`s with fixnum fast paths, unboxed `Float`s:
+   done.)
 4. DWARF debug info, cross-compilation (target triples), wasm.

@@ -1,0 +1,47 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.scale\"(v0:x%, v1:by%) {\n  let v2% = float_mul(v0, v1)\n  return v2\n}\n\nfn \"t.main\"() {\n  let v0% = 1.5\n  let v1* = float_box(v0)\n  let v2* = #0(v1, v1)\n  let v3% = v2.0 (fields/2)\n  let v4% = float_unbox(v1)\n  let v5% = call \"t.scale\"(v3, v4)\n  let v6% = float_add(v5, v0)\n  let v7* = float_box(v6)\n  return v7\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.scale"(v0:x%, v1:by%) {
+  let v2% = float_mul(v0, v1)
+  return v2
+}
+
+fn "t.main"() {
+  let v0% = 1.5
+  let v1* = float_box(v0)
+  let v2* = #0(v1, v1)
+  let v3% = v2.0 (fields/2)
+  let v4% = float_unbox(v1)
+  let v5% = call "t.scale"(v3, v4)
+  let v6% = float_add(v5, v0)
+  let v7* = float_box(v6)
+  return v7
+}
+----- AFTER RC
+module t
+
+fn "t.scale"(v0:x%, v1:by%) {
+  let v2% = float_mul(v0:x%, v1:by%)
+  return v2%
+}
+
+fn "t.main"() {
+  let v0% = 1.5
+  let v1* = float_box(v0%)
+  dup v1*
+  dup v1*
+  let v2* = #0(v1*, v1*)
+  let v3% = v2*.0 (fields/2)
+  drop v2*
+  let v4% = float_unbox(v1*)
+  drop v1*
+  let v5% = call "t.scale"(v3%, v4%)
+  let v6% = float_add(v5%, v0%)
+  let v7* = float_box(v6%)
+  return v7*
+}

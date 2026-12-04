@@ -1,0 +1,41 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other\n\npub fn main(x: Float) -> Float {\n  let y = other.scale(x, 2.0)\n  other.pick(x, y)\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+
+pub fn scale(x: Float, factor: Float) -> Float { x *. factor }
+pub fn pick(a: a, b: a) -> a { b }
+
+
+-- my/mod.gleam
+
+import other
+
+pub fn main(x: Float) -> Float {
+  let y = other.scale(x, 2.0)
+  other.pick(x, y)
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x%) {
+  let v1% = 2.0
+  let v2:y% = call "other.scale"(v0:x%, v1%)
+  let v3* = float_box(v0:x%)
+  let v4* = float_box(v2:y%)
+  let v5* = call "other.pick"(v3*, v4*)
+  let v6% = float_unbox(v5*)
+  return v6%
+}
+
+fn "my/mod.main$boxed"(v0*) {
+  let v1% = float_unbox(v0*)
+  let v2% = call "my/mod.main"(v1%)
+  let v3* = float_box(v2%)
+  return v3*
+}

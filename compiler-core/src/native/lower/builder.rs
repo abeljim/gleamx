@@ -8,7 +8,7 @@
 //! statements with a hole. A statement without a hole (a panic) makes the rest
 //! of the block dead: it is discarded when folding.
 
-use crate::native::nir::{Expr, JoinId, Repr, Stmt, Var, VarInfo};
+use crate::native::nir::{Expr, JoinId, ObjectLayout, Repr, Stmt, Var, VarInfo};
 use ecow::EcoString;
 
 /// The join point standing for "the rest of the block" inside a
@@ -33,6 +33,22 @@ pub enum Frame {
     Splice(Stmt),
 }
 
+/// Where to find a word holding the value of an unboxed `Float` variable,
+/// to box it without allocating.
+#[derive(Clone, Copy, Debug)]
+pub enum FloatWord {
+    /// A literal: its static object.
+    Literal(f64),
+    /// The variable holding the boxed `Float` it was unboxed from.
+    Var(Var),
+    /// The field it was read from, which can be read again as a word.
+    Field {
+        object: Var,
+        index: u32,
+        layout: ObjectLayout,
+    },
+}
+
 /// A variable of an enclosing function used by an anonymous function.
 #[derive(Debug)]
 pub struct Capture {
@@ -54,6 +70,17 @@ pub struct FnCtx {
     /// Gleam variables in scope.
     pub scope: im::HashMap<EcoString, Var>,
     pub frames: Vec<Frame>,
+    /// Whether the function returns an unboxed `Float`: a top-level function
+    /// whose declared result is `Float` (the code of an anonymous function
+    /// returns a word).
+    pub returns_float: bool,
+    /// For unboxed `Float` variables: a word holding the same `Float`, which
+    /// boxing can use instead of allocating. It is defined before the
+    /// variable, so it is in scope wherever the variable is.
+    pub float_words: im::HashMap<Var, FloatWord>,
+    /// For unboxed `Float` variables boxed earlier in the current scope:
+    /// the box.
+    pub float_boxes: im::HashMap<Var, Var>,
     next_join: u32,
 }
 
@@ -66,6 +93,9 @@ impl FnCtx {
             captures: vec![],
             scope: im::HashMap::new(),
             frames: vec![],
+            returns_float: false,
+            float_words: im::HashMap::new(),
+            float_boxes: im::HashMap::new(),
             next_join: 0,
         }
     }

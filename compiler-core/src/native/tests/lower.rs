@@ -8,16 +8,21 @@ use crate::{
     config::PackageConfig,
     line_numbers::LineNumbers,
     native::{Error, ModuleConfig, lower, nir},
-    type_::PRELUDE_MODULE_NAME,
+    type_::{ModuleInterface, PRELUDE_MODULE_NAME},
     uid::UniqueIdGenerator,
     warning::{TypeWarningEmitter, WarningEmitter},
 };
 use camino::{Utf8Path, Utf8PathBuf};
+use ecow::EcoString;
 use std::collections::HashMap;
 
 /// Type check `src` as the module `my/mod` of package `thepackage`, with the
-/// given `(package, module, source)` dependencies.
-fn compile(src: &str, deps: Vec<(&str, &str, &str)>) -> TypedModule {
+/// given `(package, module, source)` dependencies. Also returns the
+/// interfaces of the modules it can import.
+fn compile(
+    src: &str,
+    deps: Vec<(&str, &str, &str)>,
+) -> (TypedModule, im::HashMap<EcoString, ModuleInterface>) {
     let mut modules = im::HashMap::new();
     let ids = UniqueIdGenerator::new();
     let _ = modules.insert(
@@ -65,7 +70,7 @@ fn compile(src: &str, deps: Vec<(&str, &str, &str)>) -> TypedModule {
         name: "thepackage".into(),
         ..Default::default()
     };
-    crate::analyse::ModuleAnalyzerConstructor::<()> {
+    let module = crate::analyse::ModuleAnalyzerConstructor::<()> {
         target: Target::Erlang,
         ids: &ids,
         origin: Origin::Src,
@@ -77,17 +82,18 @@ fn compile(src: &str, deps: Vec<(&str, &str, &str)>) -> TypedModule {
         package_config: &config,
     }
     .infer_module(ast, LineNumbers::new(src), "src/my/mod.gleam".into())
-    .expect("should type check")
+    .expect("should type check");
+    (module, modules)
 }
 
 fn lower_module(src: &str, deps: Vec<(&str, &str, &str)>) -> Result<nir::Module, Error> {
-    let module = compile(src, deps);
+    let (module, modules) = compile(src, deps);
     let line_numbers = LineNumbers::new(src);
     lower::module(&ModuleConfig {
         module: &module,
         line_numbers: &line_numbers,
         path: Utf8Path::new("src/my/mod.gleam"),
-        modules: &im::HashMap::new(),
+        modules: &modules,
     })
 }
 
@@ -1215,6 +1221,151 @@ pub fn all(list: List(Bool)) -> Bool {
     [] -> True
     [x, ..rest] -> x && all(rest)
   }
+}
+"#
+    );
+}
+
+// --- Float boxing -------------------------------------------------------------
+
+#[test]
+fn float_self_recursion_is_an_unboxed_tail_call() {
+    // Float parameters and result are unboxed: no boxing in the loop, and
+    // the recursive call is still `let v = call ..; return v`.
+    assert_nir!(
+        r#"
+pub fn loop(i: Int, x: Float, acc: Float) -> Float {
+  case i {
+    0 -> acc
+    _ -> loop(i - 1, x *. 1.5 +. 0.5, acc +. x /. { x +. 1.0 })
+  }
+}
+"#
+    );
+}
+
+#[test]
+fn float_boxed_in_uniform_positions() {
+    // Boxed for fields, list elements, generic arguments and inspection
+    // (literals are static objects); unboxed when read from a field or
+    // returned by a generic function.
+    assert_nir!(
+        r#"
+pub type Point {
+  Point(x: Float, y: Float)
+}
+
+fn identity(x: a) -> a { x }
+
+pub fn main(p: Point, f: Float) -> Float {
+  let sum = p.x +. f
+  let q = Point(sum, 2.0)
+  let list = [sum, f]
+  let back = identity(sum)
+  let assert [first, ..] = list
+  echo back
+  first +. q.y +. back
+}
+"#
+    );
+}
+
+#[test]
+fn float_rebuilt_record_reuses_boxed_fields() {
+    // Fields only moved from a record to another are read again as words,
+    // not unboxed and boxed again; a Float boxed once is not boxed again.
+    assert_nir!(
+        r#"
+pub type Body {
+  Body(x: Float, v: Float, mass: Float)
+}
+
+pub fn step(b: Body, dt: Float) {
+  let x = b.x +. b.v *. dt
+  let swapped = case b {
+    Body(x: bx, v: v, mass: m) -> Body(v, bx, m)
+  }
+  #(Body(..b, x: x), swapped, [x, x])
+}
+"#
+    );
+}
+
+#[test]
+fn float_closures_take_and_return_words() {
+    // An anonymous function unboxes its Float arguments on entry and boxes
+    // its Float result; captured Floats are boxed in the closure and read
+    // back unboxed; closure calls box arguments and unbox results.
+    assert_nir!(
+        r#"
+pub fn main(offset: Float) -> Float {
+  let shift = fn(x: Float) { x +. offset }
+  shift(1.0) +. shift(offset)
+}
+"#
+    );
+}
+
+#[test]
+fn float_function_values_are_boxed_wrappers() {
+    // A function with Float parameters or result used as a value is its
+    // `$boxed` wrapper: public functions always get one, private ones when
+    // used as values.
+    assert_nir!(
+        ("other", "pub fn double(x: Float) -> Float { x *. 2.0 }"),
+        r#"
+import other
+
+fn half(x: Float) -> Float { x /. 2.0 }
+
+fn unused(x: Float) -> Float { x }
+
+pub fn apply(f: fn(Float) -> Float, x: Float) -> Float { f(x) }
+
+pub const halver = half
+
+pub fn main() -> Float {
+  apply(other.double, 1.0) +. apply(halver, 2.0) +. unused(other.double(3.0))
+}
+"#
+    );
+}
+
+#[test]
+fn float_generic_and_unboxed_calls() {
+    // Calls follow the callee's declared type: a generic parameter takes a
+    // boxed Float even when instantiated with Float; `other.scale` takes and
+    // returns unboxed Floats.
+    assert_nir!(
+        (
+            "other",
+            r#"
+pub fn scale(x: Float, factor: Float) -> Float { x *. factor }
+pub fn pick(a: a, b: a) -> a { b }
+"#
+        ),
+        r#"
+import other
+
+pub fn main(x: Float) -> Float {
+  let y = other.scale(x, 2.0)
+  other.pick(x, y)
+}
+"#
+    );
+}
+
+#[test]
+fn float_external_wrappers() {
+    // C externals take and return words: the wrapper boxes and unboxes, and
+    // the `$boxed` wrapper calls the C function directly.
+    assert_nir!(
+        r#"
+@external(native, "./ffi.c", "c_scale")
+pub fn scale(x: Float, by: Int) -> Float
+
+pub fn main() -> Float {
+  scale(1.5, 2)
 }
 "#
     );

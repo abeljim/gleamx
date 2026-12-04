@@ -11,7 +11,7 @@ use crate::native::nir::{
 use ecow::EcoString;
 use num_bigint::BigInt;
 
-const PRIM_OPS: [PrimOp; 29] = [
+const PRIM_OPS: [PrimOp; 31] = [
     PrimOp::IntAdd,
     PrimOp::IntSub,
     PrimOp::IntMul,
@@ -35,6 +35,8 @@ const PRIM_OPS: [PrimOp; 29] = [
     PrimOp::BoolNot,
     PrimOp::EqImmediate,
     PrimOp::EqFloat,
+    PrimOp::FloatBox,
+    PrimOp::FloatUnbox,
     PrimOp::EqString,
     PrimOp::Eq,
     PrimOp::StringConcat,
@@ -127,6 +129,7 @@ fn tokenize(text: &str) -> Vec<Token> {
             let repr = match chars.get(i) {
                 Some('!') => Repr::Immediate,
                 Some('*') => Repr::Boxed,
+                Some('%') => Repr::Float,
                 _ => Repr::Any,
             };
             if repr != Repr::Any {

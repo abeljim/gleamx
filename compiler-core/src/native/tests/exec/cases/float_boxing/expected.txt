@@ -1,0 +1,40 @@
+3.250000 3.2500000000000000e+00
+identity: 4.250000
+first: 3.500000
+external identity: 8.500000
+box: 3.000000
+nested box: 3.500000
+list: [1.500000, 3.250000, 4.250000, 0.000000, -2.000000]
+doubled: [3.000000, 6.500000, 8.500000, 0.000000, -4.000000]
+sum: 7.000000
+sum via closure: 7.000000
+tuple: 9.000000 3.250000
+local constants: [0.500000, 1.500000, 2.500000]1.250000
+equal lists: True
+different lists: False
+equal tuples: True
+different tuples: False
+equal records: True
+shifted: [11.500000, 13.250000, 14.250000, 10.000000, 8.000000]
+composed: 22.000000
+twice: 21.000000
+twice imported: 4.000000
+function value: 3.000000
+constructor value: (6.000000, 7.000000)
+constructor mapped: [(1.000000, 0.500000), (2.000000, 0.500000)]
+particle: p 10.000000 2.000000 1.500000
+destructured: 15.000000
+let assert matched
+classify: [zero, one and a half, negative, big, other]
+origin: (0.000000, 0.000000)
+unit: 1.000000
+describe: [circle at the origin of radius 1.000000, big circle, circle, square, circle at the origin of radius 1.000000, rectangle]
+areas: [3.000000, 12.000000, 0.750000, 4.000000, 3.000000, 13.500000]
+translated areas: [3.000000, 12.000000, 0.750000, 4.000000, 3.000000, 13.500000]
+translated centre: (0.500000, -0.500000)
+scalers: [double=6.000000, halve=1.500000]
+scale_by: (3.000000, 6.000000)
+results: [ok 5.000000, error]
+sum_to: 9.9999999999998593e+01
+power: 57.665039
+even_sum: 17.000000

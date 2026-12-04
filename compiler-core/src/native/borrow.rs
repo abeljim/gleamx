@@ -88,7 +88,7 @@ fn wrapper(function: &Function, worker: &Symbol) -> Function {
     let params: Vec<Var> = (0..vars.len() as u32).map(Var).collect();
     vars.push(VarInfo {
         name: None,
-        repr: super::nir::Repr::Any,
+        repr: return_repr(function),
     });
     let result = Var(params.len() as u32);
     Function {
@@ -107,6 +107,50 @@ fn wrapper(function: &Function, worker: &Symbol) -> Function {
         line: function.line,
         borrowed: vec![],
     }
+}
+
+/// The repr of what `function` returns (an unboxed `Float` or a word; its
+/// returns all agree), `Any` if it never returns.
+fn return_repr(function: &Function) -> super::nir::Repr {
+    fn find(stmt: &Stmt, returns: &mut Option<Var>) {
+        with_stack(|| find_unguarded(stmt, returns))
+    }
+    fn find_unguarded(mut stmt: &Stmt, returns: &mut Option<Var>) {
+        loop {
+            if returns.is_some() {
+                return;
+            }
+            match stmt {
+                Stmt::Let { body, .. } | Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => {
+                    stmt = body
+                }
+                Stmt::Return(var) => {
+                    *returns = Some(*var);
+                    return;
+                }
+                Stmt::Switch { cases, default, .. } => {
+                    for (_, case) in cases {
+                        find(case, returns);
+                    }
+                    stmt = default;
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    find(then, returns);
+                    stmt = otherwise;
+                }
+                Stmt::Join { body, rest, .. } => {
+                    find(body, returns);
+                    stmt = rest;
+                }
+                Stmt::Jump { .. } | Stmt::Panic { .. } => return,
+            }
+        }
+    }
+    let mut returns = None;
+    find(&function.body, &mut returns);
+    returns.map_or(super::nir::Repr::Any, |var| function.repr(var))
 }
 
 /// For each function borrowing at least one parameter, which ones.

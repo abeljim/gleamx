@@ -348,9 +348,11 @@ static double f16_to_f64(uint64_t bits) {
   return sign * ldexp(1024.0 + mantissa, exponent - 25);
 }
 
-gleam_value gleam_rt_bits_put_float(gleam_value bits, uint64_t cursor, gleam_value value,
+/* `value` is an unboxed Float: the bits of the double. */
+gleam_value gleam_rt_bits_put_float(gleam_value bits, uint64_t cursor, uint64_t value,
                                     int64_t size, uint64_t flags) {
-  double x = gleam_float_value(value);
+  double x;
+  memcpy(&x, &value, sizeof(x));
   uint64_t raw;
   if (size == 16) {
     raw = f64_to_f16(x);
@@ -387,11 +389,14 @@ static int read_float(gleam_value bits, uint64_t offset, uint64_t size, uint64_t
   return 1;
 }
 
-gleam_value gleam_rt_bits_read_float(gleam_value bits, uint64_t offset, uint64_t size,
-                                     uint64_t flags) {
+/* Returns an unboxed Float: the bits of the double. */
+uint64_t gleam_rt_bits_read_float(gleam_value bits, uint64_t offset, uint64_t size,
+                                  uint64_t flags) {
   double x = 0.0;
   (void)read_float(bits, offset, size, flags, &x);
-  return gleam_float(x);
+  uint64_t result;
+  memcpy(&result, &x, sizeof(result));
+  return result;
 }
 
 gleam_value gleam_rt_bits_is_finite_float(gleam_value bits, uint64_t offset, uint64_t size,

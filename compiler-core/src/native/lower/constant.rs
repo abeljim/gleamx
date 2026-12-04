@@ -205,7 +205,7 @@ impl Lowerer<'_> {
                         arity,
                         ..
                     } => Ok(ConstantValue::FunctionRef {
-                        symbol: self.symbol(module, name),
+                        symbol: self.function_value(module, name),
                         arity: *arity as u32,
                     }),
                     ValueConstructorVariant::Record { .. } => {
@@ -306,9 +306,7 @@ impl Lowerer<'_> {
             Constant::Int {
                 int_value: value, ..
             } => Ok(self.int_literal(value)),
-            Constant::Float { float_value, .. } => {
-                Ok(self.let_(Expr::Float(float_value.value()), Repr::Boxed))
-            }
+            Constant::Float { float_value, .. } => Ok(self.float_literal(float_value.value())),
             Constant::String { .. } | Constant::StringConcatenation { .. } => {
                 let value = self.constant_string(constant)?;
                 Ok(self.let_(Expr::String(value), Repr::Boxed))
@@ -391,7 +389,7 @@ impl Lowerer<'_> {
                         arity,
                         ..
                     } => {
-                        let symbol = self.symbol(module, name);
+                        let symbol = self.function_value(module, name);
                         let arity = *arity as u32;
                         Ok(self.let_(Expr::FunctionRef { symbol, arity }, Repr::Boxed))
                     }

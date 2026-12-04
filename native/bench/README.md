@@ -1,7 +1,8 @@
 # Native benchmarks
 
 Small programs (`src/bench/*.gleam`) exercising one thing each: calls and
-fixnums (`fib`, `int_loop`), Float arithmetic (`float_loop`), list
+fixnums (`fib`, `int_loop`), Float arithmetic (`float_loop`), records of
+Floats rebuilt at every step (`nbody`, the Benchmarks Game's n-body), list
 pipelines (`lists`), a persistent tree of records (`tree`), strings and
 string trees (`strings`), and dicts (`dicts`).
 

@@ -19,7 +19,7 @@ use super::{Error, ModuleConfig, nir};
 use crate::ast::{Publicity, SrcSpan, TypedFunction};
 use crate::build::Target;
 use crate::type_::{Type, collapse_links, prelude::PRELUDE_MODULE_NAME};
-use builder::FnCtx;
+use builder::{FloatWord, FnCtx};
 use ecow::{EcoString, eco_format};
 use nir::{Expr, Linkage, Repr, Stmt, Symbol, Var};
 use num_bigint::BigInt;
@@ -39,6 +39,7 @@ pub fn module(config: &ModuleConfig<'_>) -> Result<nir::Module> {
         constants: vec![],
         externals: vec![],
         wrappers: HashSet::new(),
+        boxed_needed: HashSet::new(),
         current_function: EcoString::new(),
         closure_counter: 0,
         fns: vec![],
@@ -50,6 +51,7 @@ pub fn module(config: &ModuleConfig<'_>) -> Result<nir::Module> {
     for function in &definitions.functions {
         lowerer.function(function)?;
     }
+    lowerer.boxed_wrappers();
     export_constant_functions(&mut lowerer);
     let custom_types = lowerer.custom_type_descs();
     Ok(nir::Module {
@@ -115,6 +117,9 @@ pub(super) struct Lowerer<'a> {
     externals: Vec<nir::External>,
     /// Constructor wrapper functions already emitted.
     wrappers: HashSet<Symbol>,
+    /// This module's private functions used as values whose `$boxed` wrapper
+    /// is needed (public ones always get one, see [`Lowerer::boxed_wrappers`]).
+    boxed_needed: HashSet<Symbol>,
     /// The top-level Gleam function being lowered, for panics and the names
     /// of anonymous functions.
     current_function: EcoString,
@@ -155,6 +160,7 @@ impl Lowerer<'_> {
         self.current_function = name.clone();
         self.closure_counter = 0;
         self.fns.push(FnCtx::new());
+        self.ctx().returns_float = is_float(&function.return_type);
         for argument in &function.arguments {
             let repr = self.repr(&argument.type_);
             let var = self.ctx().new_var(None, repr);
@@ -220,11 +226,177 @@ impl Lowerer<'_> {
         self.ctx().new_var(None, repr)
     }
 
-    /// `let v = expr`, returning `v`.
-    fn let_(&mut self, expr: Expr, repr: Repr) -> Var {
+    /// `let v = expr`, returning `v`. Unboxed `Float` operands of `expr`
+    /// that must be words (fields, captures, closure and external arguments,
+    /// inspected values) are boxed first, and an unboxed `Float` result of an
+    /// expression giving a word (a closure or external call, a constant) is
+    /// unboxed (see "Float boxing" in the design document).
+    fn let_(&mut self, mut expr: Expr, repr: Repr) -> Var {
+        match &mut expr {
+            Expr::Construct { fields: vars, .. }
+            | Expr::MakeClosure { captures: vars, .. }
+            | Expr::CallClosure { args: vars, .. }
+            | Expr::CallExternal { args: vars, .. } => {
+                for var in vars.iter_mut() {
+                    *var = self.coerce(*var, false);
+                }
+            }
+            Expr::Inspect { value, .. } => *value = self.coerce(*value, false),
+            _ => {}
+        }
+        if repr != Repr::Float {
+            return self.let_word(expr, repr);
+        }
+        let word = match &expr {
+            Expr::CallClosure { .. } | Expr::CallExternal { .. } | Expr::Constant(_) => {
+                let boxed = self.let_word(expr, Repr::Boxed);
+                return self.coerce(boxed, true);
+            }
+            Expr::Float(value) => Some(FloatWord::Literal(*value)),
+            Expr::Field {
+                object,
+                index,
+                layout,
+            } => Some(FloatWord::Field {
+                object: *object,
+                index: *index,
+                layout: *layout,
+            }),
+            _ => None,
+        };
+        let var = self.let_word(expr, repr);
+        if let Some(word) = word {
+            let _ = self.ctx().float_words.insert(var, word);
+        }
+        var
+    }
+
+    /// `let v = expr` as it is.
+    fn let_word(&mut self, expr: Expr, repr: Repr) -> Var {
         let var = self.new_var(repr);
         self.ctx().frames.push(builder::Frame::Let { var, expr });
         var
+    }
+
+    /// An unboxed `Float` literal.
+    fn float_literal(&mut self, value: f64) -> Var {
+        self.let_(Expr::Float(value), Repr::Float)
+    }
+
+    /// `var` as an unboxed `Float` if `float`, else as a word: unboxes a
+    /// boxed `Float`, and boxes an unboxed one. Boxing only allocates when no
+    /// word holding the `Float` is known (see [`FloatWord`]): a literal is a
+    /// static object, a `Float` unboxed from a variable or a field is boxed
+    /// in it, and one boxed before is boxed in that box.
+    fn coerce(&mut self, var: Var, float: bool) -> Var {
+        let is_float = self.ctx().repr(var) == Repr::Float;
+        if is_float == float {
+            return var;
+        }
+        if float {
+            let unboxed = self.let_word(float_unbox(var), Repr::Float);
+            let _ = self.ctx().float_words.insert(unboxed, FloatWord::Var(var));
+            return unboxed;
+        }
+        if let Some(boxed) = self.ctx().float_boxes.get(&var) {
+            return *boxed;
+        }
+        let boxed = match self.ctx().float_words.get(&var).copied() {
+            Some(FloatWord::Var(boxed)) => return boxed,
+            Some(FloatWord::Literal(value)) => {
+                return self.let_word(Expr::Float(value), Repr::Boxed);
+            }
+            Some(FloatWord::Field {
+                object,
+                index,
+                layout,
+            }) => self.let_word(
+                Expr::Field {
+                    object,
+                    index,
+                    layout,
+                },
+                Repr::Boxed,
+            ),
+            None => self.let_word(float_box(var), Repr::Boxed),
+        };
+        let _ = self.ctx().float_boxes.insert(var, boxed);
+        boxed
+    }
+
+    /// The [`FloatSignature`] of the Gleam function `module.name`, from its
+    /// declared (generalised) type: a generic function takes and returns
+    /// words whatever it is instantiated with. `None` if the function is not
+    /// in the module interfaces.
+    fn float_signature(&self, module: &str, name: &str) -> Option<FloatSignature> {
+        let interface = if module == self.name {
+            &self.config.module.type_info
+        } else {
+            self.config.modules.get(module)?
+        };
+        FloatSignature::of(&interface.values.get(name)?.type_)
+    }
+
+    /// The symbol of the Gleam function `module.name` used as a value.
+    /// Closures take and return words, so a function with unboxed `Float`
+    /// parameters or result is referred to through its `$boxed` wrapper.
+    fn function_value(&mut self, module: &EcoString, name: &EcoString) -> Symbol {
+        let symbol = self.symbol(module, name);
+        if !self
+            .float_signature(module, name)
+            .is_some_and(|signature| signature.has_floats())
+        {
+            return symbol;
+        }
+        if *module == self.name {
+            let _ = self.boxed_needed.insert(symbol.clone());
+        }
+        super::boxed_symbol(&symbol)
+    }
+
+    /// The `$boxed` wrappers of this module's functions with unboxed `Float`
+    /// parameters or result: the same function taking and returning words,
+    /// for closures (see [`Lowerer::function_value`]). Every public such
+    /// function gets one, as other modules may use it as a value, and the
+    /// private ones used as values. The wrapper of an external calls the C
+    /// function directly.
+    fn boxed_wrappers(&mut self) {
+        let config = self.config;
+        let defined: HashSet<Symbol> = self.functions.iter().map(|f| f.symbol.clone()).collect();
+        for function in &config.module.definitions.functions {
+            let Some((_, name)) = &function.name else {
+                continue;
+            };
+            let symbol = self.symbol(&self.name, name);
+            let params: Vec<Repr> = function
+                .arguments
+                .iter()
+                .map(|argument| self.repr(&argument.type_))
+                .collect();
+            let result = self.repr(&function.return_type);
+            let has_floats = result == Repr::Float || params.contains(&Repr::Float);
+            if !has_floats
+                || !defined.contains(&symbol)
+                || (function.publicity.is_private() && !self.boxed_needed.contains(&symbol))
+            {
+                continue;
+            }
+            let linkage = linkage(function.publicity);
+            let line = self.line(function.location);
+            let boxed = super::boxed_symbol(&symbol);
+            let wrapper = match external_native(function) {
+                Some((_, c_symbol)) => external_wrapper_function(
+                    boxed,
+                    linkage,
+                    line,
+                    params.into_iter().map(uniform).collect(),
+                    uniform(result),
+                    c_symbol,
+                ),
+                None => boxed_wrapper_function(boxed, linkage, line, symbol, params, result),
+            };
+            self.functions.push(wrapper);
+        }
     }
 
     /// An `Int` literal: a fixnum (`Immediate`), or a static `BIGINT` when it
@@ -245,11 +417,13 @@ impl Lowerer<'_> {
     fn branch(&mut self, lower: impl FnOnce(&mut Self) -> Result<Stmt>) -> Result<Stmt> {
         let frames = std::mem::take(&mut self.ctx().frames);
         let scope = self.ctx().scope.clone();
+        let float_boxes = self.ctx().float_boxes.clone();
         let result = lower(self);
         let ctx = self.ctx();
         debug_assert!(result.is_err() || ctx.frames.is_empty());
         ctx.frames = frames;
         ctx.scope = scope;
+        ctx.float_boxes = float_boxes;
         result
     }
 
@@ -301,7 +475,8 @@ impl Lowerer<'_> {
                     // An `Int` is a fixnum or a pointer to a `BIGINT`.
                     "Int" => Repr::Any,
                     "UtfCodepoint" | "Bool" | "Nil" => Repr::Immediate,
-                    "Float" | "String" | "BitArray" => Repr::Boxed,
+                    "Float" => Repr::Float,
+                    "String" | "BitArray" => Repr::Boxed,
                     // `Ok` and `Error` both have a field.
                     "Result" => Repr::Boxed,
                     _ => Repr::Any,
@@ -424,7 +599,8 @@ impl Lowerer<'_> {
 }
 
 /// The wrapper of a C external: `let r = call_external "<symbol>"(params);
-/// return r`.
+/// return r`. C takes and returns words: unboxed `Float` parameters are
+/// boxed for the call, and an unboxed `Float` result is unboxed.
 pub(crate) fn external_wrapper_function(
     symbol: Symbol,
     linkage: Linkage,
@@ -438,15 +614,24 @@ pub(crate) fn external_wrapper_function(
         let var = ctx.new_var(None, repr);
         ctx.params.push(var);
     }
-    let var = ctx.new_var(None, result);
-    let body = Stmt::Let {
-        var,
-        expr: Expr::CallExternal {
+    let mut args = ctx.params.clone();
+    for arg in &mut args {
+        if ctx.repr(*arg) == Repr::Float {
+            *arg = let_in(&mut ctx, float_box(*arg), Repr::Boxed);
+        }
+    }
+    let mut var = let_in(
+        &mut ctx,
+        Expr::CallExternal {
             symbol: c_symbol,
-            args: ctx.params.clone(),
+            args,
         },
-        body: Box::new(Stmt::Return(var)),
-    };
+        uniform(result),
+    );
+    if result == Repr::Float {
+        var = let_in(&mut ctx, float_unbox(var), Repr::Float);
+    }
+    let body = ctx.finish(Stmt::Return(var));
     nir::Function {
         symbol,
         linkage,
@@ -456,6 +641,110 @@ pub(crate) fn external_wrapper_function(
         line,
         borrowed: vec![],
     }
+}
+
+/// The `$boxed` wrapper of the Gleam function `target`, whose parameters
+/// and result have the representations `params` and `result`: it takes and
+/// returns words, unboxing the `Float` arguments and boxing a `Float` result.
+fn boxed_wrapper_function(
+    symbol: Symbol,
+    linkage: Linkage,
+    line: u32,
+    target: Symbol,
+    params: Vec<Repr>,
+    result: Repr,
+) -> nir::Function {
+    let mut ctx = FnCtx::new();
+    for repr in &params {
+        let var = ctx.new_var(None, uniform(*repr));
+        ctx.params.push(var);
+    }
+    let mut args = ctx.params.clone();
+    for (arg, repr) in args.iter_mut().zip(&params) {
+        if *repr == Repr::Float {
+            *arg = let_in(&mut ctx, float_unbox(*arg), Repr::Float);
+        }
+    }
+    let call = Expr::Call {
+        symbol: target,
+        args,
+    };
+    let mut var = let_in(&mut ctx, call, result);
+    if result == Repr::Float {
+        var = let_in(&mut ctx, float_box(var), Repr::Boxed);
+    }
+    let body = ctx.finish(Stmt::Return(var));
+    nir::Function {
+        symbol,
+        linkage,
+        params: ctx.params,
+        vars: ctx.vars,
+        body,
+        line,
+        borrowed: vec![],
+    }
+}
+
+/// `let v = expr` in the function `ctx` builds, returning `v`.
+fn let_in(ctx: &mut FnCtx, expr: Expr, repr: Repr) -> Var {
+    let var = ctx.new_var(None, repr);
+    ctx.frames.push(builder::Frame::Let { var, expr });
+    var
+}
+
+fn float_box(var: Var) -> Expr {
+    Expr::Prim {
+        op: nir::PrimOp::FloatBox,
+        args: vec![var],
+    }
+}
+
+fn float_unbox(var: Var) -> Expr {
+    Expr::Prim {
+        op: nir::PrimOp::FloatUnbox,
+        args: vec![var],
+    }
+}
+
+/// The representation of a value of representation `repr` where a word is
+/// required: a `Float` is boxed.
+fn uniform(repr: Repr) -> Repr {
+    match repr {
+        Repr::Float => Repr::Boxed,
+        repr => repr,
+    }
+}
+
+/// Which parameters of a function, and whether its result, are `Float`s:
+/// those are unboxed in direct calls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FloatSignature {
+    pub params: Vec<bool>,
+    pub result: bool,
+}
+
+impl FloatSignature {
+    /// The signature of a function type.
+    fn of(type_: &Arc<Type>) -> Option<Self> {
+        match collapse_links(type_.clone()).as_ref() {
+            Type::Fn { arguments, return_ } => Some(FloatSignature {
+                params: arguments.iter().map(is_float).collect(),
+                result: is_float(return_),
+            }),
+            _ => None,
+        }
+    }
+
+    fn has_floats(&self) -> bool {
+        self.result || self.params.contains(&true)
+    }
+}
+
+fn is_float(type_: &Arc<Type>) -> bool {
+    matches!(
+        collapse_links(type_.clone()).as_ref(),
+        Type::Named { module, name, .. } if module == PRELUDE_MODULE_NAME && name == "Float"
+    )
 }
 
 fn linkage(publicity: Publicity) -> Linkage {

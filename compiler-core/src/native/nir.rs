@@ -31,12 +31,20 @@ pub enum Repr {
     /// constructors have no fields, `Int`s known to be fixnums (literals,
     /// bit array lengths). Not reference counted.
     Immediate,
-    /// Always a pointer: `Float`, `String`, `BitArray`, tuples, functions,
-    /// custom types whose constructors all have fields.
+    /// Always a pointer: `String`, `BitArray`, tuples, functions, custom
+    /// types whose constructors all have fields, boxed `Float`s.
     Boxed,
     /// Either: `Int` (a fixnum or a `BIGINT` object), type variables, `List`,
     /// other custom types.
     Any,
+    /// An unboxed `Float`: the bits of an IEEE 754 double, not a word (it
+    /// may look like a pointer). Not reference counted. Variables whose
+    /// static type is `Float` have it; a `Float` in a uniform position (a
+    /// field, a closure's argument or result, a generic function's argument
+    /// or result, an external's argument or result) is a `Boxed` `FLOAT`
+    /// object instead, converted with [`PrimOp::FloatBox`] and
+    /// [`PrimOp::FloatUnbox`] (see "Float boxing" in the design document).
+    Float,
 }
 
 /// The smallest and largest fixnum `Int`s: [-2^62, 2^62). An `Int` in this
@@ -53,7 +61,7 @@ pub fn fixnum_value(n: &BigInt) -> Option<i64> {
 
 impl Repr {
     pub fn is_counted(self) -> bool {
-        self != Repr::Immediate
+        matches!(self, Repr::Boxed | Repr::Any)
     }
 }
 
@@ -349,7 +357,8 @@ pub enum Expr {
     Int(i64),
     /// An `Int` literal outside the fixnum range (a static `BIGINT` object).
     BigInt(BigInt),
-    /// A `Float` literal (a static object).
+    /// A `Float` literal: the unboxed double when the variable it is bound
+    /// to is [`Repr::Float`], else a static `FLOAT` object.
     Float(f64),
     /// A `String` literal (a static object).
     String(EcoString),
@@ -394,7 +403,8 @@ pub enum Expr {
         fields: Vec<Var>,
     },
     /// Read field `index` of `object` (borrowed). The result is borrowed
-    /// from `object`: `rc` dups it.
+    /// from `object`: `rc` dups it. Read into a [`Repr::Float`] variable, the
+    /// field is a boxed `Float` and the result is its unboxed double.
     Field {
         object: Var,
         index: u32,
@@ -436,8 +446,8 @@ pub enum BitArrayOp {
         endianness: Endianness,
         signed: bool,
     },
-    /// The `size` (16, 32 or 64) bits at `offset` as a `Float`. Only read
-    /// once [`BitArrayOp::IsFiniteFloat`] holds.
+    /// The `size` (16, 32 or 64) bits at `offset` as an unboxed `Float`.
+    /// Only read once [`BitArrayOp::IsFiniteFloat`] holds.
     ReadFloat {
         bits: Var,
         offset: Var,
@@ -505,7 +515,8 @@ pub enum Segment {
         size: Var,
         endianness: Endianness,
     },
-    /// A `Float` as an IEEE 754 float of `size` (16, 32 or 64) bits.
+    /// An unboxed `Float` as an IEEE 754 float of `size` (16, 32 or 64)
+    /// bits.
     Float {
         value: Var,
         size: Var,
@@ -589,9 +600,8 @@ impl BitArrayOp {
     /// The representation of the result.
     pub fn result_repr(&self) -> Repr {
         match self {
-            BitArrayOp::Build(_) | BitArrayOp::ReadFloat { .. } | BitArrayOp::Slice { .. } => {
-                Repr::Boxed
-            }
+            BitArrayOp::Build(_) | BitArrayOp::Slice { .. } => Repr::Boxed,
+            BitArrayOp::ReadFloat { .. } => Repr::Float,
             BitArrayOp::ReadInt { .. } => Repr::Any,
             BitArrayOp::Length { .. }
             | BitArrayOp::IsFiniteFloat { .. }
@@ -607,6 +617,8 @@ impl BitArrayOp {
 /// `Int` operations have Erlang's semantics: results outside the fixnum range
 /// are `BIGINT`s (never an overflow), `IntDiv` and `IntRem` truncate (`div`
 /// and `rem`) and give 0 when dividing by zero.
+///
+/// `Float` operations take and give unboxed `Float`s ([`Repr::Float`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrimOp {
     IntAdd,
@@ -636,6 +648,10 @@ pub enum PrimOp {
     EqImmediate,
     /// `==` on `Float`s.
     EqFloat,
+    /// A new `FLOAT` object holding an unboxed `Float`.
+    FloatBox,
+    /// The unboxed `Float` of a `FLOAT` object.
+    FloatUnbox,
     /// `==` on `String`s.
     EqString,
     /// Structural `==` on any values.
@@ -681,6 +697,8 @@ impl PrimOp {
             PrimOp::BoolNot => "bool_not",
             PrimOp::EqImmediate => "eq_immediate",
             PrimOp::EqFloat => "eq_float",
+            PrimOp::FloatBox => "float_box",
+            PrimOp::FloatUnbox => "float_unbox",
             PrimOp::EqString => "eq_string",
             PrimOp::Eq => "eq",
             PrimOp::StringConcat => "string_concat",
@@ -692,7 +710,11 @@ impl PrimOp {
 
     pub fn arity(self) -> usize {
         match self {
-            PrimOp::IntNegate | PrimOp::FloatNegate | PrimOp::BoolNot => 1,
+            PrimOp::IntNegate
+            | PrimOp::FloatNegate
+            | PrimOp::BoolNot
+            | PrimOp::FloatBox
+            | PrimOp::FloatUnbox => 1,
             _ => 2,
         }
     }
@@ -844,7 +866,8 @@ impl fmt::Display for Function {
     }
 }
 
-/// `v3`, `v3:name`, with `!` for `Immediate` and `*` for `Boxed` variables.
+/// `v3`, `v3:name`, with `!` for `Immediate`, `*` for `Boxed` and `%` for
+/// unboxed `Float` variables.
 struct DisplayVar<'a>(&'a Function, Var);
 
 impl fmt::Display for DisplayVar<'_> {
@@ -858,6 +881,7 @@ impl fmt::Display for DisplayVar<'_> {
             match info.repr {
                 Repr::Immediate => f.write_str("!")?,
                 Repr::Boxed => f.write_str("*")?,
+                Repr::Float => f.write_str("%")?,
                 Repr::Any => {}
             }
         }

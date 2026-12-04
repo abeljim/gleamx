@@ -83,8 +83,31 @@ pub fn module_bitcode(config: &ModuleConfig<'_>) -> Result<Vec<u8>, Error> {
 /// arguments). It also lets C call closures (`gleam_rt_call<n>`) and lists
 /// `tests`, functions taking no arguments given as (module, function), in
 /// `gleam_rt_tests` for test runners.
-pub fn entry_bitcode(module: &str, tests: &[(EcoString, EcoString)]) -> Vec<u8> {
-    llvm::entry(&function_symbol(module, "main"), tests)
+///
+/// The entry needs a word: a function returning a `Float` (`main` when
+/// `main_returns_float`, a test when its flag says so) is called through its
+/// `$boxed` wrapper.
+pub fn entry_bitcode(
+    module: &str,
+    main_returns_float: bool,
+    tests: &[(EcoString, EcoString, bool)],
+) -> Vec<u8> {
+    let symbol = |module: &str, name: &str, returns_float: bool| {
+        let symbol = function_symbol(module, name);
+        if returns_float {
+            boxed_symbol(&symbol)
+        } else {
+            symbol
+        }
+    };
+    let tests: Vec<_> = tests
+        .iter()
+        .map(|(module, name, returns_float)| {
+            let target = symbol(module, name, *returns_float);
+            (module.clone(), name.clone(), target)
+        })
+        .collect();
+    llvm::entry(&symbol(module, "main", main_returns_float), &tests)
 }
 
 /// The name of a module's bitcode file in the package's `_gleam_artefacts`
@@ -104,6 +127,14 @@ pub const RUNTIME_H_FILE_NAME: &str = "gleam_rt.h";
 /// The symbol of the Gleam function `name` in `module`.
 pub fn function_symbol(module: &str, name: &str) -> nir::Symbol {
     ecow::eco_format!("{module}.{name}")
+}
+
+/// The symbol of the wrapper of the Gleam function `symbol` taking and
+/// returning words, for a function with unboxed `Float` parameters or result
+/// (see "Float boxing" in the design document). Its module defines it when
+/// the function is public or used as a value.
+pub fn boxed_symbol(symbol: &str) -> nir::Symbol {
+    ecow::eco_format!("{symbol}$boxed")
 }
 
 /// The symbol of the [`nir::CustomTypeDesc`] of the custom type `name`

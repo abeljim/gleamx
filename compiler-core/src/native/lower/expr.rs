@@ -1,8 +1,9 @@
 //! Expressions, statements, calls and anonymous functions.
 
-use super::builder::{FnCtx, Frame, hole};
+use super::builder::{FloatWord, FnCtx, Frame, hole};
 use super::{
-    Error, Lowerer, Result, check_field_count, constructor_tag, string_literal, tuple_arity,
+    Error, FloatSignature, Lowerer, Result, check_field_count, constructor_tag, float_unbox,
+    string_literal, tuple_arity, uniform,
 };
 use crate::ast::{
     BinOp, SrcSpan, Statement, TypedArg, TypedAssert, TypedExpr, TypedPipelineAssignment,
@@ -30,7 +31,10 @@ impl Lowerer<'_> {
     /// Finish the current block by passing `var` to `cont`.
     pub(super) fn ret(&mut self, var: Var, cont: Cont) -> Stmt {
         let tail = match cont {
-            Cont::Return => Stmt::Return(var),
+            Cont::Return => {
+                let returns_float = self.ctx().returns_float;
+                Stmt::Return(self.coerce(var, returns_float))
+            }
             Cont::Jump(id) => Stmt::Jump {
                 id,
                 args: vec![var],
@@ -239,9 +243,7 @@ impl Lowerer<'_> {
             TypedExpr::Int {
                 int_value: value, ..
             } => Ok(self.int_literal(value)),
-            TypedExpr::Float { float_value, .. } => {
-                Ok(self.let_(Expr::Float(float_value.value()), Repr::Boxed))
-            }
+            TypedExpr::Float { float_value, .. } => Ok(self.float_literal(float_value.value())),
             TypedExpr::String { value, .. } => {
                 Ok(self.let_(Expr::String(string_literal(value)), Repr::Boxed))
             }
@@ -368,7 +370,7 @@ impl Lowerer<'_> {
                 ),
                 ModuleValueConstructor::Fn { module, name, .. } => {
                     let arity = type_.fn_arity().expect("function type") as u32;
-                    let symbol = self.symbol(module, name);
+                    let symbol = self.function_value(module, name);
                     Ok(self.let_(Expr::FunctionRef { symbol, arity }, Repr::Boxed))
                 }
                 ModuleValueConstructor::Constant { literal, .. } => {
@@ -478,8 +480,8 @@ impl Lowerer<'_> {
             | PrimOp::FloatMul
             | PrimOp::FloatDiv
             | PrimOp::FloatNegate
-            | PrimOp::StringConcat
-            | PrimOp::StringDropPrefix => Repr::Boxed,
+            | PrimOp::FloatUnbox => Repr::Float,
+            PrimOp::StringConcat | PrimOp::StringDropPrefix | PrimOp::FloatBox => Repr::Boxed,
             // The remainder of a division by a fixnum (or 0) is smaller than
             // it: a fixnum.
             PrimOp::IntRem
@@ -635,7 +637,7 @@ impl Lowerer<'_> {
                 arity,
                 ..
             } => {
-                let symbol = self.symbol(module, name);
+                let symbol = self.function_value(module, name);
                 let arity = *arity as u32;
                 Ok(self.let_(Expr::FunctionRef { symbol, arity }, Repr::Boxed))
             }
@@ -740,8 +742,28 @@ impl Lowerer<'_> {
                     return Ok(self.let_(Expr::Inspect { value, type_ }, Repr::Boxed));
                 }
                 let args = self.arguments(arguments)?;
+                // Arguments and result are unboxed `Float`s where the
+                // declared type says `Float`, words elsewhere.
+                let signature = self
+                    .float_signature(module, name)
+                    .or_else(|| FloatSignature::of(&fun.type_()))
+                    .unwrap_or_default();
+                let args = args
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        let float = signature.params.get(index).copied().unwrap_or(false);
+                        self.coerce(arg, float)
+                    })
+                    .collect();
                 let symbol = self.symbol(module, name);
-                Ok(self.let_(Expr::Call { symbol, args }, repr))
+                let result_repr = match (signature.result, repr) {
+                    (true, _) => Repr::Float,
+                    (false, Repr::Float) => Repr::Boxed,
+                    (false, repr) => repr,
+                };
+                let result = self.let_(Expr::Call { symbol, args }, result_repr);
+                Ok(self.coerce(result, repr == Repr::Float))
             }
             _ => {
                 let closure = self.expr(fun)?;
@@ -781,10 +803,20 @@ impl Lowerer<'_> {
         let closure = ctx.new_var(None, Repr::Boxed);
         ctx.closure = Some(closure);
         ctx.params.push(closure);
+        // Closures take words: `Float` arguments are unboxed on entry.
         for argument in arguments {
             let repr = self.repr(&argument.type_);
-            let var = ctx.new_var(None, repr);
+            let mut var = ctx.new_var(None, uniform(repr));
             ctx.params.push(var);
+            if repr == Repr::Float {
+                let unboxed = ctx.new_var(None, Repr::Float);
+                ctx.frames.push(Frame::Let {
+                    var: unboxed,
+                    expr: float_unbox(var),
+                });
+                let _ = ctx.float_words.insert(unboxed, FloatWord::Var(var));
+                var = unboxed;
+            }
             if let Some(name) = argument.get_variable_name() {
                 ctx.bind(name, var);
             }

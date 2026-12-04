@@ -14,7 +14,7 @@ use gleam_core::{
     io::{Command, CommandExecutor, Stdio},
     native,
     paths::{self, ProjectPaths},
-    type_::{PRELUDE_MODULE_NAME, ValueConstructorVariant},
+    type_::{PRELUDE_MODULE_NAME, Type, ValueConstructorVariant},
 };
 use gleam_llvm_ir::compile::{MIN_LLVM_MAJOR, driver::ToolVersion};
 
@@ -66,7 +66,15 @@ fn link(
     let name = module.replace('/', "@");
     let entry = executable_directory.join(format!("{name}.entry.bc"));
     let tests = test_functions(paths, built, root_package);
-    fs::write_bytes(&entry, &native::entry_bitcode(module, &tests))?;
+    let main_returns_float = built
+        .module_interfaces
+        .get(module)
+        .and_then(|interface| interface.values.get("main"))
+        .is_some_and(|main| returns_float(&main.type_));
+    fs::write_bytes(
+        &entry,
+        &native::entry_bitcode(module, main_returns_float, &tests),
+    )?;
     let executable = executable_directory.join(&name);
 
     let mut args = vec!["-O2".into(), "-Wno-override-module".into()];
@@ -107,8 +115,18 @@ fn link(
     Ok(executable)
 }
 
+/// Whether a function type returns a `Float`: such a function returns an
+/// unboxed `Float`, and the entry module calls its `$boxed` wrapper.
+fn returns_float(type_: &Type) -> bool {
+    match type_ {
+        Type::Fn { return_, .. } => return_.is_float(),
+        _ => false,
+    }
+}
+
 /// The public functions taking no arguments of the root package's test
-/// modules, as (module, function), in a stable order. The entry module lists
+/// modules, as (module, function, whether it returns a `Float`), in a stable
+/// order. The entry module lists
 /// them in `gleam_rt_tests` for test runners, as Erlang and JavaScript test
 /// runners find them by reflection.
 ///
@@ -118,7 +136,7 @@ fn test_functions(
     paths: &ProjectPaths,
     built: &Built,
     root_package: &str,
-) -> Vec<(EcoString, EcoString)> {
+) -> Vec<(EcoString, EcoString, bool)> {
     let test_directory = paths.test_directory();
     let mut tests: Vec<_> = built
         .module_interfaces
@@ -138,7 +156,9 @@ fn test_functions(
                         arity: 0,
                         external_native: None,
                         ..
-                    } if *module == interface.name => Some((module.clone(), name.clone())),
+                    } if *module == interface.name => {
+                        Some((module.clone(), name.clone(), returns_float(&value.type_)))
+                    }
                     _ => None,
                 }
             })
