@@ -191,6 +191,7 @@ pub fn replace(
 /// ```
 ///
 @external(erlang, "string", "equal")
+@external(native, "../gleam_stdlib_string.c", "gleam_stdlib_string_tree_is_equal")
 pub fn is_equal(a: StringTree, b: StringTree) -> Bool {
   a == b
 }
@@ -212,6 +213,7 @@ pub fn is_equal(a: StringTree, b: StringTree) -> Bool {
 /// ```
 ///
 @external(erlang, "string", "is_empty")
+@external(native, "../gleam_stdlib_string.c", "gleam_stdlib_string_tree_is_empty")
 pub fn is_empty(tree: StringTree) -> Bool {
   from_string("") == tree
 }

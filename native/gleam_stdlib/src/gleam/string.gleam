@@ -654,6 +654,7 @@ pub fn pop_grapheme(string: String) -> Result(#(String, String), Nil)
 /// ```
 ///
 @external(javascript, "../gleam_stdlib.mjs", "graphemes")
+@external(native, "../gleam_stdlib_string.c", "gleam_stdlib_string_to_graphemes")
 pub fn to_graphemes(string: String) -> List(String) {
   string
   |> to_graphemes_loop([])
