@@ -343,6 +343,16 @@ Per region:
   would differ), ties, overflow and subnormals of every format come from
   `scripts/zig-probes/fp_const_f128.zig`, checked in as
   `fp_const_f128.expected`.
+- `constant.rs`: `intConst`/`intValue`'s `value: anytype` is
+  `impl Into<IntConstValue>`: a Rust integer becomes `IntConstValue::Small`
+  (sign and `u128` magnitude, the stack-allocated `big.int.Mutable` of
+  upstream), a `BigInt`/`BigUint` becomes `IntConstValue::Big`. Small values
+  are canonicalized in `u128` arithmetic by the Rust-only
+  `small_int_const_assume_capacity` (no heap allocation); big ones by
+  `bigIntConstAssumeCapacity` with `num-bigint`. Both then intern the
+  canonical limbs through the Rust-only `int_limbs_const_assume_capacity`, the
+  lookup-and-append half of `bigIntConstAssumeCapacity`, so both paths store
+  and find the same constants. A test checks the two canonicalizations agree.
 - Reference values for the phase 2 type/constant/global tests come from
   `scripts/zig-probes/types_constants_globals.zig`; its output is checked in as
   `types_constants_globals.expected` and compared section by section.
