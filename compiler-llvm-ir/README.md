@@ -101,3 +101,45 @@ nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#llvmPackages_22.llvm \
 ```
 
 Execution tests only run on Linux and macOS hosts.
+
+Other test suites:
+
+- `tests/execution.rs` compiles and runs modules covering integer and float
+  arithmetic, aggregates, atomics, intrinsics, `printf` varargs and TLS. On a
+  Linux x86_64 host it also cross-compiles them for aarch64 and runs them under
+  `qemu-aarch64`. That needs an aarch64 cross `gcc` (`aarch64-linux-gnu-gcc`,
+  or `$GLEAM_LLVM_IR_AARCH64_CC`) and `qemu-aarch64`. qemu gets `-L` with
+  `$GLEAM_LLVM_IR_AARCH64_SYSROOT`, or Debian's `/usr/aarch64-linux-gnu` if it
+  exists; nix's cross toolchain needs neither, since it links an absolute
+  loader path.
+- `tests/debug_info.rs` builds a program with debug info, compiles it with
+  clang `-O0 -g`, and checks a `file:line` breakpoint, the function name, the
+  line and local variables under `gdb` (Linux) and `lldb`
+  (`$GLEAM_LLVM_IR_LLDB` overrides which one).
+- `tests/proptest_builder.rs` generates random, valid builder call sequences
+  (`tests/support/random_module.rs`) and checks that `print` and `to_bitcode`
+  don't panic and are repeatable, that interning is idempotent, and, with
+  LLVM 22's `llvm-as`, `llvm-dis` and `opt` on `PATH`, that LLVM verifies both
+  forms and they describe the same module. `GLEAM_LLVM_IR_PROPTEST_CASES` sets
+  the number of cases (256 without LLVM, 64 with).
+- `fuzz/` is a `cargo fuzz` target (outside the workspace) that decodes
+  arbitrary bytes with the same generator. With a nightly toolchain and
+  `cargo install cargo-fuzz`, run it from this directory:
+  `cargo +nightly fuzz run builder -- -max_total_time=60`.
+- The crate builds for `wasm32-unknown-unknown`, and every test passes on
+  `wasm32-wasip1` under wasmtime:
+
+  ```sh
+  CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$PWD/compiler-llvm-ir::$PWD/compiler-llvm-ir" \
+    cargo test -p compiler-llvm-ir --target wasm32-wasip1
+  ```
+
+- `BENCHMARKS.md` compares throughput and memory with the Zig reference
+  builder.
+
+CI (`.github/workflows/llvm-ir.yaml`) runs the tests, clippy and rustfmt on
+Linux and macOS, the wasm32 build and tests, the `llvm-compile` feature with
+`GLEAM_LLVM_IR_REQUIRE_TOOLS=1`, and the oracle checks: it regenerates the
+goldens with Zig 0.17.1 and fails on any change, runs the `to_bitcode` dump
+harness and `oracle/llvm_check.sh`, and checks that the benchmark module is
+byte-identical between Rust and Zig.

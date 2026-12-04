@@ -1,0 +1,204 @@
+# CI for compiler-llvm-ir (https://github.com/abeljim/gleamx/issues/1).
+# Separate from ci.yaml, and only run when the crate, the lockfile or this
+# workflow change.
+name: llvm-ir
+
+on:
+  push:
+    paths:
+      - "compiler-llvm-ir/**"
+      - "Cargo.lock"
+      - ".github/workflows/llvm-ir.yaml"
+  pull_request:
+    paths:
+      - "compiler-llvm-ir/**"
+      - "Cargo.lock"
+      - ".github/workflows/llvm-ir.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Pinned so new clippy lints don't break CI unannounced; bump deliberately.
+  RUST_TOOLCHAIN: "1.100.1"
+  LLVM_MAJOR: "22"
+  # UPSTREAM.md records this tarball and checksum.
+  ZIG_VERSION: "0.17.1"
+  ZIG_SHA256: "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+  WASMTIME_VERSION: "v45.0.2"
+  WASMTIME_SHA256: "1adc4ffbd92c2520fcd161bce953f8c9a9569e14461365780dbcff20f1accec9"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: rustfmt
+        run: |
+          cargo fmt -p compiler-llvm-ir --check
+          rustfmt --edition 2024 --check compiler-llvm-ir/fuzz/fuzz_targets/*.rs
+      - name: clippy
+        run: cargo clippy -p compiler-llvm-ir --all-targets -- -D warnings
+      - name: test
+        run: cargo test -p compiler-llvm-ir
+
+  wasm32:
+    name: wasm32
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: build (wasm32-unknown-unknown)
+        run: cargo build -p compiler-llvm-ir --target wasm32-unknown-unknown
+      - name: clippy (wasm32-unknown-unknown)
+        run: cargo clippy -p compiler-llvm-ir --target wasm32-unknown-unknown -- -D warnings
+      - name: Install wasmtime
+        run: |
+          archive="wasmtime-$WASMTIME_VERSION-x86_64-linux.tar.xz"
+          curl -sSfLO "https://github.com/bytecodealliance/wasmtime/releases/download/$WASMTIME_VERSION/$archive"
+          echo "$WASMTIME_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/wasmtime"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/wasmtime" --strip-components=1
+          echo "$RUNNER_TEMP/wasmtime" >> "$GITHUB_PATH"
+      # wasm32-unknown-unknown has no test runner; wasm32-wasip1 runs the
+      # same code (32-bit, panic=abort) under wasmtime.
+      - name: test (wasm32-wasip1 under wasmtime)
+        run: |
+          crate="$GITHUB_WORKSPACE/compiler-llvm-ir"
+          export CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run -W max-wasm-stack=8388608 --dir=$crate::$crate"
+          cargo test -p compiler-llvm-ir --target wasm32-wasip1
+
+  llvm-compile:
+    name: llvm-compile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      # Every test that needs an external tool fails instead of skipping.
+      GLEAM_LLVM_IR_REQUIRE_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install LLVM 22, gdb, qemu and an aarch64 cross toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          . /etc/os-release
+          curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "clang-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" "llvm-$LLVM_MAJOR-dev" "lldb-$LLVM_MAJOR" \
+            "libpolly-$LLVM_MAJOR-dev" libzstd-dev zlib1g-dev file gdb \
+            qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
+          echo "LLVM_CONFIG=/usr/lib/llvm-$LLVM_MAJOR/bin/llvm-config" >> "$GITHUB_ENV"
+      - name: Install LLVM 22 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install "llvm@$LLVM_MAJOR"
+          prefix="$(brew --prefix "llvm@$LLVM_MAJOR")"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          {
+            echo "LLVM_CONFIG=$prefix/bin/llvm-config"
+            # zstd and friends that llvm-config's system libraries name.
+            echo "LIBRARY_PATH=$(brew --prefix)/lib"
+            # Homebrew's lldb has no signed debugserver; Xcode's can launch
+            # the program under test.
+            echo "GLEAM_LLVM_IR_LLDB=$(xcrun -f lldb)"
+          } >> "$GITHUB_ENV"
+          sudo DevToolsSecurity -enable || true
+      - name: Tool versions
+        run: |
+          clang --version
+          llc --version | head -n 3
+          llvm-config --version
+          "${GLEAM_LLVM_IR_LLDB:-lldb}" --version
+      - name: test --features llvm-compile
+        run: cargo test -p compiler-llvm-ir --features llvm-compile
+      - name: clippy --features llvm-compile
+        run: cargo clippy -p compiler-llvm-ir --features llvm-compile --all-targets -- -D warnings
+
+  oracle:
+    name: oracle
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Cache the Zig tarball
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/zig-download
+          key: zig-${{ env.ZIG_VERSION }}-${{ env.ZIG_SHA256 }}
+      - name: Install Zig 0.17.1
+        run: |
+          archive="zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          mkdir -p "$RUNNER_TEMP/zig-download" "$RUNNER_TEMP/zig"
+          cd "$RUNNER_TEMP/zig-download"
+          if ! echo "$ZIG_SHA256  $archive" | sha256sum -c - 2>/dev/null; then
+            curl -sSfL --retry 3 -o "$archive" "https://ziglang.org/download/$ZIG_VERSION/$archive"
+            echo "$ZIG_SHA256  $archive" | sha256sum -c -
+          fi
+          tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
+      - name: Install LLVM 22 tools
+        run: |
+          . /etc/os-release
+          curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "llvm-$LLVM_MAJOR"
+          echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
+      - name: Reference builder's own tests
+        working-directory: compiler-llvm-ir/oracle
+        run: |
+          "$ZIG" test reference/mod.zig \
+            --cache-dir "$RUNNER_TEMP/zig-cache" --global-cache-dir "$RUNNER_TEMP/zig-cache"
+      - name: Regenerate the goldens; they must not change
+        run: |
+          compiler-llvm-ir/oracle/regenerate.sh
+          bash compiler-llvm-ir/tests/golden_bitcode/harness/run.sh goldens
+          git add --intent-to-add compiler-llvm-ir/tests compiler-llvm-ir/oracle/cases.txt
+          git diff --exit-code --stat -- compiler-llvm-ir/tests/golden compiler-llvm-ir/tests/golden_bitcode compiler-llvm-ir/oracle/cases.txt
+      - name: to_bitcode against the reference's builder-state dumps
+        run: |
+          dumps="$RUNNER_TEMP/tobitcode-dumps"
+          bash compiler-llvm-ir/tests/golden_bitcode/harness/run.sh diff "$dumps"
+          TOBITCODE_DIFF_DIR="$dumps" cargo test -p compiler-llvm-ir --lib reference_dumps -- --ignored
+      - name: Goldens through LLVM 22 (llvm_check.sh)
+        run: compiler-llvm-ir/oracle/llvm_check.sh
+      - name: Benchmark module is byte-identical between Rust and Zig
+        run: bash compiler-llvm-ir/oracle/bench/run.sh --small --iterations 1
