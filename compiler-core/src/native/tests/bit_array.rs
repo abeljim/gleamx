@@ -677,6 +677,20 @@ fn bit_array_match() {
     <<_:bytes-size(size), _:bytes>> -> True
     _ -> False
   }
+  // Bit arrays inside other patterns, and several subjects.
+  let assert #(<<a>>, [<<b:4, _:4>>, ..]) = #(id(<<1>>), [id(<<0xF0>>)])
+  assert #(a, b) == #(1, 15)
+  let result = case id(<<1, 2>>), id(<<3:4>>) {
+    <<1, x>>, <<y:4>> -> x + y
+    _, _ -> 0
+  }
+  assert result == 5
+  let result = case id(Ok(<<7, "end":utf8>>)) {
+    Ok(<<n, "end":utf8>>) -> n
+    Ok(_) -> 0
+    Error(_) -> -1
+  }
+  assert result == 7
 "#,
             )
         ),
