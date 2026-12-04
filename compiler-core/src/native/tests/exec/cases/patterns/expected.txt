@@ -1,0 +1,21 @@
+[big 200, big 500, big 101, flat 5, flat 7, area 12, area 30, code 1, code -2]
+[empty, one: 7, one and two, one and two, two: 7, three, outer sum 4, many: 1,2 rest [3, 4, 5] all [1, 2, 3, 4, 5]]
+4 6
+zero and empty
+one or two, true
+one or two, true
+3x
+4y
+true
+fallback z
+zero a
+true first 11
+second false c20
+other 2d2
+bothoneoneneither
+negative
+ok 1
+inner error e
+outer error
+[ab, a?, ?b, empties, same, different]
+1two[3]301[2, 3][1, 2, 3]

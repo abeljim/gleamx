@@ -1,0 +1,13 @@
+1 one
+discarded the int, kept one
+Ok(6)
+Error(negative: -2)
+Error(negative: -3)
+item 1
+item 2
+item 3
+100
+[c, b, a]
+body
+cleanup
+[1, 2]

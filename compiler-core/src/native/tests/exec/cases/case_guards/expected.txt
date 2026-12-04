@@ -1,0 +1,28 @@
+[negative, small negative, zero, at the limit (five), big, big, odd, even, big]
+ok, bigger, starts with it
+ok, bigger, first beyond a + x
+ok, bigger, second is a
+ok, bigger
+ok, same, empty
+ok, half
+ok, smaller
+error boom
+error x
+error y
+origin
+same column as 3
+above
+elsewhere
+float above 1.5
+at or above max
+named
+just below max
+plain
+the names
+imported labels
+pi
+big float
+greeting
+nothing
+[minus one, small, small, small, other, a million, sixteen]
+[zero, one and a half, minus two and a quarter, other]

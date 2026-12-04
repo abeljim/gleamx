@@ -1,0 +1,5 @@
+error: panic
+module: main
+function: choose
+line: 7
+message: `panic` expression evaluated.

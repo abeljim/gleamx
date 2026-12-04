@@ -1,0 +1,42 @@
+int: True
+int differs: False
+negative int: True
+float: True
+float differs: False
+float computed: False
+string: True
+string prefix: False
+empty string: True
+bool: True
+bool differs: False
+nil: True
+enum: True
+enum differs: False
+tuple: True
+tuple differs: False
+empty tuple: True
+list: True
+list prefix: False
+empty list: False
+nested list: True
+mixed nothing: True
+mixed one: True
+mixed nothing vs one: False
+mixed deep: True
+mixed deep differs: False
+result: True
+result differs: False
+box of float: True
+box of list: False
+generic int: True
+generic string: True
+generic list: True
+generic mixed: False
+remote: True
+remote fields: True
+remote differs: False
+remote made: True
+opaque: True
+opaque differs: False
+long lists: True
+long lists differ: False
