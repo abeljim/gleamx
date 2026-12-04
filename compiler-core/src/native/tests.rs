@@ -9,4 +9,5 @@ mod llvm;
 mod lower;
 mod nir_text;
 mod rc;
+mod reuse;
 mod validate;

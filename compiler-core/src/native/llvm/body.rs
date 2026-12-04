@@ -255,6 +255,49 @@ impl Body<'_, '_, '_> {
         pointer
     }
 
+    /// The memory for a `FIELDS` object of `count` fields: that of `token`
+    /// (a reuse token) when it is an object with as many fields, else newly
+    /// allocated (freeing the token's object, whose fields are immediates).
+    /// The caller writes the header and the fields.
+    fn reuse_or_alloc(&mut self, token: Value, count: usize) -> Value {
+        let check = self.block();
+        let free = self.block();
+        let alloc = self.block();
+        let reuse = self.block();
+        let done = self.block();
+        let is_immediate = self.is_immediate(token);
+        let _ = self
+            .wip
+            .br_cond(is_immediate, alloc, check, WipFunctionBrCondWeights::None);
+
+        self.switch_to(check);
+        let count_pointer = self.at(token, 7);
+        let actual = self.load(Type::I8, count_pointer, 1);
+        let expected = self.int_of(Type::I8, count as u64);
+        let same = self.icmp(IntegerCondition::Eq, actual, expected);
+        let _ = self
+            .wip
+            .br_cond(same, reuse, free, WipFunctionBrCondWeights::ThenLikely);
+
+        self.switch_to(free);
+        let _ = self.call_runtime(RuntimeFunction::Free, &[token]);
+        let _ = self.wip.br(alloc);
+
+        self.switch_to(alloc);
+        let size = self.int(8 + 8 * count as u64);
+        let allocated = self.call_runtime(RuntimeFunction::Alloc, &[size]);
+        let _ = self.wip.br(done);
+
+        self.switch_to(reuse);
+        let reused = self.at(token, 0);
+        let _ = self.wip.br(done);
+
+        self.switch_to(done);
+        let phi = self.wip.open_phi(Type::PTR, b"");
+        phi.finish_open(&[allocated, reused], &[alloc, reuse], &mut self.wip);
+        phi.to_value()
+    }
+
     fn word_of(&mut self, pointer: Value) -> Value {
         self.wip
             .cast(FunctionInstructionTag::Ptrtoint, pointer, Type::I64, b"")
@@ -706,6 +749,21 @@ impl Body<'_, '_, '_> {
             Expr::Construct { tag, fields } => {
                 let header = header_word(1, *tag, KIND_FIELDS, fields.len());
                 let pointer = self.alloc(8 + 8 * fields.len() as u64, header);
+                for (index, field) in fields.iter().enumerate() {
+                    let value = self.var(*field);
+                    self.store_at(pointer, 8 + 8 * index as u64, value);
+                }
+                self.word_of(pointer)
+            }
+            Expr::Reset { object } => {
+                let object = self.var(*object);
+                self.call_runtime(RuntimeFunction::Reset, &[object])
+            }
+            Expr::Reuse { token, tag, fields } => {
+                let token = self.var(*token);
+                let pointer = self.reuse_or_alloc(token, fields.len());
+                let header = self.int(header_word(1, *tag, KIND_FIELDS, fields.len()));
+                self.store_at(pointer, 0, header);
                 for (index, field) in fields.iter().enumerate() {
                     let value = self.var(*field);
                     self.store_at(pointer, 8 + 8 * index as u64, value);

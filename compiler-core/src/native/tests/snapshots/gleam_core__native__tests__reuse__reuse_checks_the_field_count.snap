@@ -1,0 +1,65 @@
+---
+source: compiler-core/src/native/tests/reuse.rs
+assertion_line: 186
+expression: "\nmodule t\n\nfn \"t.f\"(v0:triple*) {\n  let v1:a = v0.0 (fields/2)\n  let v2:b = v0.1 (fields/2)\n  let v3* = #0(v2, v1)\n  return v3\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2! = 3\n  let v3* = #0(v0, v1, v2)\n  let v4* = call \"t.f\"(v3)\n  return v4\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.f"(v0:triple*) {
+  let v1:a = v0.0 (fields/2)
+  let v2:b = v0.1 (fields/2)
+  let v3* = #0(v2, v1)
+  return v3
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2! = 3
+  let v3* = #0(v0, v1, v2)
+  let v4* = call "t.f"(v3)
+  return v4
+}
+----- AFTER REUSE
+module t
+
+fn "t.f"(v0:triple*) {
+  let v1:a = v0:triple*.0 (fields/2)
+  let v2:b = v0:triple*.1 (fields/2)
+  let v4 = reset v0:triple*
+  let v3* = #0@v4(v2:b, v1:a)
+  return v3*
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2! = 3
+  let v3* = #0(v0!, v1!, v2!)
+  let v4* = call "t.f"(v3*)
+  return v4*
+}
+
+----- AFTER RC
+module t
+
+fn "t.f"(v0:triple*) {
+  let v1:a = v0:triple*.0 (fields/2)
+  dup v1:a
+  let v2:b = v0:triple*.1 (fields/2)
+  dup v2:b
+  let v4 = reset v0:triple*
+  let v3* = #0@v4(v2:b, v1:a)
+  return v3*
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2! = 3
+  let v3* = #0(v0!, v1!, v2!)
+  let v4* = call "t.f"(v3*)
+  return v4*
+}

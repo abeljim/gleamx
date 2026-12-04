@@ -333,7 +333,7 @@ impl Checker<'_> {
                     Some(_) => {}
                 }
             }
-            Expr::Construct { fields, .. } => {
+            Expr::Construct { fields, .. } | Expr::Reuse { fields, .. } => {
                 if fields.is_empty() {
                     self.error("construct without fields".into());
                 }
@@ -375,6 +375,11 @@ impl Checker<'_> {
             Expr::BigInt(n) => {
                 if fixnum_value(n).is_some() {
                     self.error(format!("BigInt literal {n} in the fixnum range"));
+                }
+            }
+            Expr::Reset { object } => {
+                if !self.counted(*object) {
+                    self.error(format!("reset of the uncounted v{}", object.0));
                 }
             }
             Expr::Var(_)

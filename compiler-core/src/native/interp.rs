@@ -316,6 +316,55 @@ impl Heap {
         self.alloc_data(1, tag, Data::Fields(fields))
     }
 
+    /// `Reset`: consumes `word`, a `FIELDS` object, returning a reuse
+    /// token: the object itself with its fields dropped (and set to `Nil`)
+    /// when it is unique, else `Nil` after dropping a reference.
+    pub fn reset(&mut self, word: Word) -> Result<Word, HeapError> {
+        let object = self.object_mut(word, MemoryFault::DoubleFree)?;
+        let rc = object.rc;
+        let Data::Fields(fields) = &mut object.data else {
+            return malformed(format!("reset of {:#x}, which has no fields", word.0));
+        };
+        match rc {
+            0 => Ok(Word::NIL),
+            1 => {
+                let dropped = std::mem::replace(fields, vec![Word::NIL; fields.len()]);
+                for field in dropped {
+                    self.drop_value(field)?;
+                }
+                Ok(word)
+            }
+            _ => {
+                object.rc -= 1;
+                Ok(Word::NIL)
+            }
+        }
+    }
+
+    /// `Reuse`: constructs in the memory of `token` (consumed) when it is a
+    /// reset object with as many fields, else allocates (dropping `token`).
+    pub fn reuse(&mut self, token: Word, tag: u16, fields: Vec<Word>) -> Result<Word, HeapError> {
+        if token.is_pointer() {
+            let object = self.object_mut(token, MemoryFault::UseAfterFree)?;
+            match &object.data {
+                Data::Fields(old)
+                    if object.rc == 1
+                        && old.len() == fields.len()
+                        && old.iter().all(|field| *field == Word::NIL) =>
+                {
+                    object.tag = tag;
+                    object.data = Data::Fields(fields);
+                    return Ok(token);
+                }
+                Data::Fields(old) if old.iter().all(|field| *field == Word::NIL) => {
+                    self.drop_value(token)?
+                }
+                _ => return malformed(format!("reuse of {:#x}, which is not a token", token.0)),
+            }
+        }
+        Ok(self.construct(tag, fields))
+    }
+
     fn static_string(&mut self, string: &EcoString) -> Word {
         if let Some(word) = self.static_strings.get(string) {
             return *word;
@@ -1232,6 +1281,18 @@ impl<'p> Machine<'p, '_> {
                 let tag = u16::try_from(*tag).map_err(|_| frame.error("tag out of range"))?;
                 let fields = self.values(frame, fields)?;
                 self.heap.construct(tag, fields)
+            }
+
+            Expr::Reset { object } => {
+                let word = self.value(frame, *object)?;
+                frame.heap(self.heap.reset(word))?
+            }
+
+            Expr::Reuse { token, tag, fields } => {
+                let tag = u16::try_from(*tag).map_err(|_| frame.error("tag out of range"))?;
+                let token = self.value(frame, *token)?;
+                let fields = self.values(frame, fields)?;
+                frame.heap(self.heap.reuse(token, tag, fields))?
             }
 
             Expr::MakeClosure { code, captures } => {

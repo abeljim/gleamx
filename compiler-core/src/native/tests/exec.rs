@@ -103,6 +103,7 @@ cases!(
     patterns,
     records,
     reference_counting,
+    reuse,
     shadowing,
     strings,
     tail_calls,

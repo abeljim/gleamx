@@ -146,6 +146,7 @@ fn tokenize(text: &str) -> Vec<Token> {
                 '/' => "/",
                 '.' => ".",
                 '#' => "#",
+                '@' => "@",
                 '|' => "|",
                 ':' => ":",
                 _ => panic!("unexpected character {c:?}"),
@@ -877,7 +878,16 @@ impl Parser {
             Token::String(string) => Expr::String(string),
             Token::Punct("#") => {
                 let tag = self.int();
-                if self.at_punct("(") {
+                if self.at_punct("@") {
+                    self.position += 1;
+                    let token = self.var();
+                    self.expect("(");
+                    Expr::Reuse {
+                        token,
+                        tag,
+                        fields: self.vars_until(")"),
+                    }
+                } else if self.at_punct("(") {
                     self.position += 1;
                     Expr::Construct {
                         tag,
@@ -889,6 +899,7 @@ impl Parser {
             }
             Token::Word(word) => match word.as_str() {
                 "const" => Expr::Constant(self.string()),
+                "reset" => Expr::Reset { object: self.var() },
                 "fn" => {
                     let symbol = self.string();
                     self.expect("/");

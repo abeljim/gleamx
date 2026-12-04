@@ -1,0 +1,66 @@
+---
+source: compiler-core/src/native/tests/reuse.rs
+assertion_line: 214
+expression: "\nmodule t\n\nfn \"t.f\"(v0:pair*) {\n  let v1:a* = v0.0 (fields/2)\n  let v2:b* = v0.1 (fields/2)\n  let v3* = #0(v2, v1)\n  let v4* = #0(v1, v3)\n  return v4\n}\n\nfn \"t.main\"() {\n  let v0* = \"a\"\n  let v1* = \"b\"\n  let v2* = #0(v0, v1)\n  let v3* = call \"t.f\"(v2)\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.f"(v0:pair*) {
+  let v1:a* = v0.0 (fields/2)
+  let v2:b* = v0.1 (fields/2)
+  let v3* = #0(v2, v1)
+  let v4* = #0(v1, v3)
+  return v4
+}
+
+fn "t.main"() {
+  let v0* = "a"
+  let v1* = "b"
+  let v2* = #0(v0, v1)
+  let v3* = call "t.f"(v2)
+  return v3
+}
+----- AFTER REUSE
+module t
+
+fn "t.f"(v0:pair*) {
+  let v1:a* = v0:pair*.0 (fields/2)
+  let v2:b* = v0:pair*.1 (fields/2)
+  let v5 = reset v0:pair*
+  let v3* = #0@v5(v2:b*, v1:a*)
+  let v4* = #0(v1:a*, v3*)
+  return v4*
+}
+
+fn "t.main"() {
+  let v0* = "a"
+  let v1* = "b"
+  let v2* = #0(v0*, v1*)
+  let v3* = call "t.f"(v2*)
+  return v3*
+}
+
+----- AFTER RC
+module t
+
+fn "t.f"(v0:pair*) {
+  let v1:a* = v0:pair*.0 (fields/2)
+  dup v1:a*
+  let v2:b* = v0:pair*.1 (fields/2)
+  dup v2:b*
+  let v5 = reset v0:pair*
+  dup v1:a*
+  let v3* = #0@v5(v2:b*, v1:a*)
+  let v4* = #0(v1:a*, v3*)
+  return v4*
+}
+
+fn "t.main"() {
+  let v0* = "a"
+  let v1* = "b"
+  let v2* = #0(v0*, v1*)
+  let v3* = call "t.f"(v2*)
+  return v3*
+}

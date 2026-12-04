@@ -93,6 +93,23 @@ static gleam_value *object_values(gleam_header *header, size_t *count) {
   }
 }
 
+gleam_value gleam_rt_reset(gleam_value object) {
+  gleam_header *header = gleam_header_of(object);
+  if (header->rc != 1) {
+    if (header->rc != 0) {
+      header->rc--;
+    }
+    return GLEAM_NIL;
+  }
+  gleam_value *fields = (gleam_value *)(header + 1);
+  for (uint8_t i = 0; i < header->count; i++) {
+    gleam_value field = fields[i];
+    fields[i] = GLEAM_NIL;
+    gleam_drop(field);
+  }
+  return object;
+}
+
 void gleam_rt_free(gleam_value value) {
   /* `current` is an object whose last reference was dropped. Its children
    * whose count reaches zero are freed next: one directly (so a list is

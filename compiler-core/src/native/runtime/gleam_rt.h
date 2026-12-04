@@ -82,6 +82,12 @@ void gleam_rt_free(gleam_value value);
 /* Drops any value (immediates and static objects are left alone). */
 void gleam_rt_drop(gleam_value value);
 
+/* Perceus reuse: consumes `object`, a FIELDS object, and returns a reuse
+ * token. When `object` is unique, its fields are dropped and set to `Nil`,
+ * and the token is `object` (its memory, to be reused or freed); otherwise a
+ * reference is dropped and the token is `Nil`. */
+gleam_value gleam_rt_reset(gleam_value object);
+
 /* Structural equality (borrowed arguments). Returns a Gleam Bool. */
 gleam_value gleam_rt_eq(gleam_value a, gleam_value b);
 

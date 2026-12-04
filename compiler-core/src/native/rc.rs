@@ -311,6 +311,12 @@ impl Operands {
             ),
             Expr::Construct { fields, .. } => Operands::Consumed(fields.clone()),
             Expr::MakeClosure { captures, .. } => Operands::Consumed(captures.clone()),
+            Expr::Reset { object } => Operands::Consumed(vec![*object]),
+            Expr::Reuse { token, fields, .. } => Operands::Consumed(
+                std::iter::once(*token)
+                    .chain(fields.iter().copied())
+                    .collect(),
+            ),
             Expr::CallExternal { args, .. } | Expr::Prim { args, .. } => {
                 Operands::Borrowed(args.clone())
             }

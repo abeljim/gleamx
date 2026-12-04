@@ -332,6 +332,8 @@ pub(crate) enum RuntimeFunction {
     Alloc,
     /// `void gleam_rt_free(gleam_value object)`
     Free,
+    /// `gleam_value gleam_rt_reset(gleam_value object)`: [`nir::Expr::Reset`].
+    Reset,
     /// `gleam_value gleam_rt_eq(gleam_value, gleam_value)`
     Eq,
     /// `gleam_value gleam_rt_string_eq(gleam_value, gleam_value)`
@@ -373,6 +375,7 @@ impl RuntimeFunction {
         match self {
             RuntimeFunction::Alloc => "gleam_rt_alloc",
             RuntimeFunction::Free => "gleam_rt_free",
+            RuntimeFunction::Reset => "gleam_rt_reset",
             RuntimeFunction::Eq => "gleam_rt_eq",
             RuntimeFunction::StringEq => "gleam_rt_string_eq",
             RuntimeFunction::StringConcat => "gleam_rt_string_concat",
@@ -409,9 +412,10 @@ impl RuntimeFunction {
             | RuntimeFunction::IntDiv
             | RuntimeFunction::IntRem
             | RuntimeFunction::IntCompare => (Type::I64, vec![Type::I64, Type::I64]),
-            RuntimeFunction::IntNegate | RuntimeFunction::IntSize | RuntimeFunction::IntLow64 => {
-                (Type::I64, vec![Type::I64])
-            }
+            RuntimeFunction::IntNegate
+            | RuntimeFunction::IntSize
+            | RuntimeFunction::IntLow64
+            | RuntimeFunction::Reset => (Type::I64, vec![Type::I64]),
             RuntimeFunction::Inspect => (Type::I64, vec![Type::I64, Type::PTR]),
             RuntimeFunction::Panic => (
                 Type::VOID,

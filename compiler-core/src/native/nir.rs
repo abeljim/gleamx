@@ -368,6 +368,21 @@ pub enum Expr {
     /// Allocate a closure for the anonymous function `code`. Captures are
     /// owned.
     MakeClosure { code: Symbol, captures: Vec<Var> },
+    /// Perceus reuse (inserted by `reuse`): consume `object`, a `FIELDS`
+    /// object, and make a reuse token. When `object` is unique its fields
+    /// are dropped (and overwritten with `Nil`) and the token is the object's
+    /// memory; otherwise one reference to it is dropped and the token is
+    /// `Nil`. A token is counted like any value: dropping an unused one frees
+    /// the memory.
+    Reset { object: Var },
+    /// [`Expr::Construct`] in the memory of `token` (owned), a token from
+    /// [`Expr::Reset`], when it holds an object with as many fields, else in
+    /// newly allocated memory (freeing the token's).
+    Reuse {
+        token: Var,
+        tag: u32,
+        fields: Vec<Var>,
+    },
     /// Read field `index` of `object` (borrowed). The result is borrowed
     /// from `object`: `rc` dups it.
     Field {
@@ -967,6 +982,13 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
         Expr::MakeClosure { code, captures } => {
             write!(out, "closure \"{code}\"[{}]", vars(function, captures))
         }
+        Expr::Reset { object } => write!(out, "reset {}", DisplayVar(function, *object)),
+        Expr::Reuse { token, tag, fields } => write!(
+            out,
+            "#{tag}@{}({})",
+            DisplayVar(function, *token),
+            vars(function, fields)
+        ),
         Expr::Field {
             object,
             index,

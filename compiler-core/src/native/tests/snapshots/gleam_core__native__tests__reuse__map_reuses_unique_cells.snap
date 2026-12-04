@@ -1,0 +1,107 @@
+---
+source: compiler-core/src/native/tests/reuse.rs
+assertion_line: 47
+expression: "\nmodule t\n\nfn \"t.map\"(v0:list) {\n  switch tag v0 {\n    1 ->\n      let v1:x = v0.0 (fields/2)\n      let v2:rest = v0.1 (fields/2)\n      let v3* = #0(v1)\n      let v4 = call \"t.map\"(v2)\n      let v5 = #1(v3, v4)\n      return v5\n    _ ->\n      let v6 = #0\n      return v6\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2 = #0\n  let v3 = #1(v1, v2)\n  let v4 = #1(v0, v3)\n  let v5 = call \"t.map\"(v4)\n  let v6 = #1(v1, v2)\n  let v7 = #1(v0, v6)\n  let v8 = call \"t.map\"(v7)\n  let v9* = #0(v5, v8, v7)\n  return v9\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.map"(v0:list) {
+  switch tag v0 {
+    1 ->
+      let v1:x = v0.0 (fields/2)
+      let v2:rest = v0.1 (fields/2)
+      let v3* = #0(v1)
+      let v4 = call "t.map"(v2)
+      let v5 = #1(v3, v4)
+      return v5
+    _ ->
+      let v6 = #0
+      return v6
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2 = #0
+  let v3 = #1(v1, v2)
+  let v4 = #1(v0, v3)
+  let v5 = call "t.map"(v4)
+  let v6 = #1(v1, v2)
+  let v7 = #1(v0, v6)
+  let v8 = call "t.map"(v7)
+  let v9* = #0(v5, v8, v7)
+  return v9
+}
+----- AFTER REUSE
+module t
+
+fn "t.map"(v0:list) {
+  switch tag v0:list {
+    1 ->
+      let v1:x = v0:list.0 (fields/2)
+      let v2:rest = v0:list.1 (fields/2)
+      let v7 = reset v0:list
+      let v3* = #0(v1:x)
+      let v4 = call "t.map"(v2:rest)
+      let v5 = #1@v7(v3*, v4)
+      return v5
+    _ ->
+      let v6 = #0
+      return v6
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2 = #0
+  let v3 = #1(v1!, v2)
+  let v4 = #1(v0!, v3)
+  let v5 = call "t.map"(v4)
+  let v6 = #1(v1!, v2)
+  let v7 = #1(v0!, v6)
+  let v8 = call "t.map"(v7)
+  let v9* = #0(v5, v8, v7)
+  return v9*
+}
+
+----- AFTER RC
+module t
+
+fn "t.map"(v0:list) {
+  switch tag v0:list {
+    1 ->
+      let v1:x = v0:list.0 (fields/2)
+      dup v1:x
+      let v2:rest = v0:list.1 (fields/2)
+      dup v2:rest
+      let v7 = reset v0:list
+      let v3* = #0(v1:x)
+      let v4 = call "t.map"(v2:rest)
+      let v5 = #1@v7(v3*, v4)
+      return v5
+    _ ->
+      drop v0:list
+      let v6 = #0
+      return v6
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2 = #0
+  dup v2
+  let v3 = #1(v1!, v2)
+  let v4 = #1(v0!, v3)
+  let v5 = call "t.map"(v4)
+  let v6 = #1(v1!, v2)
+  let v7 = #1(v0!, v6)
+  dup v7
+  let v8 = call "t.map"(v7)
+  let v9* = #0(v5, v8, v7)
+  return v9*
+}

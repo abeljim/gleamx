@@ -1,0 +1,90 @@
+---
+source: compiler-core/src/native/tests/reuse.rs
+assertion_line: 149
+expression: "\nmodule t\n\nfn \"t.f\"(v0:pair*, v1:flag!) {\n  let v2:a = v0.0 (fields/2)\n  join j0(v3:x) {\n    let v4:b = v0.1 (fields/2)\n    let v5* = #0(v3, v4)\n    return v5\n  }\n  if v1 {\n    let v6* = #0(v2, v2)\n    jump j0(v6)\n  } else {\n    jump j0(v2)\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2* = #0(v0, v1)\n  let v3! = #1\n  let v4 = call \"t.f\"(v2, v3)\n  return v4\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0.0 (fields/2)
+  join j0(v3:x) {
+    let v4:b = v0.1 (fields/2)
+    let v5* = #0(v3, v4)
+    return v5
+  }
+  if v1 {
+    let v6* = #0(v2, v2)
+    jump j0(v6)
+  } else {
+    jump j0(v2)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0, v1)
+  let v3! = #1
+  let v4 = call "t.f"(v2, v3)
+  return v4
+}
+----- AFTER REUSE
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0:pair*.0 (fields/2)
+  join j0(v3:x) {
+    let v4:b = v0:pair*.1 (fields/2)
+    let v7 = reset v0:pair*
+    let v5* = #0@v7(v3:x, v4:b)
+    return v5*
+  }
+  if v1:flag! {
+    let v6* = #0(v2:a, v2:a)
+    jump j0(v6*)
+  } else {
+    jump j0(v2:a)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0!, v1!)
+  let v3! = #1
+  let v4 = call "t.f"(v2*, v3!)
+  return v4
+}
+
+----- AFTER RC
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0:pair*.0 (fields/2)
+  dup v2:a
+  join j0(v3:x) {
+    let v4:b = v0:pair*.1 (fields/2)
+    dup v4:b
+    let v7 = reset v0:pair*
+    let v5* = #0@v7(v3:x, v4:b)
+    return v5*
+  }
+  if v1:flag! {
+    dup v2:a
+    let v6* = #0(v2:a, v2:a)
+    jump j0(v6*)
+  } else {
+    jump j0(v2:a)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0!, v1!)
+  let v3! = #1
+  let v4 = call "t.f"(v2*, v3!)
+  return v4
+}

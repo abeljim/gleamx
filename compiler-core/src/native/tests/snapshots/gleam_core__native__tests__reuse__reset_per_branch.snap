@@ -1,0 +1,96 @@
+---
+source: compiler-core/src/native/tests/reuse.rs
+assertion_line: 88
+expression: "\nmodule t\n\nfn \"t.f\"(v0:pair*, v1:flag!) {\n  let v2:a = v0.0 (fields/2)\n  if v1 {\n    let v3* = #0(v2, v2)\n    return v3\n  } else {\n    let v4:b = v0.1 (fields/2)\n    let v5* = #0(v0, v4)\n    let v6* = #0(v5, v2)\n    return v6\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2* = #0(v0, v1)\n  let v3! = #1\n  let v4 = call \"t.f\"(v2, v3)\n  let v5* = #0(v0, v1)\n  let v6! = #0\n  let v7 = call \"t.f\"(v5, v6)\n  let v8* = #0(v4, v7)\n  return v8\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0.0 (fields/2)
+  if v1 {
+    let v3* = #0(v2, v2)
+    return v3
+  } else {
+    let v4:b = v0.1 (fields/2)
+    let v5* = #0(v0, v4)
+    let v6* = #0(v5, v2)
+    return v6
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0, v1)
+  let v3! = #1
+  let v4 = call "t.f"(v2, v3)
+  let v5* = #0(v0, v1)
+  let v6! = #0
+  let v7 = call "t.f"(v5, v6)
+  let v8* = #0(v4, v7)
+  return v8
+}
+----- AFTER REUSE
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0:pair*.0 (fields/2)
+  if v1:flag! {
+    let v7 = reset v0:pair*
+    let v3* = #0@v7(v2:a, v2:a)
+    return v3*
+  } else {
+    let v4:b = v0:pair*.1 (fields/2)
+    let v5* = #0(v0:pair*, v4:b)
+    let v6* = #0(v5*, v2:a)
+    return v6*
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0!, v1!)
+  let v3! = #1
+  let v4 = call "t.f"(v2*, v3!)
+  let v5* = #0(v0!, v1!)
+  let v6! = #0
+  let v7 = call "t.f"(v5*, v6!)
+  let v8* = #0(v4, v7)
+  return v8*
+}
+
+----- AFTER RC
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0:pair*.0 (fields/2)
+  dup v2:a
+  if v1:flag! {
+    let v7 = reset v0:pair*
+    dup v2:a
+    let v3* = #0@v7(v2:a, v2:a)
+    return v3*
+  } else {
+    let v4:b = v0:pair*.1 (fields/2)
+    dup v4:b
+    let v5* = #0(v0:pair*, v4:b)
+    let v6* = #0(v5*, v2:a)
+    return v6*
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0!, v1!)
+  let v3! = #1
+  let v4 = call "t.f"(v2*, v3!)
+  let v5* = #0(v0!, v1!)
+  let v6! = #0
+  let v7 = call "t.f"(v5*, v6!)
+  let v8* = #0(v4, v7)
+  return v8*
+}
