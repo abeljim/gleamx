@@ -92,6 +92,7 @@ cases!(
     let_assert_fails,
     let_assert_message,
     long_lists,
+    long_lists_mapped,
     main_returns_value,
     modules,
     panic_default,

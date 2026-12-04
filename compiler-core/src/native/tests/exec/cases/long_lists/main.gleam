@@ -71,20 +71,13 @@ pub fn main() -> Nil {
   println(int(sum(million, 0)))
   let reversed = reverse(million, [])
   println(ints(take(reversed, 5)))
-  let doubled = map(million, fn(x) { x * 2 })
-  println(int(sum(doubled, 0)))
-  let evens = filter(million, fn(x) { x % 2 == 0 }, [])
-  println(int(length(evens, 0)))
-  let assert Ok(last_even) = last(evens)
-  println(int(last_even))
+  let assert Ok(last) = last(million)
+  println(int(last))
   // A million element list compared with itself and a copy.
   println(bool(million == million) <> " " <> bool(million == reverse(reversed, [])))
-  println(bool(million == doubled))
+  println(bool(million == [0, ..million]))
   // Lists of lists.
   let nested = map(take(million, 1000), fn(n) { range(1, n % 10, []) })
   println(int(length(nested, 0)))
   println(ints(map(take(nested, 4), fn(l) { length(l, 0) })))
-  // Dropping a long list of boxed values.
-  let strings = map(million, fn(_) { "s" <> "!" })
-  println(int(length(strings, 0)))
 }

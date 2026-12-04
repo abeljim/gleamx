@@ -1172,8 +1172,13 @@ impl<'p> Machine<'p, '_> {
             }
             PrimOp::Eq => bool_result(heap.equal(arg(0)?, arg(1)?)?),
             PrimOp::StringConcat => {
-                let mut string = heap.read_string(arg(0)?)?.clone();
-                string.push_str(heap.read_string(arg(1)?)?);
+                // Through a `String`: copying an `EcoString` on write is
+                // slow in debug builds.
+                let (left, right) = (heap.read_string(arg(0)?)?, heap.read_string(arg(1)?)?);
+                let mut string = String::with_capacity(left.len() + right.len());
+                string.push_str(left);
+                string.push_str(right);
+                let string = EcoString::from(string);
                 Ok(Some(heap.alloc_data(1, 0, Data::String(string))))
             }
         }
