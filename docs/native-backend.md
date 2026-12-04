@@ -76,6 +76,7 @@ typedef struct {
 | `STRING` = 3 | `uint64_t byte_length`, the bytes, a NUL byte (not counted) |
 | `BITS` = 4 | `uint64_t bit_length`, `const uint8_t *data`, then the bytes, or for a slice (`count` 1) the `BITS` object holding them; see [Bit arrays](#bit-arrays) |
 | `INT` = 5 | `uint64_t` limb count n, then n `uint64_t` limbs of the magnitude, least significant first; `tag` 1 when negative; see [Ints](#ints) |
+| `DICT` = 6 | a node of a `Dict`'s trie; see [Dicts](#dicts) |
 
 Fields start at offset 8: field `i` of a `FIELDS` object is at `8 + 8 * i`,
 and capture `i` of a closure at `16 + 8 * i`. An object has at most 255 value
@@ -263,53 +264,6 @@ C externals read bit arrays with `gleam_bits_length`, `gleam_bits_byte`,
 `gleam_bits_data` and `gleam_bits_offset`, and build them with
 `gleam_bits_new`, or `gleam_bits_alloc` then `gleam_bits_bytes` (`gleam_rt.h`).
 
-## Standard library: Ints, Floats and bit arrays
-
-`native/gleam_stdlib` implements `gleam/int`, `gleam/float` and
-`gleam/bit_array` in `gleam_stdlib_number.c` and `gleam_stdlib_bit_array.c`,
-with the Erlang target's semantics; the Int algorithms are in the runtime
-(`gleam_rt_int.c`, declared under "Ints: bitwise operations, bases and
-Floats" in `gleam_rt.h`) for generated code to use too:
-
-- `gleam_rt_int_and`, `_or`, `_xor`, `_not`: Erlang's `band`, `bor`, `bxor`,
-  `bnot`, on the infinitely sign extended two's complement (fixnums are
-  handled on the words). `gleam_rt_int_shift_left`/`_right` take an
-  `int64_t`; a shift right rounds towards negative infinity, and a negative
-  shift shifts the other way.
-- `gleam_rt_int_to_base_string` (uppercase digits, like
-  `integer_to_binary/2`; linear for powers of two, else repeated division by
-  the largest power of the base in a limb) and
-  `gleam_rt_int_from_base_string` (either case, an optional sign).
-- `gleam_rt_int_to_double` is Erlang's `float/1`, including its rounding:
-  Horner's rule on the 64-bit limbs, which is not always the nearest double
-  above 2^64 (`float((2^53 + 1) * 2^64 + 1)` is 1.661534994731145e35, one
-  unit in the last place below the nearest). `gleam_rt_int_from_double` is
-  `trunc/1`, exact for any finite Float.
-- `gleam_rt_float_to_string` is the `string.inspect` printing (`float_to_binary(X, [short])`).
-
-`float.parse` accepts what `binary_to_float` accepts: a sign, digits, `.`
-(or `,`, as Erlang does), digits, and an optional exponent; the text ends at
-its first NUL byte (Erlang reads it as a C string); values beyond the finite
-doubles are errors, tiny ones underflow. `float.random` uses xoshiro256**
-seeded from `/dev/urandom`.
-
-`bit_array.slice` takes constant time (`gleam_rt_bits_slice`), and
-`bit_array.from_string` too: a string over 64 bytes becomes a slice object
-whose owner is the `STRING` (whose bytes are laid out like a flat bit
-array's), so the owner of a slice is a `BITS` or a `STRING` object.
-`bit_array.to_string` copies the bytes, unless they are a whole string from
-`from_string`.
-
-Differences from Erlang, where Erlang raises an exception:
-
-- `int.to_float` (and `float.to_precision`) of an Int beyond the finite
-  doubles panics (Erlang: `badarg`).
-- `int.bitwise_shift_left` of a non-zero Int by more than 2^32 bits panics
-  ("system limit"); Erlang's limit is lower (Ints of 4194240 bits).
-- `float.power` and `float.exponential` overflow to `Infinity`, like native
-  Float arithmetic (Erlang: `badarith`); `float.truncate`, `round`, and
-  `to_precision` of an infinite Float panic.
-
 ## Functions and calls
 
 - A Gleam function `f` in module `a/b` is the LLVM function `"a/b.f"`, with
@@ -361,6 +315,7 @@ At an inspection site lowering builds a `nir::TypeDesc` from the value's type
 and emits `Expr::Inspect { value, type_ }` (the value is borrowed, the result
 is an owned `String`). The descriptor is a tree: `Int`, `Float`, `String`,
 `BitArray`, `UtfCodepoint`, `Bool`, `Nil`, `List(e)`, `Result(o, e)`,
+`Dict(k, v)` (the type `Dict` of `gleam/dict`, see [Dicts](#dicts)),
 `#(a, b, ..)`, `fn/arity`, `Custom(symbol, args)` and `Unknown` for type
 variables. A custom type is not expanded in the tree: `Custom` names the
 type's `nir::CustomTypeDesc`, applied to the descriptors of its type
@@ -417,6 +372,9 @@ The format is the Erlang target's (`compiler-core/templates/echo.erl`):
 - Bit arrays as `<<1, 2, 3:size(4)>>`, except that a byte-aligned bit array
   holding valid UTF-8 prints as a string, as on Erlang (`<<104, 105>>` is
   `"hi"`, `<<>>` is `""`).
+- Dicts as `dict.from_list([#(k, v), ..])`, the entries sorted by key
+  (`gleam_rt_compare`), which is how Erlang prints a map of at most 32 keys
+  of one type. Erlang prints a larger map in its internal order.
 
 `echo value as message` writes `\x1b[90m<path>:<line>\x1b[39m <message>\n<value>\n`
 to stderr, where `<path>` is the module's source file relative to its
@@ -457,44 +415,6 @@ A function that has neither a Gleam body nor a native external is left out
 of the native build, as on JavaScript. The type checker only allows that for
 private functions that only code unable to run on native uses, such as the
 Gleam body of a function that has a native external.
-
-## Standard library: strings
-
-`native/gleam_stdlib` implements `gleam/string`, `gleam/string_tree`,
-`gleam/uri`'s helpers and `gleam/io` in `src/gleam_stdlib_string.c` and
-`src/gleam_stdlib.c`, following the Erlang target (OTP's `string` module on
-binaries, `uri_string:dissect_query`, gleam_stdlib.erl). Code units are bytes.
-
-- Unicode (`src/gleam_stdlib_unicode.c`): grapheme clusters and case mapping
-  follow OTP 28's `unicode_util` (Unicode 16.0.0), with tables generated by
-  `tools/gen_unicode_tables.py` into `src/gleam_stdlib_unicode_tables.h`.
-  Like OTP, rule GB9c (Indic conjuncts) takes its consonants and linkers from
-  Indic_Syllabic_Category Consonant and Virama in every script, rather than
-  from UAX #29's Indic_Conjunct_Break, and lets any extending character
-  come between linker and consonant. Case mapping is per code point with the
-  unconditional SpecialCasing mappings (`"ß"` uppercases to `"SS"`, no final
-  sigma). Both were checked against `erl` for every code point and millions
-  of random sequences.
-- A pattern matches (`split`, `crop`, `contains`, `replace`) where its bytes
-  occur and its last code point is a whole grapheme cluster there, like
-  `string:find`/`split`: `"e"` is not found in `"e\u{301}"`, nor `"\r"` in
-  `"\r\n"`, but `"\n"` is.
-- A `StringTree` is a `String` or a list of `StringTree`s, like Erlang's
-  iodata: `from_string`, `from_strings` and `concat` are the identity and
-  `append` is O(1); `to_string` walks the tree with an explicit stack.
-  `split` keeps the parts of several strings as a list of the parts, as
-  Erlang does, so `==` on its results behaves as on Erlang in the usual
-  cases; `is_equal` and `is_empty` compare contents (native externals).
-
-Differences from Erlang: `string_tree.split` on a tree of several strings
-finds what `string.split` finds in its content (OTP's iodata path skips a
-whole grapheme cluster after a failed candidate, so it can miss matches of
-patterns starting inside a cluster); `uri.parse_query` returns `Error(Nil)`
-for an unterminated or invalid `&#N;` reference, where Erlang raises.
-Functions returning the rest of a string (`pop_grapheme`, the URI parser's
-`pop_codeunit`) copy it, as there are no string slices yet, so `uri.parse`
-is quadratic in the length of the URI; `to_graphemes` is a native external
-to stay linear.
 
 ## Panics
 
@@ -539,6 +459,163 @@ target-specific code. Its whole test suite runs natively with
 `gleam test --target native`, through its vendored gleeunit (whose `main`
 has a native external using `gleam_rt_tests` and `gleam_rt_catch_panic`).
 Packages use it as a path dependency (`native/README.md`).
+
+### Ints, Floats and bit arrays
+
+`native/gleam_stdlib` implements `gleam/int`, `gleam/float` and
+`gleam/bit_array` in `gleam_stdlib_number.c` and `gleam_stdlib_bit_array.c`,
+with the Erlang target's semantics; the Int algorithms are in the runtime
+(`gleam_rt_int.c`, declared under "Ints: bitwise operations, bases and
+Floats" in `gleam_rt.h`) for generated code to use too:
+
+- `gleam_rt_int_and`, `_or`, `_xor`, `_not`: Erlang's `band`, `bor`, `bxor`,
+  `bnot`, on the infinitely sign extended two's complement (fixnums are
+  handled on the words). `gleam_rt_int_shift_left`/`_right` take an
+  `int64_t`; a shift right rounds towards negative infinity, and a negative
+  shift shifts the other way.
+- `gleam_rt_int_to_base_string` (uppercase digits, like
+  `integer_to_binary/2`; linear for powers of two, else repeated division by
+  the largest power of the base in a limb) and
+  `gleam_rt_int_from_base_string` (either case, an optional sign).
+- `gleam_rt_int_to_double` is Erlang's `float/1`, including its rounding:
+  Horner's rule on the 64-bit limbs, which is not always the nearest double
+  above 2^64 (`float((2^53 + 1) * 2^64 + 1)` is 1.661534994731145e35, one
+  unit in the last place below the nearest). `gleam_rt_int_from_double` is
+  `trunc/1`, exact for any finite Float.
+- `gleam_rt_float_to_string` is the `string.inspect` printing (`float_to_binary(X, [short])`).
+
+`float.parse` accepts what `binary_to_float` accepts: a sign, digits, `.`
+(or `,`, as Erlang does), digits, and an optional exponent; the text ends at
+its first NUL byte (Erlang reads it as a C string); values beyond the finite
+doubles are errors, tiny ones underflow. `float.random` uses xoshiro256**
+seeded from `/dev/urandom`.
+
+`bit_array.slice` takes constant time (`gleam_rt_bits_slice`), and
+`bit_array.from_string` too: a string over 64 bytes becomes a slice object
+whose owner is the `STRING` (whose bytes are laid out like a flat bit
+array's), so the owner of a slice is a `BITS` or a `STRING` object.
+`bit_array.to_string` copies the bytes, unless they are a whole string from
+`from_string`.
+
+Differences from Erlang, where Erlang raises an exception:
+
+- `int.to_float` (and `float.to_precision`) of an Int beyond the finite
+  doubles panics (Erlang: `badarg`).
+- `int.bitwise_shift_left` of a non-zero Int by more than 2^32 bits panics
+  ("system limit"); Erlang's limit is lower (Ints of 4194240 bits).
+- `float.power` and `float.exponential` overflow to `Infinity`, like native
+  Float arithmetic (Erlang: `badarith`); `float.truncate`, `round`, and
+  `to_precision` of an infinite Float panic.
+
+### Strings
+
+`native/gleam_stdlib` implements `gleam/string`, `gleam/string_tree`,
+`gleam/uri`'s helpers and `gleam/io` in `src/gleam_stdlib_string.c` and
+`src/gleam_stdlib.c`, following the Erlang target (OTP's `string` module on
+binaries, `uri_string:dissect_query`, gleam_stdlib.erl). Code units are bytes.
+
+- Unicode (`src/gleam_stdlib_unicode.c`): grapheme clusters and case mapping
+  follow OTP 28's `unicode_util` (Unicode 16.0.0), with tables generated by
+  `tools/gen_unicode_tables.py` into `src/gleam_stdlib_unicode_tables.h`.
+  Like OTP, rule GB9c (Indic conjuncts) takes its consonants and linkers from
+  Indic_Syllabic_Category Consonant and Virama in every script, rather than
+  from UAX #29's Indic_Conjunct_Break, and lets any extending character
+  come between linker and consonant. Case mapping is per code point with the
+  unconditional SpecialCasing mappings (`"ß"` uppercases to `"SS"`, no final
+  sigma). Both were checked against `erl` for every code point and millions
+  of random sequences.
+- A pattern matches (`split`, `crop`, `contains`, `replace`) where its bytes
+  occur and its last code point is a whole grapheme cluster there, like
+  `string:find`/`split`: `"e"` is not found in `"e\u{301}"`, nor `"\r"` in
+  `"\r\n"`, but `"\n"` is.
+- A `StringTree` is a `String` or a list of `StringTree`s, like Erlang's
+  iodata: `from_string`, `from_strings` and `concat` are the identity and
+  `append` is O(1); `to_string` walks the tree with an explicit stack.
+  `split` keeps the parts of several strings as a list of the parts, as
+  Erlang does, so `==` on its results behaves as on Erlang in the usual
+  cases; `is_equal` and `is_empty` compare contents (native externals).
+
+Differences from Erlang: `string_tree.split` on a tree of several strings
+finds what `string.split` finds in its content (OTP's iodata path skips a
+whole grapheme cluster after a failed candidate, so it can miss matches of
+patterns starting inside a cluster); `uri.parse_query` returns `Error(Nil)`
+for an unterminated or invalid `&#N;` reference, where Erlang raises.
+Functions returning the rest of a string (`pop_grapheme`, the URI parser's
+`pop_codeunit`) copy it, as there are no string slices yet, so `uri.parse`
+is quadratic in the length of the URI; `to_graphemes` is a native external
+to stay linear.
+
+### Dicts
+
+`gleam/dict.Dict` is built into the runtime, like maps are on the BEAM
+(`runtime/gleam_rt_dict.c`, API in `gleam_rt.h`). A dict is a persistent
+CHAMP trie (a compressed hash array mapped prefix tree) whose nodes are
+`DICT` objects:
+
+```text
+offset 0   header: tag 0 (bitmap node) or 1 (collision node);
+           count = the number of value words of a bitmap node, 0 otherwise
+offset 8   uint64_t size: the number of entries under the node
+offset 16  uint32_t datamap, uint32_t nodemap (bitmap nodes)
+offset 24  the value words: the entries (key, value) in the order of their
+           datamap bits, then the child nodes in the order of their nodemap
+           bits; a collision node holds `size` entries
+```
+
+A bitmap node at depth d places a key by bits 5d to 5d + 4 of its 64-bit
+hash: as an entry when no other key under the node has those bits, else in
+a child node. The 13 levels use all 64 bits, so keys with equal hashes end
+up together in a collision node at depth 13. A node other than the root has
+at least two entries (deleting moves a last entry up into the parent), so
+the trie of a set of keys does not depend on the insertion order. Children
+are counted references in value words: freeing walks them like fields, and
+an update copies the nodes on the path to the entry it changes and shares
+the rest with the old version. The dict is its root node; the empty dict is
+a static node. C externals borrow their arguments, so they cannot know a
+dict is unshared: every update copies its path, and the standard library's
+"transient" dicts are ordinary dicts.
+
+Keys are compared with `gleam_rt_eq` and hashed with `gleam_rt_hash`, which
+agrees with it: Ints are canonical, `0.0` and `-0.0` hash alike (they are
+equal), a bit array hashes its bits whatever its representation, and a
+dict hashes the sum of its entries' hashes. Two dicts are equal when they
+have the same size and every key of one has an equal value in the other.
+
+A dict of at most 32 entries iterates (`fold`, `to_list`, `keys`, `values`,
+decoding) in key order, like an Erlang map of at most 32 keys, whose
+entries are sorted; a larger one iterates in the order of its trie, which
+only depends on its keys. The order is `gleam_rt_compare`, a total order
+of values that follows Erlang's term order for values of the same type:
+Ints and Floats numerically, Strings and bit arrays bytewise, tuples and
+records by size then fields, lists element-wise. It differs where the
+representation does: constructors without fields are ordered by tag
+(Erlang orders atoms by name, but `False` is before `True` either way), and
+dicts by size then hash.
+
+### Dynamic
+
+A `Dynamic` is a value's word, so `gleam/dynamic` and `gleam/dynamic/decode`
+(`gleam_stdlib_dynamic.c`) tell types apart by representation only, as
+closely to the Erlang target as that allows:
+
+- An immediate is an `Int`: `classify` says `"Int"`, and `decode.int`
+  accepts it. `True` is the word of `1` and `False`, `Nil` and `[]` that of
+  `0`, so `decode.bool` accepts exactly `0` and `1` (`dynamic.int(1)`
+  decodes as `True`), `decode.list` accepts `0` as `[]`, and
+  `dynamic.classify(dynamic.bool(True))` is `"Int"` (Erlang: `"Bool"`).
+- `dynamic.nil()` is a static object of its own (a `FIELDS` object without
+  fields, which no Gleam value is) that prints as `Nil` and is the only
+  value `decode.optional` treats as absent, so `0`, `False` and `[]` are not
+  taken for `nil`.
+- A `FIELDS` object of tag 1 with two fields is a list cell; any other is a
+  tuple (`"Array"`): `dynamic.array` builds one (at most 255 elements; an
+  empty one is `#()`, the word of `0`), and `decode.at([i], ..)` indexes its
+  fields. A record is a tuple of its fields, where on Erlang it is a tuple
+  starting with the constructor's atom, so indexes differ by one.
+- Strings and byte-aligned bit arrays are both binaries on Erlang:
+  `decode.string` accepts a bit array holding UTF-8 (copying it into a
+  `String`), `decode.bit_array` accepts a `String` (copying its bytes), and
+  `classify` says `"String"` for a byte-aligned bit array.
 
 ## Tests
 

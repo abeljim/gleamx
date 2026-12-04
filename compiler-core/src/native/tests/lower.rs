@@ -938,6 +938,27 @@ pub fn main(tree: Tree(Pair(Int, b)), r: Result(#(Float, fn(Int) -> Bool), b)) {
 }
 
 #[test]
+fn dict_type_descriptor() {
+    // `gleam/dict.Dict` is the runtime's dict: a descriptor of its own, also
+    // in the fields of custom types.
+    assert_nir!(
+        ("gleam/dict", "pub type Dict(k, v)"),
+        r#"
+import gleam/dict.{type Dict}
+
+pub type Index(a) {
+  Index(Dict(String, List(a)))
+}
+
+pub fn main(d: Dict(Bool, Index(Int)), e: Dict(a, Float)) {
+  echo d
+  echo e
+}
+"#
+    );
+}
+
+#[test]
 fn string_inspect_is_an_intrinsic() {
     assert_nir!(
         (

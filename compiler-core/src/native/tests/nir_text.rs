@@ -387,6 +387,12 @@ impl Parser {
                     let error = args.remove(1);
                     TypeDesc::Result(Box::new(args.remove(0)), Box::new(error))
                 }
+                "Dict" => {
+                    let mut args = self.type_descs();
+                    assert_eq!(args.len(), 2, "Dict takes two arguments");
+                    let value = args.remove(1);
+                    TypeDesc::Dict(Box::new(args.remove(0)), Box::new(value))
+                }
                 "fn" => {
                     self.expect("/");
                     TypeDesc::Fn { arity: self.int() }

@@ -47,7 +47,8 @@ enum {
   GLEAM_KIND_FLOAT = 2,   /* double */
   GLEAM_KIND_STRING = 3,  /* uint64_t byte length, bytes, NUL */
   GLEAM_KIND_BITS = 4,    /* bit length, data pointer, bytes or owner (below) */
-  GLEAM_KIND_INT = 5      /* an Int outside the fixnum range (below) */
+  GLEAM_KIND_INT = 5,     /* an Int outside the fixnum range (below) */
+  GLEAM_KIND_DICT = 6     /* a node of a Dict's trie (see "Dicts" below) */
 };
 
 /* The most fields an object can have. */
@@ -195,8 +196,9 @@ enum {
   GLEAM_TYPE_TUPLE = 10,  /* count elements, args */
   GLEAM_TYPE_FN = 11,     /* count: the arity */
   GLEAM_TYPE_CUSTOM = 12, /* custom, applied to count args */
-  GLEAM_TYPE_PARAM = 13   /* count: the index of a parameter of the custom
+  GLEAM_TYPE_PARAM = 13,  /* count: the index of a parameter of the custom
                              type whose constructor field this describes */
+  GLEAM_TYPE_DICT = 14    /* gleam/dict.Dict: args[0], args[1]: keys and values */
 };
 
 typedef struct gleam_type_desc gleam_type_desc;
@@ -206,7 +208,7 @@ struct gleam_type_desc {
   uint64_t kind; /* GLEAM_TYPE_* */
   uint64_t count;
   const gleam_custom_type_desc *custom; /* GLEAM_TYPE_CUSTOM, else NULL */
-  const gleam_type_desc *const *args;   /* count (LIST: 1, RESULT: 2) or NULL */
+  const gleam_type_desc *const *args;   /* count (LIST: 1, RESULT, DICT: 2) or NULL */
 };
 
 typedef struct {
@@ -607,6 +609,89 @@ static inline gleam_value gleam_error(gleam_value value) {
   gleam_value result = gleam_object_new(1, 1);
   gleam_set_field(result, 0, value);
   return result;
+}
+
+/* --- Dicts, hashing and ordering (gleam_rt_dict.c) --------------------- */
+
+/* A `Dict` is a persistent hash array mapped trie (CHAMP) of DICT objects,
+ * built into the runtime like maps are on the BEAM. See "Dicts" in
+ * docs/native-backend.md. Keys are compared with `gleam_rt_eq` and hashed
+ * with `gleam_rt_hash`. Every operation leaves its dict unchanged: an
+ * update copies the path to the changed entry and shares the rest. */
+
+/* The empty dict (a static object; owned result). */
+gleam_value gleam_rt_dict_new(void);
+
+/* The number of entries of a dict (borrowed). */
+uint64_t gleam_rt_dict_size(gleam_value dict);
+
+/* The value of `key` in `dict` (both borrowed), borrowed from the dict, or 0
+ * (not a valid word) when the dict has no such key. */
+gleam_value gleam_rt_dict_get(gleam_value dict, gleam_value key);
+
+/* `dict` (borrowed) with `key` mapped to `value` (both owned, moved in): an
+ * owned dict. When the dict already has the key, the dict keeps its key and
+ * the new one is dropped. */
+gleam_value gleam_rt_dict_insert(gleam_value dict, gleam_value key, gleam_value value);
+
+/* `dict` without `key` (both borrowed): an owned dict. */
+gleam_value gleam_rt_dict_delete(gleam_value dict, gleam_value key);
+
+/* A dict with the keys of `dict` (borrowed), each mapped to
+ * `map(context, key, value)` (key and value borrowed, owned result). */
+gleam_value gleam_rt_dict_map_values(gleam_value dict,
+                                     gleam_value (*map)(void *context, gleam_value key,
+                                                        gleam_value value),
+                                     void *context);
+
+/* Iteration. A dict of at most GLEAM_DICT_SORTED_MAX entries is iterated in
+ * the order of its keys (`gleam_rt_compare`), like an Erlang map of at most
+ * 32 keys; a larger one in the order of its trie. Either way the order only
+ * depends on the dict's entries.
+ *
+ *   gleam_dict_iter iter;
+ *   gleam_value key, value;
+ *   gleam_rt_dict_iter_start(&iter, dict);
+ *   while (gleam_rt_dict_iter_next(&iter, &key, &value)) { ... }
+ *
+ * The keys and values are borrowed from the dict, which must outlive the
+ * iteration. */
+#define GLEAM_DICT_SORTED_MAX 32
+#define GLEAM_DICT_MAX_DEPTH 14 /* 13 levels of 5 hash bits, then collisions */
+typedef struct {
+  uint32_t sorted_count; /* entries in `sorted` (0 for a trie walk) */
+  uint32_t sorted_next;
+  int depth; /* the current node of the trie walk, -1 when done */
+  gleam_value sorted[2 * GLEAM_DICT_SORTED_MAX]; /* key, value, key, ... */
+  gleam_value nodes[GLEAM_DICT_MAX_DEPTH];
+  uint32_t positions[GLEAM_DICT_MAX_DEPTH];
+} gleam_dict_iter;
+void gleam_rt_dict_iter_start(gleam_dict_iter *iter, gleam_value dict);
+int gleam_rt_dict_iter_next(gleam_dict_iter *iter, gleam_value *key, gleam_value *value);
+
+/* A hash of any value (borrowed), consistent with `gleam_rt_eq`: equal
+ * values have equal hashes. */
+uint64_t gleam_rt_hash(gleam_value value);
+
+/* A total order of values (borrowed): -1, 0 or 1 as `a` is before, equal to
+ * or after `b`. Equal values are 0. For values of the same type it follows
+ * Erlang's term order: Ints and Floats numerically, Strings and bit arrays
+ * bytewise, tuples and records by size then fields, lists element-wise. */
+int gleam_rt_compare(gleam_value a, gleam_value b);
+
+static inline int gleam_is_dict(gleam_value value) {
+  return !gleam_is_immediate(value) && gleam_header_of(value)->kind == GLEAM_KIND_DICT;
+}
+
+/* `dynamic.nil()`: the value Erlang's `nil` atom stands for in `Dynamic`
+ * data. Gleam's `Nil` is the immediate 1, which is also `0`, `False` and
+ * `[]`, so Dynamic data uses this distinct static object instead: a FIELDS
+ * object without fields, which no Gleam value is. It prints as `Nil`. */
+extern const gleam_header gleam_rt_dynamic_nil;
+static inline gleam_value gleam_dynamic_nil(void) { return gleam_from_pointer(&gleam_rt_dynamic_nil); }
+static inline int gleam_is_dynamic_nil(gleam_value value) {
+  return !gleam_is_immediate(value) && gleam_header_of(value)->kind == GLEAM_KIND_FIELDS &&
+         gleam_header_of(value)->count == 0;
 }
 
 #ifdef __cplusplus

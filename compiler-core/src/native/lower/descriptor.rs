@@ -98,9 +98,16 @@ fn type_desc(type_: &Arc<Type>, parameters: &[u64]) -> TypeDesc {
             name,
             arguments: args,
             ..
-        } => TypeDesc::Custom {
-            symbol: custom_type_symbol(module, name),
-            args: descs(args),
+        } => match args.as_slice() {
+            // The runtime's dicts (see "Dicts" in the design document).
+            [key, value] if module == "gleam/dict" && name == "Dict" => TypeDesc::Dict(
+                Box::new(type_desc(key, parameters)),
+                Box::new(type_desc(value, parameters)),
+            ),
+            _ => TypeDesc::Custom {
+                symbol: custom_type_symbol(module, name),
+                args: descs(args),
+            },
         },
         Type::Tuple { elements } => TypeDesc::Tuple(descs(elements)),
         Type::Fn { arguments, .. } => TypeDesc::Fn {

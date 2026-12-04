@@ -86,8 +86,8 @@ fn type_desc(desc: &TypeDesc, parameters: u32) -> Option<String> {
             "type parameter ${n} with {parameters} parameters in scope"
         )),
         TypeDesc::List(element) => type_desc(element, parameters),
-        TypeDesc::Result(ok, error) => {
-            type_desc(ok, parameters).or_else(|| type_desc(error, parameters))
+        TypeDesc::Result(first, second) | TypeDesc::Dict(first, second) => {
+            type_desc(first, parameters).or_else(|| type_desc(second, parameters))
         }
         TypeDesc::Tuple(descs) | TypeDesc::Custom { args: descs, .. } => {
             descs.iter().find_map(|desc| type_desc(desc, parameters))

@@ -25,6 +25,7 @@ const TYPE_TUPLE: u64 = 10;
 const TYPE_FN: u64 = 11;
 const TYPE_CUSTOM: u64 = 12;
 const TYPE_PARAM: u64 = 13;
+const TYPE_DICT: u64 = 14;
 
 /// `{ uint64_t kind; uint64_t count; const gleam_custom_type_desc *custom;
 /// const gleam_type_desc *const *args; }`
@@ -70,6 +71,7 @@ impl State<'_> {
             TypeDesc::Nil => (TYPE_NIL, 0, None, vec![]),
             TypeDesc::List(element) => (TYPE_LIST, 1, None, vec![&**element]),
             TypeDesc::Result(ok, error) => (TYPE_RESULT, 2, None, vec![&**ok, &**error]),
+            TypeDesc::Dict(key, value) => (TYPE_DICT, 2, None, vec![&**key, &**value]),
             TypeDesc::Tuple(elements) => (
                 TYPE_TUPLE,
                 elements.len() as u64,

@@ -67,7 +67,12 @@ static void work_push(work_list *list, gleam_value value) {
 
 static work_list free_list;
 
-/* The value words an object holds: fields or captures. */
+/* Dicts, in gleam_rt_dict.c (the same translation unit). */
+static gleam_value *dict_values(gleam_header *header, size_t *count);
+static int dict_equal(gleam_value a, gleam_value b);
+
+/* The value words an object holds: fields, captures, or a dict node's keys,
+ * values and children. */
 static gleam_value *object_values(gleam_header *header, size_t *count) {
   switch (header->kind) {
   case GLEAM_KIND_FIELDS:
@@ -80,6 +85,8 @@ static gleam_value *object_values(gleam_header *header, size_t *count) {
     /* A slice (count 1) holds the bit array owning its bytes. */
     *count = header->count;
     return (gleam_value *)(header + 1) + 2;
+  case GLEAM_KIND_DICT:
+    return dict_values(header, count);
   default:
     *count = 0;
     return NULL;
@@ -154,6 +161,8 @@ static int objects_equal(gleam_value a, gleam_value b) {
   case GLEAM_KIND_INT:
     /* Ints are canonical: equal BIGINTs have the same sign and limbs. */
     return gleam_rt_int_compare(a, b) == 0;
+  case GLEAM_KIND_DICT:
+    return dict_equal(a, b);
   case GLEAM_KIND_CLOSURE: {
     void *a_code, *b_code;
     memcpy(&a_code, a_header + 1, sizeof(void *));
@@ -185,18 +194,19 @@ static int objects_equal(gleam_value a, gleam_value b) {
 }
 
 gleam_value gleam_rt_eq(gleam_value a, gleam_value b) {
-  /* Pairs of values to compare, on an explicit stack. */
-  eq_list.length = 0;
+  /* Pairs of values to compare, on an explicit stack above `base`: comparing
+   * dicts compares their keys and values with nested calls. */
+  size_t base = eq_list.length;
   work_push(&eq_list, a);
   work_push(&eq_list, b);
-  while (eq_list.length != 0) {
+  while (eq_list.length > base) {
     gleam_value y = eq_list.items[--eq_list.length];
     gleam_value x = eq_list.items[--eq_list.length];
     if (x == y) {
       continue;
     }
     if (gleam_is_immediate(x) || gleam_is_immediate(y) || !objects_equal(x, y)) {
-      eq_list.length = 0;
+      eq_list.length = base;
       return GLEAM_FALSE;
     }
   }
@@ -631,6 +641,11 @@ static void inspect_list(inspector *in, gleam_value list, const gleam_type_desc 
   push_value(in, gleam_list_head(list), element, env);
 }
 
+/* For qsort: entries (key, value) by key. */
+static int compare_entries(const void *a, const void *b) {
+  return gleam_rt_compare(*(const gleam_value *)a, *(const gleam_value *)b);
+}
+
 static void inspect_function(inspector *in, int64_t arity) {
   text_puts(&in->text, "//fn(");
   if (arity < 0) {
@@ -641,6 +656,44 @@ static void inspect_function(inspector *in, int64_t arity) {
     text_append(&in->text, i == 0 ? name + 2 : name, i == 0 ? 1 : 3);
   }
   text_puts(&in->text, ") { ... }");
+}
+
+/* A dict like on Erlang, `dict.from_list([#(key, value), ..])`, its entries
+ * sorted by key (`gleam_rt_compare`) so the output only depends on the
+ * entries. The keys and values are of `key_type` and `value_type`. */
+static void push_dict(inspector *in, gleam_value dict, const gleam_type_desc *key_type,
+                      const gleam_type_desc *value_type, const inspect_env *env) {
+  size_t count = (size_t)gleam_rt_dict_size(dict);
+  text_puts(&in->text, "dict.from_list([");
+  push_text(in, "])");
+  if (count == 0) {
+    return;
+  }
+  gleam_value *entries = (gleam_value *)malloc(2 * count * sizeof(gleam_value));
+  if (entries == NULL) {
+    out_of_memory();
+  }
+  gleam_dict_iter iter;
+  size_t length = 0;
+  gleam_rt_dict_iter_start(&iter, dict);
+  while (gleam_rt_dict_iter_next(&iter, &entries[2 * length], &entries[2 * length + 1])) {
+    length++;
+  }
+  /* Small dicts iterate in key order already. */
+  if (length > GLEAM_DICT_SORTED_MAX) {
+    qsort(entries, length, 2 * sizeof(gleam_value), compare_entries);
+  }
+  for (size_t i = length; i > 0; i--) {
+    push_text(in, ")");
+    push_value(in, entries[2 * (i - 1) + 1], value_type, env);
+    push_text(in, ", ");
+    push_value(in, entries[2 * (i - 1)], key_type, env);
+    push_text(in, "#(");
+    if (i > 1) {
+      push_text(in, ", ");
+    }
+  }
+  free(entries);
 }
 
 /* Objects printed the same whatever their type: Floats, Strings, bit
@@ -703,8 +756,14 @@ static void inspect_untyped(inspector *in, gleam_value value) {
     /* A closure does not record its arity. */
     inspect_function(in, -1);
     return;
+  case GLEAM_KIND_DICT:
+    push_dict(in, value, NULL, NULL, NULL);
+    return;
   case GLEAM_KIND_FIELDS:
-    if (is_list(value)) {
+    if (header->count == 0) {
+      /* Only `dynamic.nil()` is a FIELDS object without fields. */
+      text_puts(&in->text, "Nil");
+    } else if (is_list(value)) {
       inspect_list(in, value, NULL, NULL, GLEAM_TYPE_UNKNOWN);
     } else if (header->tag == 0) {
       text_puts(&in->text, "#");
@@ -841,6 +900,12 @@ static void inspect_value(inspector *in, gleam_value value, const gleam_type_des
     break;
   case GLEAM_TYPE_CUSTOM:
     if (inspect_custom(in, value, type, env)) {
+      return;
+    }
+    break;
+  case GLEAM_TYPE_DICT:
+    if (is_object(value, GLEAM_KIND_DICT)) {
+      push_dict(in, value, type->args[0], type->args[1], env);
       return;
     }
     break;

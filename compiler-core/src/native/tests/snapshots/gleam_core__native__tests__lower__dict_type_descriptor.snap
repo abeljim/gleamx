@@ -1,0 +1,36 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport gleam/dict.{type Dict}\n\npub type Index(a) {\n  Index(Dict(String, List(a)))\n}\n\npub fn main(d: Dict(Bool, Index(Int)), e: Dict(a, Float)) {\n  echo d\n  echo e\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- gleam/dict.gleam
+pub type Dict(k, v)
+
+-- my/mod.gleam
+
+import gleam/dict.{type Dict}
+
+pub type Index(a) {
+  Index(Dict(String, List(a)))
+}
+
+pub fn main(d: Dict(Bool, Index(Int)), e: Dict(a, Float)) {
+  echo d
+  echo e
+}
+
+
+----- NIR
+module my/mod
+type "my/mod.Index$type"/1 = Index(Dict(String, List($0)))
+
+fn "my/mod.main"(v0:d, v1:e) {
+  let v2* = inspect(v0:d) as Dict(Bool, "my/mod.Index$type"(Int))
+  let v3* = "\u{1b}[90msrc/my/mod.gleam:9\u{1b}[39m"
+  let v4! = echo(v3*, v2*)
+  let v5* = inspect(v1:e) as Dict(_, Float)
+  let v6* = "\u{1b}[90msrc/my/mod.gleam:10\u{1b}[39m"
+  let v7! = echo(v6*, v5*)
+  return v1:e
+}

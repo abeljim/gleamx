@@ -98,6 +98,7 @@ pub fn properties(entries: List(#(Dynamic, Dynamic))) -> Dynamic {
 /// On Erlang this will be the atom `nil`, on JavaScript this will be
 /// `undefined`.
 ///
+@external(native, "../gleam_stdlib_dynamic.c", "gleam_stdlib_dynamic_nil")
 pub fn nil() -> Dynamic {
   cast(Nil)
 }

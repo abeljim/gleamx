@@ -97,6 +97,7 @@ pub fn is_empty(dict: Dict(k, v)) -> Bool {
 /// ```
 ///
 @external(erlang, "maps", "to_list")
+@external(native, "../gleam_stdlib_dict.c", "gleam_stdlib_dict_to_list")
 pub fn to_list(dict: Dict(k, v)) -> List(#(k, v)) {
   fold(dict, from: [], with: fn(acc, key, value) { [#(key, value), ..acc] })
 }
@@ -241,6 +242,7 @@ fn do_map_values(f: fn(k, v) -> a, dict: Dict(k, v)) -> Dict(k, a)
 /// ```
 ///
 @external(erlang, "maps", "keys")
+@external(native, "../gleam_stdlib_dict.c", "gleam_stdlib_dict_keys")
 pub fn keys(dict: Dict(k, v)) -> List(k) {
   fold(dict, [], fn(acc, key, _value) { [key, ..acc] })
 }
@@ -258,6 +260,7 @@ pub fn keys(dict: Dict(k, v)) -> List(k) {
 /// ```
 ///
 @external(erlang, "maps", "values")
+@external(native, "../gleam_stdlib_dict.c", "gleam_stdlib_dict_values")
 pub fn values(dict: Dict(k, v)) -> List(v) {
   fold(dict, [], fn(acc, _key, value) { [value, ..acc] })
 }
