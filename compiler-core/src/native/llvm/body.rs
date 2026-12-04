@@ -260,7 +260,11 @@ impl Body<'_, '_, '_> {
 
     // --- Statements ------------------------------------------------------
 
-    fn stmt(&mut self, mut stmt: &Stmt) {
+    fn stmt(&mut self, stmt: &Stmt) {
+        nir::with_stack(|| self.stmt_unguarded(stmt))
+    }
+
+    fn stmt_unguarded(&mut self, mut stmt: &Stmt) {
         loop {
             match stmt {
                 Stmt::Let { var, expr, body } => {

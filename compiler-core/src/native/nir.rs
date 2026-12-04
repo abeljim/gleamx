@@ -84,6 +84,43 @@ impl Function {
     }
 }
 
+/// A function's body is a chain of statements as long as the function, so
+/// dropping it with the derived (recursive) drop could overflow the stack.
+impl Drop for Function {
+    fn drop(&mut self) {
+        let mut stack = vec![std::mem::replace(&mut self.body, Stmt::Return(Var(0)))];
+        while let Some(stmt) = stack.pop() {
+            match stmt {
+                Stmt::Let { body, .. } | Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => {
+                    stack.push(*body)
+                }
+                Stmt::Switch { cases, default, .. } => {
+                    stack.extend(cases.into_iter().map(|(_, case)| case));
+                    stack.push(*default);
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    stack.push(*then);
+                    stack.push(*otherwise);
+                }
+                Stmt::Join { body, rest, .. } => {
+                    stack.push(*body);
+                    stack.push(*rest);
+                }
+                Stmt::Return(_) | Stmt::Jump { .. } | Stmt::Panic { .. } => {}
+            }
+        }
+    }
+}
+
+/// Runs `f`, first growing the stack if it is nearly exhausted. Statements
+/// nest as deep as a function is long (every `let` holds the rest of the
+/// block), so every recursive walk over them goes through this.
+pub fn with_stack<R>(f: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(64 * 1024, 1024 * 1024, f)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VarInfo {
     /// The Gleam name this variable came from, if any.
@@ -445,6 +482,15 @@ fn vars(function: &Function, vars: &[Var]) -> String {
 }
 
 fn print_stmt(function: &Function, stmt: &Stmt, depth: usize, out: &mut String) -> fmt::Result {
+    with_stack(|| print_stmt_unguarded(function, stmt, depth, out))
+}
+
+fn print_stmt_unguarded(
+    function: &Function,
+    stmt: &Stmt,
+    depth: usize,
+    out: &mut String,
+) -> fmt::Result {
     let indent = "  ".repeat(depth);
     let v = |var: Var| DisplayVar(function, var);
     match stmt {
