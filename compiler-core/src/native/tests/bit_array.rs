@@ -548,6 +548,50 @@ fn short_bits_segment_panics() {
     );
 }
 
+/// `Int` segments of `Int`s outside the fixnum range, with dynamic sizes and
+/// values, and sizes outside it.
+#[test]
+fn big_int_segments() {
+    assert_runs(
+        "bits-big-ints",
+        &program(
+            r#"  let big = id(100_000_000_000_000_000_000)
+  assert <<big:size(id(72))>> == <<100_000_000_000_000_000_000:72>>
+  assert <<100_000_000_000_000_000_000:size(id(72))>> == <<100_000_000_000_000_000_000:72>>
+  assert <<{ 0 - big }:size(id(80))-little>> == <<-100_000_000_000_000_000_000:80-little>>
+  assert <<big:8, { big + 1 }:8>> == <<0, 1>>
+  assert <<1:size(id(-100_000_000_000_000_000_000))>> == <<>>
+  let assert <<x:72>> = <<big:72>>
+  assert x == big
+  let assert <<y:72-signed-little>> = <<{ 0 - big }:72-little>>
+  assert y == 0 - big
+  let assert <<100_000_000_000_000_000_000:72, rest:bits>> = <<big:72, 5>>
+  assert rest == <<5>>
+  let huge = id(100_000_000_000_000_000_000)
+  let negative = id(-100_000_000_000_000_000_000)
+  assert case <<1, 2>> {
+    <<_:size(huge), _:bits>> -> False
+    _ -> True
+  }
+  assert case <<1, 2>> {
+    <<_:size(negative), _:bits>> -> False
+    _ -> True
+  }"#,
+        ),
+        &[],
+    );
+}
+
+/// Native only: Erlang raises a `badarg` or `system_limit` error.
+#[test]
+fn huge_segment_size_panics() {
+    assert_panics(
+        "bits-huge-size",
+        &program("  let _ = <<1:size(id(100_000_000_000_000_000_000))>>"),
+        "Bit array segment size is too large",
+    );
+}
+
 // --- Patterns ----------------------------------------------------------------
 
 const IMPORTABLE: &str = r#"

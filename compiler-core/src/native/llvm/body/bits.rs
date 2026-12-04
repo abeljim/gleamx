@@ -16,7 +16,7 @@ use gleam_llvm_ir::builder::{
     TypeStructureKind, UnnamedAddr, Value, WipFunctionBrCondWeights,
 };
 
-use super::super::{KIND_BITS, State, header_word};
+use super::super::{KIND_BITS, RuntimeFunction, State, header_word};
 use super::Body;
 use crate::native::nir::{self, BitArrayOp, Encoding, Endianness, Expr, Segment, Stmt, Var};
 
@@ -109,7 +109,8 @@ impl Body<'_, '_, '_> {
         self.bin(T::Or, shifted, one)
     }
 
-    /// The integer of an `Int` variable.
+    /// The integer of an `Int` variable holding a fixnum: an offset or a size
+    /// of a read, which the pattern's size tests have checked.
     fn raw(&mut self, var: Var) -> Value {
         match self.ints.get(&var) {
             Some(n) => self.int(*n),
@@ -118,6 +119,39 @@ impl Body<'_, '_, '_> {
                 self.untag(word)
             }
         }
+    }
+
+    /// The integer of an `Int` variable, or for a `BIGINT` what the runtime
+    /// function `slow` (taking the word) returns.
+    fn raw_or(&mut self, var: Var, slow: RuntimeFunction) -> Value {
+        if self.is_fixnum(var) {
+            return self.raw(var);
+        }
+        let word = self.var(var);
+        let is_fixnum = self.is_immediate(word);
+        let fast = self.block();
+        let slow_block = self.block();
+        let done = self.block();
+        let _ = self.wip.br_cond(
+            is_fixnum,
+            fast,
+            slow_block,
+            WipFunctionBrCondWeights::ThenLikely,
+        );
+        self.switch_to(fast);
+        let fast_result = self.untag(word);
+        let _ = self.wip.br(done);
+        self.switch_to(slow_block);
+        let slow_result = self.call_runtime(slow, &[word]);
+        let _ = self.wip.br(done);
+        self.switch_to(done);
+        let phi = self.wip.open_phi(Type::I64, b"");
+        phi.finish_open(
+            &[fast_result, slow_result],
+            &[fast, slow_block],
+            &mut self.wip,
+        );
+        phi.to_value()
     }
 
     /// `max(n, 0)`
@@ -237,24 +271,14 @@ impl Body<'_, '_, '_> {
     ) -> Value {
         let known_size = self.ints.get(&size).copied();
         let args = self.read_args(bits, offset, size, endianness, signed);
-        // Wide reads can be outside the fixnum range.
-        let can_overflow = match known_size {
-            Some(size) => size > 63 || (size == 63 && !signed),
-            None => true,
-        };
+        // The runtime returns a `BIGINT` for values outside the fixnum range.
         let Some(load_type) = (match known_size {
             Some(8) => Some(Type::I8),
             Some(16) => Some(Type::I16),
             Some(32) => Some(Type::I32),
             _ => None,
         }) else {
-            let result = self.runtime_call("gleam_rt_bits_read_int", &args);
-            if can_overflow {
-                let zero = self.int(0);
-                let overflowed = self.icmp(IntegerCondition::Eq, result, zero);
-                self.check_overflow(overflowed);
-            }
-            return result;
+            return self.runtime_call("gleam_rt_bits_read_int", &args);
         };
 
         let [bits_value, offset_value, ..] = args;
@@ -363,12 +387,13 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// A size operand: known when it is an `Int` literal.
+    /// A size operand: known when it is an `Int` literal. A `BIGINT` size is
+    /// 0 when negative, else a panic (`gleam_rt_int_size`).
     fn segment_size_of(&mut self, size: Var) -> Size {
         match self.ints.get(&size) {
             Some(n) => Size::Known((*n).max(0) as u64),
             None => {
-                let size = self.raw(size);
+                let size = self.raw_or(size, RuntimeFunction::IntSize);
                 Size::Value(self.clamp(size))
             }
         }
@@ -440,7 +465,7 @@ impl Body<'_, '_, '_> {
                     && cursor % 8 == 0
                 {
                     // A byte at a known byte: store it.
-                    let raw = self.raw(*value);
+                    let raw = self.raw_or(*value, RuntimeFunction::IntLow64);
                     let byte = self.wip.cast(T::Trunc, raw, Type::I8, b"");
                     let data = self.at(bits, 24);
                     let index = self.int(cursor / 8);

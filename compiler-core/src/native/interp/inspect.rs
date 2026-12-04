@@ -253,6 +253,9 @@ impl<'a> Inspector<'a> {
         match &object.data {
             Data::Float(x) => self.out.push_str(&format_float(*x)),
             Data::String(string) => self.string(string),
+            Data::Int(n) => {
+                let _ = write!(self.out, "{n}");
+            }
             Data::Bits(_) => {
                 let bits = heap.read_bits(word)?;
                 self.bit_array(&bits);

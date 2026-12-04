@@ -220,8 +220,9 @@ impl F {
 
     /// Prints the result of an Int primitive.
     fn print_prim_int(&mut self, op: PrimOp, args: &[Var]) {
-        let result = self.prim(I, op, args);
+        let result = self.prim(A, op, args);
         self.print_int(result);
+        self.drop(result);
     }
 
     /// Prints the result of a primitive returning a Bool.
@@ -604,7 +605,7 @@ fn int_arithmetic_and_control_flow() {
 }
 
 /// A program whose `main` computes `op(a, b)` and prints it.
-fn overflow_program(name: &str, op: PrimOp, a: i64, b: i64) -> Module {
+fn int_op_program(name: &str, op: PrimOp, a: i64, b: i64) -> Module {
     let mut f = F::new(&format!("{name}.main")).line(42);
     let a = f.int(a);
     let b = f.int(b);
@@ -615,29 +616,218 @@ fn overflow_program(name: &str, op: PrimOp, a: i64, b: i64) -> Module {
 }
 
 #[test]
-fn int_overflow_panics() {
-    for (name, op, a, b) in [
-        ("overflow_add", PrimOp::IntAdd, MAX_INT, 1),
-        ("overflow_sub", PrimOp::IntSub, MIN_INT, 1),
-        ("overflow_mul", PrimOp::IntMul, 1 << 61, 2),
-        ("overflow_negate", PrimOp::IntNegate, MIN_INT, 0),
-        ("overflow_div", PrimOp::IntDiv, MIN_INT, -1),
-    ] {
-        check_failure(
-            name,
-            &[overflow_program(name, op, a, b)],
+fn int_overflow_promotes_to_bigints() {
+    for (name, op, a, b, expected) in [
+        (
+            "promote_add",
+            PrimOp::IntAdd,
+            MAX_INT,
             1,
-            "",
-            &[
-                "error: panic\n",
-                &format!("module: {name}\n"),
-                "function: main\n",
-                "line: 42\n",
-                "message: Int overflow: arbitrary precision integers are not yet supported on \
-                 the native target\n",
-            ],
+            "4611686018427387904",
+        ),
+        (
+            "promote_sub",
+            PrimOp::IntSub,
+            MIN_INT,
+            1,
+            "-4611686018427387905",
+        ),
+        (
+            "promote_mul",
+            PrimOp::IntMul,
+            1 << 61,
+            2,
+            "4611686018427387904",
+        ),
+        (
+            "promote_mul_big",
+            PrimOp::IntMul,
+            MAX_INT,
+            MIN_INT,
+            "-21267647932558653961849226946058125312",
+        ),
+        (
+            "promote_negate",
+            PrimOp::IntNegate,
+            MIN_INT,
+            0,
+            "4611686018427387904",
+        ),
+        (
+            "promote_div",
+            PrimOp::IntDiv,
+            MIN_INT,
+            -1,
+            "4611686018427387904",
+        ),
+    ] {
+        check(
+            name,
+            &[int_op_program(name, op, a, b)],
+            &format!("{expected}\n"),
         );
     }
+}
+
+/// `print(op(a, b))` for every operation on `Int` literals (fixnums or
+/// `BIGINT`s), the results checked against `num-bigint`.
+#[test]
+fn bigint_operations() {
+    use crate::native::interp::int_op;
+    use num_bigint::BigInt;
+    let values: Vec<BigInt> = [
+        "0",
+        "1",
+        "-1",
+        "7",
+        "-7",
+        "4611686018427387903",
+        "-4611686018427387904",
+        "4611686018427387904",
+        "-4611686018427387905",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-18446744073709551616",
+        "340282366920938463463374607431768211455",
+        "-340282366920938463463374607431768211457",
+        "1606938044258990275541962092341162602522202993782792835301376",
+        "-6277101735386680763835789423207666416102355444464034512895",
+        // Pairs whose division takes the rare "add back" step of Knuth's
+        // algorithm D.
+        "1067993517960455041197510853084776057298213710310633044592113332749887437377491829316507242856448",
+        "6277101735386680763835789423207666416093132072427179737089",
+        "12554203470773361527331296479494394368722889537422591262721",
+        "6277101735386680763665648239747197184370668140748150407166",
+        "115792089237316195426709535876381248235187879377323625410023026067738690846718",
+        "3138550867693340382088035895064302439792088397984756137983",
+    ]
+    .iter()
+    .map(|text| text.parse().expect("an Int"))
+    .collect();
+    let mut f = F::new("bigint_ops.main");
+    let mut expected = String::new();
+    let vars: Vec<Var> = values
+        .iter()
+        .map(|value| match crate::native::nir::fixnum_value(value) {
+            Some(n) => f.int(n),
+            None => f.let_(A, Expr::BigInt(value.clone())),
+        })
+        .collect();
+    let ops = [
+        PrimOp::IntAdd,
+        PrimOp::IntSub,
+        PrimOp::IntMul,
+        PrimOp::IntDiv,
+        PrimOp::IntRem,
+    ];
+    let comparisons = [
+        (PrimOp::IntLt, "<"),
+        (PrimOp::IntLtEq, "<="),
+        (PrimOp::IntGt, ">"),
+        (PrimOp::IntGtEq, ">="),
+        (PrimOp::IntEq, "=="),
+    ];
+    for (a, x) in vars.iter().zip(&values) {
+        f.print_prim_int(PrimOp::IntNegate, &[*a]);
+        expected.push_str(&format!(
+            "{}\n",
+            int_op(PrimOp::IntNegate, x.clone(), x.clone())
+        ));
+        for (b, y) in vars.iter().zip(&values) {
+            for op in ops {
+                f.print_prim_int(op, &[*a, *b]);
+                expected.push_str(&format!("{}\n", int_op(op, x.clone(), y.clone())));
+            }
+            for (op, symbol) in comparisons {
+                f.print_prim_bool(op, &[*a, *b]);
+                let result = match symbol {
+                    "<" => x < y,
+                    "<=" => x <= y,
+                    ">" => x > y,
+                    ">=" => x >= y,
+                    _ => x == y,
+                };
+                expected.push_str(if result { "True\n" } else { "False\n" });
+            }
+        }
+    }
+    let last = f.return_nil();
+    check(
+        "bigint_ops",
+        &[module("bigint_ops", vec![f.finish(last)])],
+        &expected,
+    );
+}
+
+/// Big `Int` constants are static objects, equal to computed ones.
+#[test]
+fn bigint_constants_and_equality() {
+    let big: num_bigint::BigInt = "-36893488147419103232".parse().expect("an Int");
+    let mut lib = module("bigint_consts", vec![]);
+    lib.constants = vec![
+        constant("bigint_consts.big", ConstantValue::BigInt(big.clone())),
+        constant(
+            "bigint_consts.pair",
+            ConstantValue::Object {
+                tag: 0,
+                fields: vec![ConstantValue::BigInt(big.clone()), ConstantValue::Int(1)],
+            },
+        ),
+    ];
+    let mut f = F::new("bigint_consts.main");
+    let constant_big = f.let_(A, Expr::Constant("bigint_consts.big".into()));
+    f.print_int(constant_big);
+    // -2^65 computed: (-2^62) * 8
+    let min = f.int(MIN_INT);
+    let eight = f.int(8);
+    let computed = f.prim(A, PrimOp::IntMul, &[min, eight]);
+    f.print_prim_bool(PrimOp::IntEq, &[constant_big, computed]);
+    f.print_prim_bool(PrimOp::Eq, &[constant_big, computed]);
+    let one = f.int(1);
+    f.dup(computed);
+    let pair = f.construct(B, 0, &[computed, one]);
+    let constant_pair = f.let_(B, Expr::Constant("bigint_consts.pair".into()));
+    f.print_prim_bool(PrimOp::Eq, &[pair, constant_pair]);
+    let literal = f.let_(A, Expr::BigInt(big + 1));
+    f.print_prim_bool(PrimOp::IntEq, &[literal, computed]);
+    f.print_prim_bool(PrimOp::IntLt, &[computed, literal]);
+    f.drop(pair);
+    f.drop(computed);
+    let last = f.return_nil();
+    lib.functions.push(f.finish(last));
+    check(
+        "bigint_consts",
+        &[lib],
+        "-36893488147419103232\nTrue\nTrue\nTrue\nFalse\nTrue\n",
+    );
+}
+
+/// The `gleam_rt.h` helpers for Ints, from C (`test_int_helpers` in
+/// `llvm_ffi.c` prints its checks).
+#[test]
+fn int_ffi_helpers() {
+    let mut f = F::new("int_ffi.main");
+    let big = f.let_(
+        A,
+        Expr::BigInt("-123456789012345678901234567890".parse().expect("an Int")),
+    );
+    let result = f.external(A, "test_int_helpers", &[big]);
+    f.print_int(result);
+    f.drop(result);
+    let last = f.return_nil();
+    check(
+        "int_ffi",
+        &[module("int_ffi", vec![f.finish(last)])],
+        "9223372036854775807 fits 1\n\
+         -9223372036854775808 fits 1\n\
+         4611686018427387903 fixnum 1\n\
+         4611686018427387904 fixnum 0\n\
+         -123456789012345678901234567890 fits 0 low 4362896299872285998\n\
+         from_string 1 1 1\n\
+         -123456789012345678901234567889\n",
+    );
 }
 
 #[test]

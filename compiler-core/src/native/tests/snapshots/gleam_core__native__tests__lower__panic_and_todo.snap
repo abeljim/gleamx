@@ -37,7 +37,7 @@ fn "my/mod.d"() {
   todo in d line 5 message v0*
 }
 
-fn "my/mod.e"(v0:x!) {
+fn "my/mod.e"(v0:x) {
   panic in e line 7
 }
 

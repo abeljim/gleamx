@@ -2,8 +2,7 @@
 
 use super::builder::{FnCtx, Frame, hole};
 use super::{
-    Error, Lowerer, Result, check_field_count, constructor_tag, int_value, string_literal,
-    tuple_arity,
+    Error, Lowerer, Result, check_field_count, constructor_tag, string_literal, tuple_arity,
 };
 use crate::ast::{
     BinOp, SrcSpan, Statement, TypedArg, TypedAssert, TypedExpr, TypedPipelineAssignment,
@@ -238,13 +237,8 @@ impl Lowerer<'_> {
     pub(super) fn expr(&mut self, expression: &TypedExpr) -> Result<Var> {
         match expression {
             TypedExpr::Int {
-                int_value: value,
-                location,
-                ..
-            } => {
-                let value = int_value(value, *location)?;
-                Ok(self.let_(Expr::Int(value), Repr::Immediate))
-            }
+                int_value: value, ..
+            } => Ok(self.int_literal(value)),
             TypedExpr::Float { float_value, .. } => {
                 Ok(self.let_(Expr::Float(float_value.value()), Repr::Boxed))
             }
@@ -459,13 +453,12 @@ impl Lowerer<'_> {
                 Ok(self.prim(PrimOp::BoolNot, vec![value]))
             }
 
-            TypedExpr::NegateInt { value, location } => {
+            TypedExpr::NegateInt { value, .. } => {
                 if let TypedExpr::Int {
                     int_value: value, ..
                 } = value.as_ref()
                 {
-                    let value = int_value(&-value, *location)?;
-                    return Ok(self.let_(Expr::Int(value), Repr::Immediate));
+                    return Ok(self.int_literal(&-value));
                 }
                 let value = self.expr(value)?;
                 Ok(self.prim(PrimOp::IntNegate, vec![value]))
@@ -487,6 +480,21 @@ impl Lowerer<'_> {
             | PrimOp::FloatNegate
             | PrimOp::StringConcat
             | PrimOp::StringDropPrefix => Repr::Boxed,
+            // The remainder of a division by a fixnum (or 0) is smaller than
+            // it: a fixnum.
+            PrimOp::IntRem
+                if args
+                    .get(1)
+                    .is_some_and(|divisor| self.ctx().repr(*divisor) == Repr::Immediate) =>
+            {
+                Repr::Immediate
+            }
+            PrimOp::IntAdd
+            | PrimOp::IntSub
+            | PrimOp::IntMul
+            | PrimOp::IntDiv
+            | PrimOp::IntRem
+            | PrimOp::IntNegate => Repr::Any,
             _ => Repr::Immediate,
         };
         self.let_(Expr::Prim { op, args }, repr)
@@ -543,7 +551,9 @@ impl Lowerer<'_> {
 
     /// `==` on two values of type `type_`.
     pub(super) fn equal(&mut self, type_: &Arc<Type>, args: Vec<Var>) -> Var {
-        let op = if self.repr(type_) == Repr::Immediate {
+        let op = if type_.is_int() {
+            PrimOp::IntEq
+        } else if self.repr(type_) == Repr::Immediate {
             PrimOp::EqImmediate
         } else if type_.is_float() {
             PrimOp::EqFloat

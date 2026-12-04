@@ -29,8 +29,8 @@ fn "my/mod.main"(v0:x*) {
   let v3* = "x"
   let v4! = string_starts_with(v2*, v3*)
   if v4! {
-    let v5! = v0:x*.1 (fields/2)
-    switch int v5! {
+    let v5 = v0:x*.1 (fields/2)
+    switch int v5 {
       1 ->
         let v6* = "x"
         let v7* = string_drop_prefix(v2*, v6*)
@@ -49,9 +49,9 @@ fn "my/mod.main"(v0:x*) {
       let v12* = "é"
       let v13! = string_starts_with(v2*, v12*)
       if v13! {
-        let v14:n! = v0:x*.1 (fields/2)
+        let v14:n = v0:x*.1 (fields/2)
         let v15! = 2
-        let v16! = int_gt(v14:n!, v15!)
+        let v16! = int_gt(v14:n, v15!)
         if v16! {
           let v17* = "é"
           let v18:rest* = string_drop_prefix(v2*, v17*)

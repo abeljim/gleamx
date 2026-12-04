@@ -19,16 +19,16 @@ pub fn main(a: Int, b: Int, x: Float, y: Float) {
 ----- NIR
 module my/mod
 
-fn "my/mod.main"(v0:a!, v1:b!, v2:x*, v3:y*) {
-  let v4! = int_add(v0:a!, v1:b!)
-  let v5! = int_sub(v0:a!, v1:b!)
-  let v6! = int_mul(v0:a!, v1:b!)
-  let v7! = int_div(v0:a!, v1:b!)
-  let v8! = int_rem(v0:a!, v1:b!)
-  let v9! = int_lt(v0:a!, v1:b!)
-  let v10! = int_lt_eq(v0:a!, v1:b!)
-  let v11! = int_gt(v0:a!, v1:b!)
-  let v12! = int_gt_eq(v0:a!, v1:b!)
+fn "my/mod.main"(v0:a, v1:b, v2:x*, v3:y*) {
+  let v4 = int_add(v0:a, v1:b)
+  let v5 = int_sub(v0:a, v1:b)
+  let v6 = int_mul(v0:a, v1:b)
+  let v7 = int_div(v0:a, v1:b)
+  let v8 = int_rem(v0:a, v1:b)
+  let v9! = int_lt(v0:a, v1:b)
+  let v10! = int_lt_eq(v0:a, v1:b)
+  let v11! = int_gt(v0:a, v1:b)
+  let v12! = int_gt_eq(v0:a, v1:b)
   let v13* = float_add(v2:x*, v3:y*)
   let v14* = float_sub(v2:x*, v3:y*)
   let v15* = float_mul(v2:x*, v3:y*)
@@ -37,9 +37,9 @@ fn "my/mod.main"(v0:a!, v1:b!, v2:x*, v3:y*) {
   let v18! = float_lt_eq(v2:x*, v3:y*)
   let v19! = float_gt(v2:x*, v3:y*)
   let v20! = float_gt_eq(v2:x*, v3:y*)
-  let v21! = int_negate(v0:a!)
-  let v22! = int_lt(v0:a!, v1:b!)
+  let v21 = int_negate(v0:a)
+  let v22! = int_lt(v0:a, v1:b)
   let v23! = bool_not(v22!)
-  let v24* = #0(v4!, v5!, v6!, v7!, v8!, v9!, v10!, v11!, v12!, v13*, v14*, v15*, v16*, v17!, v18!, v19!, v20!, v21!, v23!)
+  let v24* = #0(v4, v5, v6, v7, v8, v9!, v10!, v11!, v12!, v13*, v14*, v15*, v16*, v17!, v18!, v19!, v20!, v21, v23!)
   return v24*
 }

@@ -28,7 +28,7 @@ const INSPECT_FFI_C: &str = include_str!("inspect_ffi.c");
 /// Type checks and lowers `modules` (`(name, source)`, each depending only
 /// on the ones before it) of the package `thepackage`, whose sources are at
 /// `src/<name>.gleam`.
-fn compile_modules(modules: &[(&str, &str)]) -> Vec<nir::Module> {
+pub(super) fn compile_modules(modules: &[(&str, &str)]) -> Vec<nir::Module> {
     let ids = UniqueIdGenerator::new();
     let mut interfaces = im::HashMap::new();
     let _ = interfaces.insert(PRELUDE_MODULE_NAME.into(), build_prelude(&ids));
@@ -75,7 +75,7 @@ fn compile_modules(modules: &[(&str, &str)]) -> Vec<nir::Module> {
 
 /// Runs `<main_module>.main` in the interpreter, with the C externals of
 /// `inspect_ffi.c` it can provide, and returns what it wrote to stderr.
-fn interpret(modules: &[nir::Module], main_module: &str) -> Result<String, InterpError> {
+pub(super) fn interpret(modules: &[nir::Module], main_module: &str) -> Result<String, InterpError> {
     let mut program = Program::new(modules)?;
     let _ = program.external("inspect_ffi_untyped", |heap, args| {
         let value = *args.first().ok_or("no argument")?;
@@ -90,7 +90,7 @@ fn interpret(modules: &[nir::Module], main_module: &str) -> Result<String, Inter
 /// Compiles the modules, links them with the runtime and `inspect_ffi.c`,
 /// runs `<main_module>.main` at `-O0` and `-O2` with leak checking, and
 /// checks it exits with 0 and writes `stderr`. Does nothing without clang.
-fn check_compiled(name: &str, modules: &[nir::Module], main_module: &str, stderr: &str) {
+pub(super) fn check_compiled(name: &str, modules: &[nir::Module], main_module: &str, stderr: &str) {
     let Some(clang) = clang() else { return };
     let dir = TestDir::new(name);
     let mut inputs = vec![];

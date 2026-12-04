@@ -19,20 +19,20 @@ pub fn main(x: Int) {
 ----- NIR
 module my/mod
 
-private fn "my/mod.f"(v0:x!) {
-  return v0:x!
+private fn "my/mod.f"(v0:x) {
+  return v0:x
 }
 
-fn "my/mod.main"(v0:x!) {
-  join j0(v1:y!) {
-    let v4! = call "my/mod.f"(v1:y!)
-    return v4!
+fn "my/mod.main"(v0:x) {
+  join j0(v1:y) {
+    let v4 = call "my/mod.f"(v1:y)
+    return v4
   }
-  switch int v0:x! {
+  switch int v0:x {
     0 ->
       let v2* = "zero"
       panic in main line 6 message v2*
     _ ->
-      jump j0(v0:x!)
+      jump j0(v0:x)
   }
 }

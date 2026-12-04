@@ -11,7 +11,7 @@ use crate::native::nir::{
 use ecow::EcoString;
 use num_bigint::BigInt;
 
-const PRIM_OPS: [PrimOp; 28] = [
+const PRIM_OPS: [PrimOp; 29] = [
     PrimOp::IntAdd,
     PrimOp::IntSub,
     PrimOp::IntMul,
@@ -22,6 +22,7 @@ const PRIM_OPS: [PrimOp; 28] = [
     PrimOp::IntLtEq,
     PrimOp::IntGt,
     PrimOp::IntGtEq,
+    PrimOp::IntEq,
     PrimOp::FloatAdd,
     PrimOp::FloatSub,
     PrimOp::FloatMul,
@@ -404,9 +405,10 @@ impl Parser {
 
     fn constant_value(&mut self) -> ConstantValue {
         match self.next() {
-            Token::Number(number) => match number.parse() {
-                Ok(int) => ConstantValue::Int(int),
-                Err(_) => ConstantValue::Float(number.parse().expect("float")),
+            Token::Number(number) => match int_literal(&number) {
+                Some(Ok(int)) => ConstantValue::Int(int),
+                Some(Err(int)) => ConstantValue::BigInt(int),
+                None => ConstantValue::Float(number.parse().expect("float")),
             },
             Token::String(string) => ConstantValue::String(string),
             Token::Punct("#") => {
@@ -837,9 +839,10 @@ impl Parser {
             };
         }
         match self.next() {
-            Token::Number(number) => match number.parse() {
-                Ok(int) => Expr::Int(int),
-                Err(_) => Expr::Float(number.parse().expect("float")),
+            Token::Number(number) => match int_literal(&number) {
+                Some(Ok(int)) => Expr::Int(int),
+                Some(Err(int)) => Expr::BigInt(int),
+                None => Expr::Float(number.parse().expect("float")),
             },
             Token::String(string) => Expr::String(string),
             Token::Punct("#") => {
@@ -924,4 +927,11 @@ impl Parser {
             }
         }
     }
+}
+
+/// An `Int` literal: a fixnum, or a `BigInt` outside the fixnum range.
+/// `None` for a `Float`.
+fn int_literal(number: &str) -> Option<Result<i64, BigInt>> {
+    let int: BigInt = number.parse().ok()?;
+    Some(crate::native::nir::fixnum_value(&int).ok_or(int))
 }

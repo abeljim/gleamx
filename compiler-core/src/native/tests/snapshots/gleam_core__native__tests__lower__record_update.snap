@@ -34,8 +34,8 @@ fn "my/mod.main"(v0:p*) {
   let v4:q* = #0(v1*, v2!, v3!)
   let v5:_record* = call "my/mod.make"()
   let v6* = v4:q*.0 (fields/3)
-  let v7! = v5:_record*.1 (fields/3)
+  let v7 = v5:_record*.1 (fields/3)
   let v8! = v5:_record*.2 (fields/3)
-  let v9* = #0(v6*, v7!, v8!)
+  let v9* = #0(v6*, v7, v8!)
   return v9*
 }

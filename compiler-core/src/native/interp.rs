@@ -3,8 +3,10 @@
 //! The heap mirrors the C runtime (`docs/native-backend.md`): every value is
 //! a 64-bit [`Word`], an odd word is an immediate (a fixnum `Int` or a
 //! constructor without fields) and an even word points to an object with a
-//! reference count, a tag and fields. Static data (literals, constants,
-//! closures of top-level functions) is immortal (rc 0).
+//! reference count, a tag and fields. An `Int` outside the fixnum range is a
+//! `BIGINT` object ([`Data::Int`]); one inside it is always a fixnum, which
+//! the interpreter checks. Static data (literals, constants, closures of
+//! top-level functions) is immortal (rc 0).
 //!
 //! Unlike the runtime, the interpreter checks every memory access: a freed
 //! object's slot gets a new generation, so a stale pointer is detected
@@ -29,13 +31,13 @@ use super::nir::{
 };
 use ecow::EcoString;
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
+use num_traits::{ToPrimitive, Zero};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// The smallest and largest fixnum `Int`s: [-2^62, 2^62).
-pub const MIN_INT: i64 = -(1 << 62);
-pub const MAX_INT: i64 = (1 << 62) - 1;
+pub const MIN_INT: i64 = nir::MIN_FIXNUM;
+pub const MAX_INT: i64 = nir::MAX_FIXNUM;
 
 /// A value: an immediate (odd) or a pointer (even, never 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -95,10 +97,15 @@ pub struct Object {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Data {
     Fields(Vec<Word>),
-    Closure { code: Code, captures: Vec<Word> },
+    Closure {
+        code: Code,
+        captures: Vec<Word>,
+    },
     Float(f64),
     String(EcoString),
     Bits(BitsData),
+    /// A `BIGINT`: an `Int` outside the fixnum range.
+    Int(BigInt),
 }
 
 /// A `BITS` object, like the runtime's (see "Bit arrays" in the design
@@ -165,8 +172,6 @@ pub enum InterpError {
         function: EcoString,
         line: u32,
     },
-    /// An `Int` operation overflowed the fixnum range.
-    IntOverflow { function: Symbol },
     /// A reference counting error.
     Memory {
         fault: MemoryFault,
@@ -198,11 +203,6 @@ impl fmt::Display for InterpError {
                 }
                 Ok(())
             }
-            InterpError::IntOverflow { function } => write!(
-                f,
-                "Int overflow in {function}: arbitrary precision integers are not yet \
-                 supported on the native target"
-            ),
             InterpError::Memory {
                 fault,
                 function,
@@ -246,6 +246,7 @@ pub struct Heap {
     static_strings: HashMap<EcoString, Word>,
     static_bits: HashMap<Bits, Word>,
     static_floats: HashMap<u64, Word>,
+    static_ints: HashMap<BigInt, Word>,
     static_closures: HashMap<Symbol, Word>,
 }
 
@@ -287,6 +288,27 @@ impl Heap {
     /// A new `Float` (rc 1).
     pub fn float(&mut self, value: f64) -> Word {
         self.alloc_data(1, 0, Data::Float(value))
+    }
+
+    /// The `Int` `value`: a fixnum, or a new `BIGINT` (rc 1) outside the
+    /// fixnum range.
+    pub fn int(&mut self, value: &BigInt) -> Word {
+        match nir::fixnum_value(value).and_then(Word::int) {
+            Some(word) => word,
+            None => self.alloc_data(1, 0, Data::Int(value.clone())),
+        }
+    }
+
+    fn static_int(&mut self, value: &BigInt) -> Word {
+        if let Some(word) = nir::fixnum_value(value).and_then(Word::int) {
+            return word;
+        }
+        if let Some(word) = self.static_ints.get(value) {
+            return *word;
+        }
+        let word = self.alloc_data(0, 0, Data::Int(value.clone()));
+        let _ = self.static_ints.insert(value.clone(), word);
+        word
     }
 
     /// A new `FIELDS` object (rc 1), taking ownership of the fields.
@@ -434,8 +456,17 @@ impl Heap {
         Ok(())
     }
 
-    pub fn read_int(&self, word: Word) -> Result<i64, HeapError> {
-        heap_int(word)
+    /// The value of an `Int`: a fixnum or a `BIGINT` (which must be outside
+    /// the fixnum range).
+    pub fn read_int(&self, word: Word) -> Result<BigInt, HeapError> {
+        if let Some(n) = word.immediate() {
+            return Ok(BigInt::from(n));
+        }
+        match &self.object(word)?.data {
+            Data::Int(n) if nir::fixnum_value(n).is_none() => Ok(n.clone()),
+            Data::Int(n) => malformed(format!("BIGINT {n} is in the fixnum range")),
+            _ => malformed(format!("{:#x} is not an Int", word.0)),
+        }
     }
 
     pub fn read_float(&self, word: Word) -> Result<f64, HeapError> {
@@ -491,7 +522,10 @@ impl Heap {
                 Some(Data::Fields(fields)) => work.extend(fields),
                 Some(Data::Closure { captures, .. }) => work.extend(captures),
                 Some(Data::Bits(BitsData::Slice { owner, .. })) => work.push(owner),
-                Some(Data::Float(_) | Data::String(_) | Data::Bits(BitsData::Flat(_))) | None => {}
+                Some(
+                    Data::Float(_) | Data::String(_) | Data::Int(_) | Data::Bits(BitsData::Flat(_)),
+                )
+                | None => {}
             }
         }
         Ok(())
@@ -553,6 +587,10 @@ impl Heap {
                 }
                 Data::String(string) => {
                     out.push_str(&format!("{string:?}"));
+                    continue;
+                }
+                Data::Int(n) => {
+                    out.push_str(&n.to_string());
                     continue;
                 }
                 Data::Bits(_) => {
@@ -618,6 +656,7 @@ impl Heap {
                 }
                 (Data::Float(a), Data::Float(b)) if a == b => {}
                 (Data::String(a), Data::String(b)) if a == b => {}
+                (Data::Int(a), Data::Int(b)) if a == b => {}
                 _ => return Ok(false),
             }
         }
@@ -802,6 +841,12 @@ fn constant_value(
 ) -> Result<Word, String> {
     Ok(match value {
         ConstantValue::Int(n) => Word::int(*n).ok_or_else(|| format!("Int {n} out of range"))?,
+        ConstantValue::BigInt(n) => {
+            if nir::fixnum_value(n).is_some() {
+                return Err(format!("BigInt {n} in the fixnum range"));
+            }
+            heap.static_int(n)
+        }
         ConstantValue::Float(value) => heap.static_float(*value),
         ConstantValue::String(string) => heap.static_string(string),
         ConstantValue::Nullary { tag } => Word::nullary(*tag),
@@ -976,15 +1021,17 @@ impl<'p> Machine<'p, '_> {
                 } => {
                     let word = self.value(&frame, *value)?;
                     let key = match on {
-                        SwitchOn::Int => frame.heap(self.heap.read_int(word))?,
-                        SwitchOn::Tag => match word.immediate() {
+                        // A `BIGINT` takes the default branch: case keys are
+                        // fixnums.
+                        SwitchOn::Int => frame.heap(self.heap.read_int(word))?.to_i64(),
+                        SwitchOn::Tag => Some(match word.immediate() {
                             Some(tag) => tag,
                             None => i64::from(frame.heap(self.heap.object(word))?.tag),
-                        },
+                        }),
                     };
                     stmt = cases
                         .iter()
-                        .find(|(case, _)| *case == key)
+                        .find(|(case, _)| Some(*case) == key)
                         .map_or(&**default, |(_, body)| body);
                 }
 
@@ -1066,6 +1113,12 @@ impl<'p> Machine<'p, '_> {
         let word = match expr {
             Expr::Var(var) => self.value(frame, *var)?,
             Expr::Int(n) => Word::int(*n).ok_or_else(|| frame.error("Int literal out of range"))?,
+            Expr::BigInt(n) => {
+                if nir::fixnum_value(n).is_some() {
+                    return Err(frame.error("BigInt literal in the fixnum range"));
+                }
+                self.heap.static_int(n)
+            }
             Expr::Float(value) => self.heap.static_float(*value),
             Expr::String(string) => self.heap.static_string(string),
             Expr::Nullary { tag } => Word::nullary(*tag),
@@ -1117,15 +1170,7 @@ impl<'p> Machine<'p, '_> {
 
             Expr::Prim { op, args } => {
                 let args = self.values(frame, args)?;
-                match self.prim(*op, &args) {
-                    Ok(Some(word)) => word,
-                    Ok(None) => {
-                        return Err(InterpError::IntOverflow {
-                            function: frame.function.symbol.clone(),
-                        });
-                    }
-                    Err(error) => return Err(error.in_function(&frame.function.symbol)),
-                }
+                frame.heap(self.prim(*op, &args))?
             }
 
             Expr::Construct { tag, fields } => {
@@ -1180,13 +1225,26 @@ impl<'p> Machine<'p, '_> {
     }
 
     fn bit_array_op(&mut self, frame: &Frame<'p>, op: &BitArrayOp) -> Result<Word, InterpError> {
-        let int = |this: &Self, var: Var| -> Result<i64, InterpError> {
+        let int = |this: &Self, var: Var| -> Result<BigInt, InterpError> {
             let word = this.value(frame, var)?;
-            frame.heap(heap_int(word))
+            frame.heap(this.heap.read_int(word))
         };
-        // A size or offset: negative ones count as 0.
+        // A size or offset: negative ones count as 0. A size beyond the
+        // fixnum range panics, like `gleam_rt_int_size` (Erlang raises).
         let size = |this: &Self, var: Var| -> Result<u64, InterpError> {
-            Ok(int(this, var)?.max(0) as u64)
+            let n = int(this, var)?;
+            if n.sign() == num_bigint::Sign::Minus {
+                return Ok(0);
+            }
+            match nir::fixnum_value(&n) {
+                Some(n) => Ok(n as u64),
+                None => Err(InterpError::Panic {
+                    kind: PanicKind::Panic,
+                    message: Some(SIZE_TOO_LARGE.into()),
+                    function: frame.function.symbol.clone(),
+                    line: frame.function.line,
+                }),
+            }
         };
         let bits = |this: &Self, var: Var| -> Result<Bits, InterpError> {
             let word = this.value(frame, var)?;
@@ -1217,7 +1275,7 @@ impl<'p> Machine<'p, '_> {
                             size: segment_size,
                             endianness,
                         } => {
-                            let value = BigInt::from(int(self, *value)?);
+                            let value = int(self, *value)?;
                             built.push_int(&value, size(self, *segment_size)?, *endianness);
                         }
                         Segment::Float {
@@ -1261,8 +1319,9 @@ impl<'p> Machine<'p, '_> {
                             endianness,
                         } => {
                             let codepoint = int(self, *value)?;
-                            let codepoint = u32::try_from(codepoint)
-                                .map_err(|_| frame.error("codepoint out of range"))?;
+                            let codepoint = codepoint
+                                .to_u32()
+                                .ok_or_else(|| frame.error("codepoint out of range"))?;
                             built.push_codepoint(codepoint, *encoding, *endianness);
                         }
                     }
@@ -1288,14 +1347,7 @@ impl<'p> Machine<'p, '_> {
                 let (offset, read_size) = (size(self, *offset)?, size(self, *read_size)?);
                 in_range(&value, offset, read_size)?;
                 let int = value.read_int(offset, read_size, *endianness, *signed);
-                match int.to_i64().and_then(Word::int) {
-                    Some(word) => word,
-                    None => {
-                        return Err(InterpError::IntOverflow {
-                            function: frame.function.symbol.clone(),
-                        });
-                    }
-                }
+                self.heap.int(&int)
             }
             BitArrayOp::ReadFloat {
                 bits: var,
@@ -1353,33 +1405,42 @@ impl<'p> Machine<'p, '_> {
         })
     }
 
-    /// The result of a primitive operation, or `None` on `Int` overflow.
-    fn prim(&mut self, op: PrimOp, args: &[Word]) -> Result<Option<Word>, HeapError> {
+    /// The result of a primitive operation.
+    fn prim(&mut self, op: PrimOp, args: &[Word]) -> Result<Word, HeapError> {
         let heap = &mut *self.heap;
         let arg = |i: usize| match args.get(i) {
             Some(word) => Ok(*word),
             None => malformed(format!("{} without argument {i}", op.name())),
         };
-        let int = |i: usize| heap_int(arg(i)?);
-        let int_result = |n: Option<i64>| Ok(n.and_then(Word::int));
-        let bool_result = |b: bool| Ok(Some(Word::bool(b)));
+        let bool_result = |b: bool| Ok(Word::bool(b));
         match op {
-            PrimOp::IntAdd => int_result(int(0)?.checked_add(int(1)?)),
-            PrimOp::IntSub => int_result(int(0)?.checked_sub(int(1)?)),
-            PrimOp::IntMul => int_result(int(0)?.checked_mul(int(1)?)),
-            PrimOp::IntDiv => match int(1)? {
-                0 => int_result(Some(0)),
-                divisor => int_result(int(0)?.checked_div(divisor)),
-            },
-            PrimOp::IntRem => match int(1)? {
-                0 => int_result(Some(0)),
-                divisor => int_result(int(0)?.checked_rem(divisor)),
-            },
-            PrimOp::IntNegate => int_result(int(0)?.checked_neg()),
-            PrimOp::IntLt => bool_result(int(0)? < int(1)?),
-            PrimOp::IntLtEq => bool_result(int(0)? <= int(1)?),
-            PrimOp::IntGt => bool_result(int(0)? > int(1)?),
-            PrimOp::IntGtEq => bool_result(int(0)? >= int(1)?),
+            PrimOp::IntAdd
+            | PrimOp::IntSub
+            | PrimOp::IntMul
+            | PrimOp::IntDiv
+            | PrimOp::IntRem
+            | PrimOp::IntNegate => {
+                let a = heap.read_int(arg(0)?)?;
+                let b = match op {
+                    PrimOp::IntNegate => BigInt::ZERO,
+                    _ => heap.read_int(arg(1)?)?,
+                };
+                Ok(heap.int(&int_op(op, a, b)))
+            }
+            PrimOp::IntLt | PrimOp::IntLtEq | PrimOp::IntGt | PrimOp::IntGtEq | PrimOp::IntEq => {
+                let (a, b) = (arg(0)?, arg(1)?);
+                let ordering = match (a.immediate(), b.immediate()) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    _ => heap.read_int(a)?.cmp(&heap.read_int(b)?),
+                };
+                bool_result(match op {
+                    PrimOp::IntLt => ordering.is_lt(),
+                    PrimOp::IntLtEq => ordering.is_le(),
+                    PrimOp::IntGt => ordering.is_gt(),
+                    PrimOp::IntGtEq => ordering.is_ge(),
+                    _ => ordering.is_eq(),
+                })
+            }
             PrimOp::FloatAdd
             | PrimOp::FloatSub
             | PrimOp::FloatMul
@@ -1399,7 +1460,7 @@ impl<'p> Machine<'p, '_> {
                         }
                     }
                 };
-                Ok(Some(heap.float(value)))
+                Ok(heap.float(value))
             }
             PrimOp::FloatLt | PrimOp::FloatLtEq | PrimOp::FloatGt | PrimOp::FloatGtEq => {
                 let a = heap.read_float(arg(0)?)?;
@@ -1431,7 +1492,7 @@ impl<'p> Machine<'p, '_> {
             PrimOp::StringConcat => {
                 let mut string = heap.read_string(arg(0)?)?.clone();
                 string.push_str(heap.read_string(arg(1)?)?);
-                Ok(Some(heap.alloc_data(1, 0, Data::String(string))))
+                Ok(heap.alloc_data(1, 0, Data::String(string)))
             }
             PrimOp::StringStartsWith => {
                 let string = heap.read_string(arg(0)?)?;
@@ -1446,21 +1507,33 @@ impl<'p> Machine<'p, '_> {
                     ));
                 };
                 let rest = rest.into();
-                Ok(Some(heap.alloc_data(1, 0, Data::String(rest))))
+                Ok(heap.alloc_data(1, 0, Data::String(rest)))
             }
             PrimOp::Echo => {
                 let header = heap.read_string(arg(0)?)?;
                 let text = heap.read_string(arg(1)?)?;
                 self.stderr.push_str(&format!("{header}\n{text}\n"));
-                Ok(Some(Word::NIL))
+                Ok(Word::NIL)
             }
         }
     }
 }
 
-fn heap_int(word: Word) -> Result<i64, HeapError> {
-    match word.immediate() {
-        Some(n) => Ok(n),
-        None => malformed(format!("{:#x} is not an Int", word.0)),
+/// The message of the panic when a bit array segment's size is beyond the
+/// fixnum range (`gleam_rt_int_size`).
+pub const SIZE_TOO_LARGE: &str = "Bit array segment size is too large";
+
+/// An `Int` operation, with Erlang's semantics: truncating division, and 0
+/// when dividing by zero. `b` is ignored for `IntNegate`.
+pub fn int_op(op: PrimOp, a: BigInt, b: BigInt) -> BigInt {
+    match op {
+        PrimOp::IntAdd => a + b,
+        PrimOp::IntSub => a - b,
+        PrimOp::IntMul => a * b,
+        PrimOp::IntNegate => -a,
+        PrimOp::IntDiv | PrimOp::IntRem if b.is_zero() => BigInt::ZERO,
+        PrimOp::IntDiv => a / b,
+        PrimOp::IntRem => a % b,
+        _ => unreachable!("{} is not an Int operation", op.name()),
     }
 }

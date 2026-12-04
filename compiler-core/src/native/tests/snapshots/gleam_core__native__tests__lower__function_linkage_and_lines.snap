@@ -19,6 +19,6 @@ fn "my/mod.public"(v0:x) {
   return v0:x
 }
 
-private fn "my/mod.private"(v0:x!) {
-  return v0:x!
+private fn "my/mod.private"(v0:x) {
+  return v0:x
 }

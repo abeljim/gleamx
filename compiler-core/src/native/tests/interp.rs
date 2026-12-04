@@ -3,21 +3,26 @@
 use super::nir_text::parse;
 use super::rc::{compile, program, run};
 use crate::native::interp::{InterpError, MAX_INT, MIN_INT, MemoryFault, Program, Word};
+use crate::native::nir;
 
 /// Runs `t.main` of `src` after `rc`.
 fn eval(src: &str) -> Result<String, InterpError> {
     run(&compile(src), "t.main")
 }
 
-/// `t.main` applying `op` to two `Int`s.
-fn int_op(op: &str, a: i64, b: i64) -> Result<String, InterpError> {
+/// `t.main` applying `op` to two `Int`s (literals: fixnums or `BIGINT`s).
+fn int_op(
+    op: &str,
+    a: impl std::fmt::Display,
+    b: impl std::fmt::Display,
+) -> Result<String, InterpError> {
     eval(&format!(
         r#"
 module t
 fn "t.main"() {{
-  let v0! = {a}
-  let v1! = {b}
-  let v2! = {op}(v0, v1)
+  let v0 = {a}
+  let v1 = {b}
+  let v2 = {op}(v0, v1)
   return v2
 }}
 "#
@@ -39,12 +44,6 @@ fn "t.main"() {{
     ))
 }
 
-fn overflow() -> Result<String, InterpError> {
-    Err(InterpError::IntOverflow {
-        function: "t.main".into(),
-    })
-}
-
 fn ok(text: &str) -> Result<String, InterpError> {
     Ok(text.into())
 }
@@ -54,10 +53,76 @@ fn int_arithmetic() {
     assert_eq!(int_op("int_add", 2, 3), ok("5"));
     assert_eq!(int_op("int_sub", 2, 3), ok("-1"));
     assert_eq!(int_op("int_mul", -4, 3), ok("-12"));
-    assert_eq!(int_op("int_add", MAX_INT, 1), overflow());
-    assert_eq!(int_op("int_sub", MIN_INT, 1), overflow());
-    assert_eq!(int_op("int_mul", MAX_INT, 2), overflow());
     assert_eq!(int_op("int_add", MAX_INT, 0), Ok(MAX_INT.to_string()));
+}
+
+#[test]
+fn int_arithmetic_promotes_to_bigints() {
+    assert_eq!(int_op("int_add", MAX_INT, 1), ok("4611686018427387904"));
+    assert_eq!(int_op("int_sub", MIN_INT, 1), ok("-4611686018427387905"));
+    assert_eq!(int_op("int_mul", MAX_INT, 2), ok("9223372036854775806"));
+    assert_eq!(
+        int_op("int_mul", "18446744073709551616", "18446744073709551616"),
+        ok("340282366920938463463374607431768211456")
+    );
+    // Results in the fixnum range are fixnums again.
+    assert_eq!(
+        int_op("int_sub", "4611686018427387904", 1),
+        ok(&MAX_INT.to_string())
+    );
+    assert_eq!(
+        int_op("int_add", "-18446744073709551616", "18446744073709551617"),
+        ok("1")
+    );
+    assert_eq!(int_op("int_div", MIN_INT, -1), ok("4611686018427387904"));
+    assert_eq!(
+        int_op(
+            "int_div",
+            "-340282366920938463463374607431768211456",
+            "18446744073709551616"
+        ),
+        ok("-18446744073709551616")
+    );
+    assert_eq!(int_op("int_rem", "-18446744073709551617", 10), ok("-7"));
+    assert_eq!(int_op("int_div", "18446744073709551617", 0), ok("0"));
+    assert_eq!(int_op("int_lt", "-18446744073709551617", MIN_INT), ok("1"));
+    assert_eq!(
+        int_op("int_eq", "18446744073709551617", "18446744073709551617"),
+        ok("1")
+    );
+    assert_eq!(int_op("int_eq", "18446744073709551617", 1), ok("0"));
+}
+
+#[test]
+fn bigint_in_fixnum_range_is_malformed() {
+    let result = run(
+        &nir::Module {
+            name: "t".into(),
+            functions: vec![nir::Function {
+                symbol: "t.main".into(),
+                linkage: nir::Linkage::Public,
+                params: vec![],
+                vars: vec![nir::VarInfo {
+                    name: None,
+                    repr: nir::Repr::Any,
+                }],
+                body: nir::Stmt::Let {
+                    var: nir::Var(0),
+                    expr: nir::Expr::BigInt(5.into()),
+                    body: Box::new(nir::Stmt::Return(nir::Var(0))),
+                },
+                line: 1,
+            }],
+            constants: vec![],
+            externals: vec![],
+            custom_types: vec![],
+        },
+        "t.main",
+    );
+    assert!(
+        matches!(result, Err(InterpError::Malformed { .. })),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -68,7 +133,6 @@ fn int_division_truncates() {
     assert_eq!(int_op("int_rem", 7, -2), ok("1"));
     assert_eq!(int_op("int_div", 7, 0), ok("0"));
     assert_eq!(int_op("int_rem", 7, 0), ok("0"));
-    assert_eq!(int_op("int_div", MIN_INT, -1), overflow());
 }
 
 #[test]
@@ -78,15 +142,16 @@ fn int_negate_and_comparisons() {
             r#"
 module t
 fn "t.main"() {{
-  let v0! = {n}
-  let v1! = int_negate(v0)
+  let v0 = {n}
+  let v1 = int_negate(v0)
   return v1
 }}
 "#
         ))
     };
     assert_eq!(negate(5), ok("-5"));
-    assert_eq!(negate(MIN_INT), overflow());
+    assert_eq!(negate(MIN_INT), ok("4611686018427387904"));
+    assert_eq!(negate(-MAX_INT - 2), ok("4611686018427387905"));
     // Bools are the words 1 (False, rendered 0) and 3 (True, rendered 1).
     assert_eq!(int_op("int_lt", 1, 2), ok("1"));
     assert_eq!(int_op("int_lt_eq", 2, 2), ok("1"));
@@ -189,7 +254,7 @@ fn "t.main"() {
 "#
         ),
         Err(InterpError::Panic {
-            kind: crate::native::nir::PanicKind::Todo,
+            kind: nir::PanicKind::Todo,
             message: Some("oh no".into()),
             function: "main".into(),
             line: 12,

@@ -1,0 +1,16 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "pub fn main(n) { <<100_000_000_000_000_000_000:size(n)>> }"
+snapshot_kind: text
+---
+----- SOURCE CODE
+pub fn main(n) { <<100_000_000_000_000_000_000:size(n)>> }
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:n) {
+  let v1 = 100000000000000000000
+  let v2* = bits[int(v1, v0:n) big]
+  return v2*
+}

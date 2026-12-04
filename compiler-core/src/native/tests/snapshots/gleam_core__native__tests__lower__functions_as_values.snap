@@ -23,15 +23,15 @@ pub fn main() {
 ----- NIR
 module my/mod
 
-private fn "my/mod.local"(v0:x!) {
-  return v0:x!
+private fn "my/mod.local"(v0:x) {
+  return v0:x
 }
 
 fn "my/mod.main"() {
   let v0:a* = fn "my/mod.local"/1
   let v1:b* = fn "other.f"/1
   let v2! = 1
-  let v3! = call_closure v1:b*(v2!)
-  let v4! = call_closure v0:a*(v3!)
-  return v4!
+  let v3 = call_closure v1:b*(v2!)
+  let v4 = call_closure v0:a*(v3)
+  return v4
 }

@@ -9,7 +9,7 @@
 
 use super::builder::{Frame, hole};
 use super::case::Paths;
-use super::{Error, Lowerer, Result, int_value, string_literal};
+use super::{Error, Lowerer, Result, string_literal};
 use crate::ast::{
     self, BitArraySegment, Constant, IntOperator, SrcSpan, TypedConstant, TypedExpr,
     TypedExprBitArraySegment,
@@ -341,8 +341,7 @@ impl Lowerer<'_> {
     /// The size of a segment in bits.
     fn segment_size(&mut self, size: &TypedExpr, unit: u8) -> Result<Var> {
         if let Some(Literal::Int(value)) = literal_expr(size) {
-            let bits = int_value(&(value * unit), size.location())?;
-            return Ok(self.int(bits));
+            return Ok(self.int_literal(&(value * unit)));
         }
         let size = self.expr(size)?;
         if unit == 1 {
@@ -358,7 +357,7 @@ impl Lowerer<'_> {
             let mut sizes = [16, 32, 64].into_iter();
             let first = sizes.next().expect("a size");
             let key = this.int(first);
-            let is_first = this.prim(PrimOp::EqImmediate, vec![size, key]);
+            let is_first = this.prim(PrimOp::IntEq, vec![size, key]);
             let statement = this.float_size_or(is_first, sizes, size, cont)?;
             Ok(this.finish(statement))
         })?;
@@ -382,7 +381,7 @@ impl Lowerer<'_> {
             false,
             |this, cont| {
                 let key = this.int(next);
-                let is_next = this.prim(PrimOp::EqImmediate, vec![size, key]);
+                let is_next = this.prim(PrimOp::IntEq, vec![size, key]);
                 let statement = this.float_size_or(is_next, rest, size, cont)?;
                 Ok(this.finish(statement))
             },
@@ -420,7 +419,7 @@ impl Lowerer<'_> {
                 let size = self.offset(paths, bits, id, size, location)?;
                 let op = match operator {
                     SizeOperator::GreaterEqual => PrimOp::IntGtEq,
-                    SizeOperator::Equal => PrimOp::EqImmediate,
+                    SizeOperator::Equal => PrimOp::IntEq,
                 };
                 Ok(self.prim(op, vec![length, size]))
             }
@@ -431,7 +430,7 @@ impl Lowerer<'_> {
                 let eight = self.int(8);
                 let rest = self.prim(PrimOp::IntRem, vec![rest, eight]);
                 let zero = self.int(0);
-                Ok(self.prim(PrimOp::EqImmediate, vec![rest, zero]))
+                Ok(self.prim(PrimOp::IntEq, vec![rest, zero]))
             }
             BitArrayTest::ReadSizeIsNotNegative { size } => {
                 let size = self
@@ -499,10 +498,9 @@ impl Lowerer<'_> {
                 ..
             } => Ok(self.let_(Expr::Nullary { tag: 0 }, Repr::Immediate)),
             BitArrayMatchedValue::LiteralInt { value, .. } => {
-                let expected = int_value(value, location)?;
                 let read = self.read_segment(paths, bits, id, read_action, location)?;
-                let expected = self.int(expected);
-                Ok(self.prim(PrimOp::EqImmediate, vec![read, expected]))
+                let expected = self.int_literal(value);
+                Ok(self.prim(PrimOp::IntEq, vec![read, expected]))
             }
             BitArrayMatchedValue::LiteralFloat(value) => {
                 let expected: f64 = value.replace("_", "").parse().expect("float literal");
@@ -611,8 +609,7 @@ impl Lowerer<'_> {
     ) -> Result<Var> {
         let mut pieces = vec![];
         if offset.constant != BigInt::ZERO || offset.is_zero() {
-            let constant = int_value(&offset.constant, location)?;
-            pieces.push(self.int(constant));
+            pieces.push(self.int_literal(&offset.constant));
         }
         let mut variables: Vec<_> = offset.variables.iter().collect();
         variables.sort_by(|(a, _), (b, _)| a.name().cmp(b.name()));
@@ -648,10 +645,7 @@ impl Lowerer<'_> {
         location: SrcSpan,
     ) -> Result<Option<Var>> {
         Ok(Some(match size {
-            ReadSize::ConstantBits(value) => {
-                let value = int_value(value, location)?;
-                self.int(value)
-            }
+            ReadSize::ConstantBits(value) => self.int_literal(value),
             ReadSize::VariableBits { variable, unit } => {
                 let value = self.variable_usage(paths, bits, id, variable, location)?;
                 if *unit == 1 {

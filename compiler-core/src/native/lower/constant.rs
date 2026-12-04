@@ -7,7 +7,7 @@
 //! `String`, `BitArray`, constructor without fields), which is inlined.
 
 use super::{
-    Error, Lowerer, Result, bit_array, check_field_count, constructor_tag, int_value, linkage,
+    Error, Lowerer, Result, bit_array, check_field_count, constructor_tag, int_constant, linkage,
     string_literal,
 };
 use crate::ast::{Constant, SrcSpan, TypedConstant, TypedModuleConstant};
@@ -83,10 +83,8 @@ impl Lowerer<'_> {
     fn constant_value(&mut self, constant: &TypedConstant) -> Result<ConstantValue> {
         match constant {
             Constant::Int {
-                int_value: value,
-                location,
-                ..
-            } => Ok(ConstantValue::Int(int_value(value, *location)?)),
+                int_value: value, ..
+            } => Ok(int_constant(value)),
             Constant::Float { float_value, .. } => Ok(ConstantValue::Float(float_value.value())),
             Constant::String { .. } | Constant::StringConcatenation { .. } => {
                 Ok(ConstantValue::String(self.constant_string(constant)?))
@@ -261,13 +259,8 @@ impl Lowerer<'_> {
     pub(super) fn constant_expr(&mut self, constant: &TypedConstant) -> Result<Var> {
         match constant {
             Constant::Int {
-                int_value: value,
-                location,
-                ..
-            } => {
-                let value = int_value(value, *location)?;
-                Ok(self.let_(Expr::Int(value), Repr::Immediate))
-            }
+                int_value: value, ..
+            } => Ok(self.int_literal(value)),
             Constant::Float { float_value, .. } => {
                 Ok(self.let_(Expr::Float(float_value.value()), Repr::Boxed))
             }

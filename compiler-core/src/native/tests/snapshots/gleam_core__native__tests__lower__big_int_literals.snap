@@ -1,0 +1,51 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nconst big = 4_611_686_018_427_387_904\n\npub fn main(x: Int) {\n  let _ = -4_611_686_018_427_387_905\n  let _ = x == 100_000_000_000_000_000_000\n  case x {\n    1 -> big\n    100_000_000_000_000_000_000 -> 2\n    -100_000_000_000_000_000_000 -> 3\n    _ -> x\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+const big = 4_611_686_018_427_387_904
+
+pub fn main(x: Int) {
+  let _ = -4_611_686_018_427_387_905
+  let _ = x == 100_000_000_000_000_000_000
+  case x {
+    1 -> big
+    100_000_000_000_000_000_000 -> 2
+    -100_000_000_000_000_000_000 -> 3
+    _ -> x
+  }
+}
+
+
+----- NIR
+module my/mod
+private const "my/mod.big" = 4611686018427387904
+
+fn "my/mod.main"(v0:x) {
+  let v1 = -4611686018427387905
+  let v2 = 100000000000000000000
+  let v3! = int_eq(v0:x, v2)
+  switch int v0:x {
+    1 ->
+      let v4 = 4611686018427387904
+      return v4
+    _ ->
+      let v5 = 100000000000000000000
+      let v6! = int_eq(v0:x, v5)
+      if v6! {
+        let v7! = 2
+        return v7!
+      } else {
+        let v8 = -100000000000000000000
+        let v9! = int_eq(v0:x, v8)
+        if v9! {
+          let v10! = 3
+          return v10!
+        } else {
+          return v0:x
+        }
+      }
+  }
+}

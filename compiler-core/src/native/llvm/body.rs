@@ -4,6 +4,10 @@
 //! is emitted after `rest`, once the jumps into it from `rest` are known, and
 //! the phis are completed after the body (which can jump to its own join
 //! point, for loops).
+//!
+//! `Int` operations have an inline fast path for fixnums and call the
+//! runtime (`gleam_rt_int_*`) when an operand is a `BIGINT` or the result
+//! is outside the fixnum range.
 
 mod bits;
 
@@ -25,9 +29,6 @@ use crate::native::nir::{self, Expr, ObjectLayout, PrimOp, Repr, Stmt, SwitchOn,
 
 type Block = WipFunctionBlockIndex;
 
-const INT_OVERFLOW: &str =
-    "Int overflow: arbitrary precision integers are not yet supported on the native target";
-
 /// Defines `function`, which [`State::declare_functions`] has declared.
 pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Function) {
     let callee = state.gleam_function(b, &function.symbol, function.params.len());
@@ -39,8 +40,8 @@ pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Fun
         vars: vec![None; function.vars.len()],
         uncounted: vec![false; function.vars.len()],
         joins: HashMap::new(),
-        overflow: None,
         ints: bits::known_ints(function),
+        slow_drops: Vec::new(),
     };
     for (index, param) in function.params.iter().enumerate() {
         let value = body.wip.arg(index as u32);
@@ -66,21 +67,16 @@ struct Body<'s, 'm, 'b> {
     /// constant, a function reference): `Dup` and `Drop` do nothing for them.
     uncounted: Vec<bool>,
     joins: HashMap<nir::JoinId, Join>,
-    /// The block panicking with an Int overflow, shared by the function.
-    overflow: Option<Block>,
     /// The `Int` literals of variables bound to one, for the bit array fast
     /// paths.
     ints: HashMap<Var, i64>,
+    /// Operands of the `Int` operation being emitted to drop on its slow
+    /// path only (see `Stmt::Let`); the slow path takes them.
+    slow_drops: Vec<Var>,
 }
 
 impl Body<'_, '_, '_> {
     fn finish(mut self) {
-        if let Some(block) = self.overflow {
-            self.switch_to(block);
-            let message = self.state.string(self.wip.builder, &INT_OVERFLOW.into());
-            let line = self.function.line;
-            self.panic(nir::PanicKind::Panic.code(), line, message.to_value());
-        }
         // Blocks are created before the branches into them are known.
         for block in &mut self.wip.blocks {
             block.incoming = block.branches;
@@ -277,11 +273,34 @@ impl Body<'_, '_, '_> {
                         let _ = self.wip.ret(result);
                         return;
                     }
+                    // `rc` drops the operands an `Int` operation uses last
+                    // right after it: they are no-ops on its fast path
+                    // (fixnums), so only its slow path does them.
+                    let mut body = &**body;
+                    if let Expr::Prim { op, args } = expr
+                        && fuses_drops(*op)
+                    {
+                        while let Stmt::Drop {
+                            var: dropped,
+                            body: rest,
+                        } = body
+                            && args.contains(dropped)
+                            && !self.slow_drops.contains(dropped)
+                        {
+                            self.slow_drops.push(*dropped);
+                            body = rest;
+                        }
+                    }
                     let value = self.expr(expr);
+                    for dropped in std::mem::take(&mut self.slow_drops) {
+                        // Not fused (the operation had no slow path).
+                        self.drop(dropped);
+                    }
                     self.bind(*var, value);
                     let uncounted = match expr {
                         Expr::Var(other) => self.is_uncounted(*other),
                         Expr::Int(_)
+                        | Expr::BigInt(_)
                         | Expr::Float(_)
                         | Expr::String(_)
                         | Expr::Nullary { .. }
@@ -581,14 +600,6 @@ impl Body<'_, '_, '_> {
         let _ = self.wip.unreachable();
     }
 
-    /// A panic in the current function, at `line`.
-    fn panic(&mut self, kind: u32, line: u32, message: Value) {
-        let symbol = self.function.symbol.clone();
-        let prefix = format!("{}.", self.state.module.name);
-        let name = symbol.strip_prefix(prefix.as_str()).unwrap_or(&symbol);
-        self.panic_in(kind, name, line, message);
-    }
-
     // --- Expressions -----------------------------------------------------
 
     /// A call returned straight away: a `tail call`.
@@ -649,6 +660,7 @@ impl Body<'_, '_, '_> {
         match expr {
             Expr::Var(var) => self.var(*var),
             Expr::Int(n) => self.int(fixnum(*n)),
+            Expr::BigInt(n) => self.state.big_int(self.wip.builder, n).to_value(),
             Expr::Float(x) => self.state.float(self.wip.builder, *x).to_value(),
             Expr::String(text) => self.state.string(self.wip.builder, text).to_value(),
             Expr::Nullary { tag } => self.int(immediate(*tag)),
@@ -683,8 +695,9 @@ impl Body<'_, '_, '_> {
                 )
             }
             Expr::Prim { op, args } => {
+                let fixnums: Vec<bool> = args.iter().map(|arg| self.is_fixnum(*arg)).collect();
                 let args = self.vars(args);
-                self.prim(*op, &args)
+                self.prim(*op, &args, &fixnums)
             }
             Expr::Construct { tag, fields } => {
                 let header = header_word(1, *tag, KIND_FIELDS, fields.len());
@@ -731,39 +744,6 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// Branches to the overflow panic if `overflowed` (an `i1`) is set.
-    fn check_overflow(&mut self, overflowed: Value) {
-        let panic = match self.overflow {
-            Some(block) => block,
-            None => {
-                let block = self.block();
-                self.overflow = Some(block);
-                block
-            }
-        };
-        let ok = self.block();
-        let _ = self
-            .wip
-            .br_cond(overflowed, panic, ok, WipFunctionBrCondWeights::None);
-        self.switch_to(ok);
-    }
-
-    /// `lhs op rhs` with an `llvm.*.with.overflow` intrinsic, panicking on
-    /// overflow.
-    fn checked(&mut self, intrinsic: Intrinsic, lhs: Value, rhs: Value) -> Value {
-        let result = self.wip.call_intrinsic(
-            FastMathKind::Normal,
-            FunctionAttributes::NONE,
-            intrinsic,
-            &[Type::I64],
-            &[lhs, rhs],
-            b"",
-        );
-        let overflowed = self.wip.extract_value(result, &[1], b"");
-        self.check_overflow(overflowed);
-        self.wip.extract_value(result, &[0], b"")
-    }
-
     /// The `double` of a `Float` object.
     fn unbox_float(&mut self, word: Value) -> Value {
         let pointer = self.at(word, 8);
@@ -777,66 +757,84 @@ impl Body<'_, '_, '_> {
         self.word_of(pointer)
     }
 
-    fn prim(&mut self, op: PrimOp, args: &[Value]) -> Value {
+    /// `args` are the operands' words; `fixnums` says which are known to
+    /// be fixnums.
+    fn prim(&mut self, op: PrimOp, args: &[Value], fixnums: &[bool]) -> Value {
         use FunctionInstructionTag as T;
         let (a, b) = match *args {
             [a] if op.arity() == 1 => (a, a),
             [a, b] if op.arity() == 2 => (a, b),
             _ => panic!("{} takes {} arguments", op.name(), op.arity()),
         };
+        let operands: Vec<(Value, bool)> = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| (*arg, fixnums.get(i).copied().unwrap_or(false)))
+            .collect();
+        let operands = operands.as_slice();
         match op {
             // a + b - 1 = ((x + y) << 1) | 1
-            PrimOp::IntAdd => {
-                let one = self.int(1);
-                let b = self.bin(T::Sub, b, one);
-                self.checked(Intrinsic::SaddWithOverflow, a, b)
-            }
+            PrimOp::IntAdd => self.int_op(operands, RuntimeFunction::IntAdd, |this, a, b| {
+                let one = this.int(1);
+                let b = this.bin(T::Sub, b, one);
+                this.with_overflow(Intrinsic::SaddWithOverflow, a, b)
+            }),
             // a - (b - 1) = ((x - y) << 1) | 1
-            PrimOp::IntSub => {
-                let one = self.int(1);
-                let b = self.bin(T::Sub, b, one);
-                self.checked(Intrinsic::SsubWithOverflow, a, b)
-            }
+            PrimOp::IntSub => self.int_op(operands, RuntimeFunction::IntSub, |this, a, b| {
+                let one = this.int(1);
+                let b = this.bin(T::Sub, b, one);
+                this.with_overflow(Intrinsic::SsubWithOverflow, a, b)
+            }),
             // (a - 1) * y + 1 = ((x * y) << 1) | 1
-            PrimOp::IntMul => {
-                let one = self.int(1);
-                let a = self.bin(T::Sub, a, one);
-                let y = self.bin(T::Ashr, b, one);
-                let product = self.checked(Intrinsic::SmulWithOverflow, a, y);
-                self.bin(T::Or, product, one)
-            }
+            PrimOp::IntMul => self.int_op(operands, RuntimeFunction::IntMul, |this, a, b| {
+                let one = this.int(1);
+                let a = this.bin(T::Sub, a, one);
+                let y = this.bin(T::Ashr, b, one);
+                let (product, overflowed) = this.with_overflow(Intrinsic::SmulWithOverflow, a, y);
+                (this.bin(T::Or, product, one), overflowed)
+            }),
             PrimOp::IntDiv | PrimOp::IntRem => {
-                let one = self.int(1);
-                let zero = self.int(0);
-                let x = self.bin(T::Ashr, a, one);
-                let y = self.bin(T::Ashr, b, one);
-                let by_zero = self.icmp(IntegerCondition::Eq, y, zero);
-                let divisor = self.select(by_zero, one, y);
-                let tag = if op == PrimOp::IntDiv {
-                    T::Sdiv
+                let slow = if op == PrimOp::IntDiv {
+                    RuntimeFunction::IntDiv
                 } else {
-                    T::Srem
+                    RuntimeFunction::IntRem
                 };
-                let result = self.bin(tag, x, divisor);
-                let result = self.select(by_zero, zero, result);
-                // Only -2^62 / -1 is out of range.
-                let doubled = if op == PrimOp::IntDiv {
-                    self.checked(Intrinsic::SaddWithOverflow, result, result)
-                } else {
-                    self.bin(T::Shl, result, one)
-                };
-                self.bin(T::Or, doubled, one)
+                self.int_op(operands, slow, |this, a, b| {
+                    let one = this.int(1);
+                    let zero = this.int(0);
+                    let x = this.bin(T::Ashr, a, one);
+                    let y = this.bin(T::Ashr, b, one);
+                    let by_zero = this.icmp(IntegerCondition::Eq, y, zero);
+                    let divisor = this.select(by_zero, one, y);
+                    let tag = if op == PrimOp::IntDiv {
+                        T::Sdiv
+                    } else {
+                        T::Srem
+                    };
+                    let result = this.bin(tag, x, divisor);
+                    let result = this.select(by_zero, zero, result);
+                    if op == PrimOp::IntDiv {
+                        // Only -2^62 / -1 is out of range.
+                        let (doubled, overflowed) =
+                            this.with_overflow(Intrinsic::SaddWithOverflow, result, result);
+                        (this.bin(T::Or, doubled, one), overflowed)
+                    } else {
+                        let doubled = this.bin(T::Shl, result, one);
+                        (this.bin(T::Or, doubled, one), None)
+                    }
+                })
             }
             // 2 - a = ((-x) << 1) | 1
-            PrimOp::IntNegate => {
-                let two = self.int(2);
-                self.checked(Intrinsic::SsubWithOverflow, two, a)
-            }
+            PrimOp::IntNegate => self.int_op(operands, RuntimeFunction::IntNegate, |this, a, _| {
+                let two = this.int(2);
+                this.with_overflow(Intrinsic::SsubWithOverflow, two, a)
+            }),
             // Fixnums compare like the integers they encode.
-            PrimOp::IntLt => self.compare_ints(IntegerCondition::Slt, a, b),
-            PrimOp::IntLtEq => self.compare_ints(IntegerCondition::Sle, a, b),
-            PrimOp::IntGt => self.compare_ints(IntegerCondition::Sgt, a, b),
-            PrimOp::IntGtEq => self.compare_ints(IntegerCondition::Sge, a, b),
+            PrimOp::IntLt => self.compare_ints(IntegerCondition::Slt, operands),
+            PrimOp::IntLtEq => self.compare_ints(IntegerCondition::Sle, operands),
+            PrimOp::IntGt => self.compare_ints(IntegerCondition::Sgt, operands),
+            PrimOp::IntGtEq => self.compare_ints(IntegerCondition::Sge, operands),
+            PrimOp::IntEq => self.int_eq(operands),
             PrimOp::FloatAdd => self.float_op(T::Fadd, a, b),
             PrimOp::FloatSub => self.float_op(T::Fsub, a, b),
             PrimOp::FloatMul => self.float_op(T::Fmul, a, b),
@@ -866,7 +864,10 @@ impl Body<'_, '_, '_> {
                 let two = self.int(2);
                 self.bin(T::Xor, a, two)
             }
-            PrimOp::EqImmediate => self.compare_ints(IntegerCondition::Eq, a, b),
+            PrimOp::EqImmediate => {
+                let equal = self.icmp(IntegerCondition::Eq, a, b);
+                self.bool_word(equal)
+            }
             PrimOp::EqString => self.call_runtime(RuntimeFunction::StringEq, &[a, b]),
             PrimOp::Eq => self.call_runtime(RuntimeFunction::Eq, &[a, b]),
             PrimOp::StringConcat => self.call_runtime(RuntimeFunction::StringConcat, &[a, b]),
@@ -880,9 +881,204 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    fn compare_ints(&mut self, condition: IntegerCondition, a: Value, b: Value) -> Value {
-        let result = self.icmp(condition, a, b);
-        self.bool_word(result)
+    // --- Ints -------------------------------------------------------------
+
+    /// Whether `var` is known to hold a fixnum: an `Immediate` (an `Int`
+    /// literal in the fixnum range, a bit array length) or a variable bound
+    /// to an `Int` literal.
+    fn is_fixnum(&self, var: Var) -> bool {
+        self.function.repr(var) == Repr::Immediate || self.ints.contains_key(&var)
+    }
+
+    /// An `i1`: whether all the words not known to be fixnums are fixnums;
+    /// `None` when they are all known to be.
+    fn all_fixnums(&mut self, operands: &[(Value, bool)]) -> Option<Value> {
+        let low_bits = self.low_bits(operands)?;
+        let zero = self.int(0);
+        Some(self.icmp(IntegerCondition::Ne, low_bits, zero))
+    }
+
+    /// An `i1`: whether a word not known to be a fixnum is a pointer; `None`
+    /// when they are all known to be fixnums.
+    fn any_pointer(&mut self, operands: &[(Value, bool)]) -> Option<Value> {
+        let low_bits = self.low_bits(operands)?;
+        let zero = self.int(0);
+        Some(self.icmp(IntegerCondition::Eq, low_bits, zero))
+    }
+
+    /// The `and` of the low bits of the words not known to be fixnums.
+    fn low_bits(&mut self, operands: &[(Value, bool)]) -> Option<Value> {
+        let unknown: Vec<Value> = operands
+            .iter()
+            .filter(|(_, known)| !known)
+            .map(|(word, _)| *word)
+            .collect();
+        let (first, rest) = unknown.split_first()?;
+        let mut combined = *first;
+        for word in rest {
+            combined = self.bin(FunctionInstructionTag::And, combined, *word);
+        }
+        let one = self.int(1);
+        Some(self.bin(FunctionInstructionTag::And, combined, one))
+    }
+
+    /// `lhs op rhs` with an `llvm.*.with.overflow` intrinsic: the result and
+    /// whether it overflowed (an `i1`).
+    fn with_overflow(
+        &mut self,
+        intrinsic: Intrinsic,
+        lhs: Value,
+        rhs: Value,
+    ) -> (Value, Option<Value>) {
+        let result = self.wip.call_intrinsic(
+            FastMathKind::Normal,
+            FunctionAttributes::NONE,
+            intrinsic,
+            &[Type::I64],
+            &[lhs, rhs],
+            b"",
+        );
+        let overflowed = self.wip.extract_value(result, &[1], b"");
+        let value = self.wip.extract_value(result, &[0], b"");
+        (value, Some(overflowed))
+    }
+
+    /// An `Int` operation: `fast` computes the result from fixnum words (and
+    /// whether it is outside the fixnum range, if it can be); otherwise the
+    /// runtime's `slow` computes it from the words.
+    ///
+    /// `fast` runs whatever the words are (its instructions have no side
+    /// effects or undefined behaviour on pointers), so a single branch
+    /// takes the slow path when an operand is not a fixnum or the result
+    /// overflows.
+    fn int_op(
+        &mut self,
+        operands: &[(Value, bool)],
+        slow: RuntimeFunction,
+        fast: impl FnOnce(&mut Self, Value, Value) -> (Value, Option<Value>),
+    ) -> Value {
+        let words: Vec<Value> = operands.iter().map(|(word, _)| *word).collect();
+        let (a, b) = match *words.as_slice() {
+            [a] => (a, a),
+            [a, b] => (a, b),
+            _ => panic!("an Int operation takes 1 or 2 operands"),
+        };
+        let not_fixnums = self.any_pointer(operands);
+        let (fast_result, overflowed) = fast(self, a, b);
+        let slow_needed = match (not_fixnums, overflowed) {
+            (Some(not_fixnums), Some(overflowed)) => {
+                Some(self.bin(FunctionInstructionTag::Or, not_fixnums, overflowed))
+            }
+            (condition, None) | (None, condition) => condition,
+        };
+        let Some(slow_needed) = slow_needed else {
+            return fast_result;
+        };
+        let fast_end = self.wip.cursor.block;
+        let slow_block = self.block();
+        let done = self.block();
+        let _ = self.wip.br_cond(
+            slow_needed,
+            slow_block,
+            done,
+            WipFunctionBrCondWeights::ElseLikely,
+        );
+        self.switch_to(slow_block);
+        let slow_result = self.call_runtime(slow, &words);
+        self.drop_slow_operands();
+        let slow_end = self.wip.cursor.block;
+        let _ = self.wip.br(done);
+        self.switch_to(done);
+        let phi = self.wip.open_phi(Type::I64, b"");
+        phi.finish_open(
+            &[fast_result, slow_result],
+            &[fast_end, slow_end],
+            &mut self.wip,
+        );
+        phi.to_value()
+    }
+
+    /// Emits the drops of `slow_drops`, on the slow path of an `Int`
+    /// operation.
+    fn drop_slow_operands(&mut self) {
+        for dropped in std::mem::take(&mut self.slow_drops) {
+            self.drop(dropped);
+        }
+    }
+
+    /// An `i1`: `gleam_rt_int_compare(a, b)` (-1, 0 or 1) `condition` 0.
+    fn slow_compare(&mut self, condition: IntegerCondition, a: Value, b: Value) -> Value {
+        let order = self.call_runtime(RuntimeFunction::IntCompare, &[a, b]);
+        let zero = self.int(0);
+        self.icmp(condition, order, zero)
+    }
+
+    /// `a < b` and the like, as a Bool word.
+    fn compare_ints(&mut self, condition: IntegerCondition, operands: &[(Value, bool)]) -> Value {
+        let [(a, _), (b, _)] = *operands else {
+            panic!("an Int comparison takes 2 operands")
+        };
+        let Some(fixnums) = self.all_fixnums(operands) else {
+            let result = self.icmp(condition, a, b);
+            return self.bool_word(result);
+        };
+        let fast_block = self.block();
+        let slow_block = self.block();
+        let done = self.block();
+        let _ = self.wip.br_cond(
+            fixnums,
+            fast_block,
+            slow_block,
+            WipFunctionBrCondWeights::ThenLikely,
+        );
+        self.switch_to(fast_block);
+        let fast_result = self.icmp(condition, a, b);
+        let _ = self.wip.br(done);
+        self.switch_to(slow_block);
+        let slow_result = self.slow_compare(condition, a, b);
+        self.drop_slow_operands();
+        let slow_end = self.wip.cursor.block;
+        let _ = self.wip.br(done);
+        self.switch_to(done);
+        let phi = self.wip.open_phi(Type::I1, b"");
+        phi.finish_open(
+            &[fast_result, slow_result],
+            &[fast_block, slow_end],
+            &mut self.wip,
+        );
+        self.bool_word(phi.to_value())
+    }
+
+    /// `a == b` on `Int`s, as a Bool word. Ints are canonical (a value in
+    /// the fixnum range is always a fixnum), so different words are equal
+    /// only when both are `BIGINT`s.
+    fn int_eq(&mut self, operands: &[(Value, bool)]) -> Value {
+        let [(a, a_known), (b, b_known)] = *operands else {
+            panic!("int_eq takes 2 operands")
+        };
+        let same = self.icmp(IntegerCondition::Eq, a, b);
+        if a_known || b_known {
+            return self.bool_word(same);
+        }
+        let either = self.bin(FunctionInstructionTag::Or, a, b);
+        let either_immediate = self.is_immediate(either);
+        let decided = self.bin(FunctionInstructionTag::Or, same, either_immediate);
+        let entry = self.wip.cursor.block;
+        let slow_block = self.block();
+        let done = self.block();
+        let _ = self.wip.br_cond(
+            decided,
+            done,
+            slow_block,
+            WipFunctionBrCondWeights::ThenLikely,
+        );
+        self.switch_to(slow_block);
+        let slow_result = self.slow_compare(IntegerCondition::Eq, a, b);
+        let _ = self.wip.br(done);
+        self.switch_to(done);
+        let phi = self.wip.open_phi(Type::I1, b"");
+        phi.finish_open(&[same, slow_result], &[entry, slow_block], &mut self.wip);
+        self.bool_word(phi.to_value())
     }
 
     fn compare_floats(&mut self, condition: FloatCondition, a: Value, b: Value) -> Value {
@@ -898,4 +1094,23 @@ impl Body<'_, '_, '_> {
         let result = self.bin(tag, x, y);
         self.box_float(result)
     }
+}
+
+/// Whether the fast path of `op` is only taken when all its operands are
+/// fixnums, so dropping them there does nothing (not `IntEq`, whose fast
+/// path also compares a fixnum with a pointer).
+fn fuses_drops(op: PrimOp) -> bool {
+    matches!(
+        op,
+        PrimOp::IntAdd
+            | PrimOp::IntSub
+            | PrimOp::IntMul
+            | PrimOp::IntDiv
+            | PrimOp::IntRem
+            | PrimOp::IntNegate
+            | PrimOp::IntLt
+            | PrimOp::IntLtEq
+            | PrimOp::IntGt
+            | PrimOp::IntGtEq
+    )
 }

@@ -17,21 +17,21 @@ pub fn main() {
 ----- NIR
 module my/mod
 
-private fn "my/mod.add"(v0:a!, v1:b!) {
-  let v2! = int_add(v0:a!, v1:b!)
-  return v2!
+private fn "my/mod.add"(v0:a, v1:b) {
+  let v2 = int_add(v0:a, v1:b)
+  return v2
 }
 
-private fn "my/mod.main$1"(v0*, v1:_capture!) {
+private fn "my/mod.main$1"(v0*, v1:_capture) {
   let v2:x! = v0*.0 (closure/1)
-  let v3! = call "my/mod.add"(v1:_capture!, v2:x!)
-  return v3!
+  let v3 = call "my/mod.add"(v1:_capture, v2:x!)
+  return v3
 }
 
 fn "my/mod.main"() {
   let v0:x! = 1
   let v1:f* = closure "my/mod.main$1"[v0:x!]
   let v2! = 2
-  let v3! = call_closure v1:f*(v2!)
-  return v3!
+  let v3 = call_closure v1:f*(v2!)
+  return v3
 }

@@ -167,11 +167,36 @@ pub fn main() {
 }
 
 #[test]
-fn int_literal_out_of_range() {
-    assert_unsupported(
-        "pub fn main() { 4_611_686_018_427_387_904 }",
-        "Int literals",
-        "4_611_686_018_427_387_904",
+fn big_int_literals() {
+    assert_nir!(
+        r#"
+const big = 4_611_686_018_427_387_904
+
+pub fn main(x: Int) {
+  let _ = -4_611_686_018_427_387_905
+  let _ = x == 100_000_000_000_000_000_000
+  case x {
+    1 -> big
+    100_000_000_000_000_000_000 -> 2
+    -100_000_000_000_000_000_000 -> 3
+    _ -> x
+  }
+}
+"#
+    );
+}
+
+#[test]
+fn case_on_big_int_literals_only() {
+    assert_nir!(
+        r#"
+pub fn main(x: Int) {
+  case x {
+    100_000_000_000_000_000_000 -> 1
+    _ -> 2
+  }
+}
+"#
     );
 }
 
@@ -938,12 +963,8 @@ pub fn main(x: Result(Int, Nil)) -> String {
 }
 
 #[test]
-fn bit_array_big_int_with_dynamic_size_unsupported() {
-    assert_unsupported(
-        "pub fn main(n) { <<100_000_000_000_000_000_000:size(n)>> }",
-        "Int literals outside",
-        "100_000",
-    );
+fn bit_array_big_int_with_dynamic_size() {
+    assert_nir!("pub fn main(n) { <<100_000_000_000_000_000_000:size(n)>> }");
 }
 
 #[test]

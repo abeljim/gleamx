@@ -16,16 +16,16 @@ pub fn loop(n: Int, acc: Int) -> Int {
 ----- NIR
 module my/mod
 
-fn "my/mod.loop"(v0:n!, v1:acc!) {
+fn "my/mod.loop"(v0:n, v1:acc) {
   let v2! = 0
-  let v3! = eq_immediate(v0:n!, v2!)
+  let v3! = int_eq(v0:n, v2!)
   if v3! {
-    return v1:acc!
+    return v1:acc
   } else {
     let v4! = 1
-    let v5! = int_sub(v0:n!, v4!)
-    let v6! = int_add(v1:acc!, v0:n!)
-    let v7! = call "my/mod.loop"(v5!, v6!)
-    return v7!
+    let v5 = int_sub(v0:n, v4!)
+    let v6 = int_add(v1:acc, v0:n)
+    let v7 = call "my/mod.loop"(v5, v6)
+    return v7
   }
 }

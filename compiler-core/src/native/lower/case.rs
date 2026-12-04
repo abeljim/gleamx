@@ -14,9 +14,7 @@
 
 use super::builder::{Frame, hole};
 use super::expr::Cont;
-use super::{
-    Error, Lowerer, Result, check_field_count, int_value, is_bool, string_literal, tuple_arity,
-};
+use super::{Error, Lowerer, Result, check_field_count, is_bool, string_literal, tuple_arity};
 use crate::ast::{
     AssignmentKind, ClauseGuard, Pattern, SrcSpan, TypedAssignment, TypedClause, TypedClauseGuard,
     TypedExpr,
@@ -26,7 +24,7 @@ use crate::exhaustiveness::{
     Variable,
 };
 use crate::native::nir::{
-    Expr, JoinId, ObjectLayout, PanicKind, PrimOp, Repr, Stmt, SwitchOn, Var,
+    self, Expr, JoinId, ObjectLayout, PanicKind, PrimOp, Repr, Stmt, SwitchOn, Var,
 };
 use ecow::EcoString;
 use std::collections::{BTreeMap, HashMap};
@@ -145,10 +143,14 @@ fn bound_names(lowerer: &Lowerer<'_>, body: &Body) -> Vec<(EcoString, Repr)> {
     for (name, value) in &body.bindings {
         let repr = match value {
             BoundValue::Variable(variable) => lowerer.repr(&variable.type_),
-            BoundValue::LiteralInt(_) => Repr::Immediate,
+            BoundValue::LiteralInt(value) => match nir::fixnum_value(value) {
+                Some(_) => Repr::Immediate,
+                None => Repr::Any,
+            },
             BoundValue::LiteralString(_) | BoundValue::LiteralFloat(_) => Repr::Boxed,
             BoundValue::BitArraySlice { read_action, .. } => match read_action.type_ {
-                ReadType::Int | ReadType::UtfCodepoint => Repr::Immediate,
+                ReadType::Int => Repr::Any,
+                ReadType::UtfCodepoint => Repr::Immediate,
                 ReadType::Float | ReadType::BitArray | ReadType::String => Repr::Boxed,
             },
         };
@@ -412,10 +414,7 @@ impl<'a> Lowerer<'a> {
             BoundValue::LiteralString(value) => {
                 Ok(self.let_(Expr::String(string_literal(value)), Repr::Boxed))
             }
-            BoundValue::LiteralInt(value) => {
-                let value = int_value(value, location)?;
-                Ok(self.let_(Expr::Int(value), Repr::Immediate))
-            }
+            BoundValue::LiteralInt(value) => Ok(self.int_literal(value)),
             BoundValue::LiteralFloat(value) => {
                 let value = value.replace("_", "").parse().expect("float literal");
                 Ok(self.let_(Expr::Float(value), Repr::Boxed))
@@ -593,16 +592,30 @@ impl<'a> Lowerer<'a> {
 
             RuntimeCheck::Int { .. } => {
                 let value = self.materialize(&mut paths, variable.id);
+                // Fixnum keys are a switch; a `BIGINT` never equals one, so
+                // keys outside the fixnum range are compared in its default
+                // branch.
                 let mut cases = Vec::with_capacity(choices.len());
+                let mut big = vec![];
                 for (check, decision) in choices {
                     let RuntimeCheck::Int { int_value: key } = check else {
                         unreachable!("mixed checks in a switch")
                     };
-                    let key = int_value(key, location)?;
-                    let case = self.branch(|this| this.decision(tree, paths.clone(), decision))?;
-                    cases.push((key, case));
+                    match nir::fixnum_value(key) {
+                        Some(key) => {
+                            let case =
+                                self.branch(|this| this.decision(tree, paths.clone(), decision))?;
+                            cases.push((key, case));
+                        }
+                        None => big.push((key, decision)),
+                    }
                 }
-                let default = self.branch(|this| this.decision(tree, paths.clone(), fallback))?;
+                let default = self.branch(|this| {
+                    this.big_int_checks(tree, paths.clone(), value, &big, fallback)
+                })?;
+                if cases.is_empty() {
+                    return Ok(self.finish(default));
+                }
                 Ok(self.finish(Stmt::Switch {
                     value,
                     on: SwitchOn::Int,
@@ -618,6 +631,31 @@ impl<'a> Lowerer<'a> {
                 self.literal_checks(tree, paths, variable, value, choices, fallback)
             }
         }
+    }
+
+    /// `if value == key1 { .. } else if value == key2 { .. } else ..` for
+    /// `Int` keys outside the fixnum range.
+    fn big_int_checks(
+        &mut self,
+        tree: &mut Tree<'_>,
+        paths: Paths,
+        value: Var,
+        keys: &[(&num_bigint::BigInt, &Decision)],
+        fallback: &Decision,
+    ) -> Result<Stmt> {
+        let Some(((key, decision), rest)) = keys.split_first() else {
+            return self.decision(tree, paths, fallback);
+        };
+        let key = self.int_literal(key);
+        let condition = self.prim(PrimOp::IntEq, vec![value, key]);
+        let then = self.branch(|this| this.decision(tree, paths.clone(), decision))?;
+        let otherwise =
+            self.branch(|this| this.big_int_checks(tree, paths.clone(), value, rest, fallback))?;
+        Ok(self.finish(Stmt::If {
+            condition,
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+        }))
     }
 
     /// `if value == literal1 { .. } else if value == literal2 { .. } else ..`

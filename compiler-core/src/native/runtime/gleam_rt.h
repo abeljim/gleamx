@@ -9,10 +9,11 @@
  * the result) or borrowed, and whether their result is owned or borrowed.
  *
  * Every Gleam value is one 64-bit word, `gleam_value`. A word with its low
- * bit set is an immediate: an `Int` (fixnum `(n << 1) | 1`, n in
+ * bit set is an immediate: an `Int` in the fixnum range (`(n << 1) | 1`, n in
  * [-2^62, 2^62)), or a constructor without fields (`(tag << 1) | 1`: `Nil`,
  * `False` = 0, `True` = 1, `[]`). Any other word points to a heap object
- * that starts with a `gleam_header`.
+ * that starts with a `gleam_header`. `Int`s are arbitrary precision: one
+ * outside the fixnum range is a BIGINT object (see "Ints" below).
  */
 #ifndef GLEAM_RT_H
 #define GLEAM_RT_H
@@ -45,7 +46,8 @@ enum {
   GLEAM_KIND_CLOSURE = 1, /* code pointer, then count captured words */
   GLEAM_KIND_FLOAT = 2,   /* double */
   GLEAM_KIND_STRING = 3,  /* uint64_t byte length, bytes, NUL */
-  GLEAM_KIND_BITS = 4     /* bit length, data pointer, bytes or owner (below) */
+  GLEAM_KIND_BITS = 4,    /* bit length, data pointer, bytes or owner (below) */
+  GLEAM_KIND_INT = 5      /* an Int outside the fixnum range (below) */
 };
 
 /* The most fields an object can have. */
@@ -107,6 +109,37 @@ gleam_value gleam_rt_string_drop_prefix(gleam_value a, gleam_value prefix);
 /* `echo`: flushes stdout, then writes `header`, a newline, `text` and a
  * newline to stderr (borrowed strings). Returns Nil. */
 gleam_value gleam_rt_echo(gleam_value header, gleam_value text);
+
+/* Ints (gleam_rt_int.c). Arguments are borrowed, results owned; an Int
+ * result is a fixnum whenever it is in the fixnum range. The arithmetic has
+ * Erlang's semantics: `div` and `rem` truncate, and dividing by zero gives
+ * 0, like Gleam's `/` and `%`. */
+gleam_value gleam_rt_int_add(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_sub(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_mul(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_div(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_rem(gleam_value a, gleam_value b);
+gleam_value gleam_rt_int_negate(gleam_value a);
+/* -1, 0 or 1 as `a` is less than, equal to or greater than `b`. */
+int64_t gleam_rt_int_compare(gleam_value a, gleam_value b);
+/* The Int `n`, for any `n` (`gleam_int` calls it outside the fixnum
+ * range). */
+gleam_value gleam_rt_int_from_i64(int64_t n);
+gleam_value gleam_rt_int_from_u64(uint64_t n);
+/* The low 64 bits of the two's complement of an Int, as an `int64_t`;
+ * `*fits` (unless NULL) says whether that is its exact value. */
+int64_t gleam_rt_int_to_i64(gleam_value value, int *fits);
+/* The low 64 bits of the two's complement of an Int. */
+uint64_t gleam_rt_int_low64(gleam_value value);
+/* A bit array segment size: the Int's value, -1 for a negative BIGINT (a
+ * negative size counts as 0), and a panic for a positive BIGINT. */
+int64_t gleam_rt_int_size(gleam_value value);
+/* The decimal digits of an Int, with a `-` if negative: an owned String. */
+gleam_value gleam_rt_int_to_string(gleam_value value);
+/* The Int written in decimal in `length` bytes of `text` (an optional `-`
+ * or `+`, then at least one digit), or 0 (not a valid word) when it is not
+ * one. */
+gleam_value gleam_rt_int_from_string(const char *text, size_t length);
 
 /* --- Type descriptors and inspection ----------------------------------- */
 
@@ -217,9 +250,69 @@ static inline gleam_header *gleam_object_alloc(uint8_t kind, uint16_t tag,
   return header;
 }
 
-/* Ints. The value must be in [-2^62, 2^62). */
-static inline gleam_value gleam_int(int64_t n) { return ((uint64_t)n << 1) | 1; }
-static inline int64_t gleam_int_value(gleam_value value) { return (int64_t)value >> 1; }
+/* Ints.
+ *
+ * An Int in [GLEAM_FIXNUM_MIN, GLEAM_FIXNUM_MAX] is always the fixnum
+ * `(n << 1) | 1`; any other Int is a BIGINT object (GLEAM_KIND_INT):
+ *
+ *   offset 0   header: tag = 1 when negative, else 0; count = 0
+ *   offset 8   uint64_t limb count n (at least 1)
+ *   offset 16  n uint64_t limbs of the magnitude, least significant first,
+ *              the last one non-zero
+ *
+ * So two Ints are equal exactly when their words are equal, or both are
+ * BIGINTs with the same sign and limbs. Build Ints with `gleam_int`,
+ * `gleam_rt_int_from_u64` or `gleam_rt_int_from_string`, never by writing a
+ * fixnum outside the range or a BIGINT inside it. */
+#define GLEAM_FIXNUM_MIN (-((int64_t)1 << 62))
+#define GLEAM_FIXNUM_MAX (((int64_t)1 << 62) - 1)
+
+/* Whether an Int is a fixnum (not a BIGINT). */
+static inline int gleam_int_is_fixnum(gleam_value value) { return gleam_is_immediate(value); }
+
+/* The Int `n` (owned result): a fixnum, or a BIGINT outside the fixnum
+ * range. */
+static inline gleam_value gleam_int(int64_t n) {
+  if (n >= GLEAM_FIXNUM_MIN && n <= GLEAM_FIXNUM_MAX) {
+    return ((uint64_t)n << 1) | 1;
+  }
+  return gleam_rt_int_from_i64(n);
+}
+
+/* The value of an Int (borrowed) as an `int64_t`, and in `*fits` (unless
+ * NULL) whether it is exact: for an Int outside [INT64_MIN, INT64_MAX] it is
+ * the low 64 bits of its two's complement. */
+static inline int64_t gleam_int_to_i64(gleam_value value, int *fits) {
+  if (gleam_is_immediate(value)) {
+    if (fits != NULL) {
+      *fits = 1;
+    }
+    return (int64_t)value >> 1;
+  }
+  return gleam_rt_int_to_i64(value, fits);
+}
+
+/* Whether an Int is in [INT64_MIN, INT64_MAX]. */
+static inline int gleam_int_fits_i64(gleam_value value) {
+  int fits;
+  (void)gleam_int_to_i64(value, &fits);
+  return fits;
+}
+
+/* The value of an Int, exact when `gleam_int_fits_i64` (always for a
+ * fixnum), else the low 64 bits of its two's complement. */
+static inline int64_t gleam_int_value(gleam_value value) { return gleam_int_to_i64(value, NULL); }
+
+/* BIGINTs: the sign, number of limbs and limbs (borrowed). */
+static inline int gleam_bigint_negative(gleam_value value) { return gleam_header_of(value)->tag != 0; }
+static inline uint64_t gleam_bigint_length(gleam_value value) {
+  uint64_t length;
+  memcpy(&length, gleam_header_of(value) + 1, sizeof(length));
+  return length;
+}
+static inline const uint64_t *gleam_bigint_limbs(gleam_value value) {
+  return (const uint64_t *)(gleam_header_of(value) + 1) + 1;
+}
 
 /* Bools and Nil. */
 static inline gleam_value gleam_bool(int b) { return b ? GLEAM_TRUE : GLEAM_FALSE; }

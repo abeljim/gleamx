@@ -10,8 +10,8 @@
 //!   guarantees to be a jump for `tailcc`.
 //! - Object headers are written as one little-endian `i64` store
 //!   ([`header_word`]): `rc | tag << 32 | kind << 48 | count << 56`.
-//! - String and Float literals are private constant objects with rc 0, one per
-//!   distinct value in a module. Module constants are constant `i64` globals
+//! - String, Float and big `Int` literals are private constant objects with
+//!   rc 0, one per distinct value in a module. Module constants are constant `i64` globals
 //!   `"<symbol>"` holding the word; the objects inside them are private
 //!   constant objects with rc 0, referred to with `ptrtoint` constant
 //!   expressions.
@@ -45,6 +45,7 @@ use gleam_llvm_ir::builder::{
     SemanticVersion, String as IrString, Target, Type, TypeFunctionKind, TypeStructureKind,
     UnnamedAddr, VariableIndex, WipFunction, WipFunctionCursor, WipFunctionInitOptions,
 };
+use num_bigint::{BigInt, Sign};
 
 use super::nir;
 
@@ -54,6 +55,7 @@ pub(crate) const KIND_CLOSURE: u64 = 1;
 pub(crate) const KIND_FLOAT: u64 = 2;
 pub(crate) const KIND_STRING: u64 = 3;
 pub(crate) const KIND_BITS: u64 = 4;
+pub(crate) const KIND_INT: u64 = 5;
 
 /// The header of an object, as the little-endian `i64` it is stored as.
 pub(crate) fn header_word(rc: u32, tag: u32, kind: u64, count: usize) -> u64 {
@@ -65,7 +67,7 @@ pub(crate) fn header_word(rc: u32, tag: u32, kind: u64, count: usize) -> u64 {
     rc as u64 | (tag as u64) << 32 | kind << 48 | (count as u64) << 56
 }
 
-/// The word of an `Int`: a fixnum. Values outside [-2^62, 2^62) wrap.
+/// The word of a fixnum `Int`. Values outside [-2^62, 2^62) wrap.
 pub(crate) fn fixnum(n: i64) -> i64 {
     n.wrapping_shl(1) | 1
 }
@@ -210,6 +212,22 @@ pub(crate) enum RuntimeFunction {
     Echo,
     /// `gleam_value gleam_rt_inspect(gleam_value, const gleam_type_desc *)`
     Inspect,
+    /// `gleam_value gleam_rt_int_add(gleam_value, gleam_value)`, and the
+    /// other `Int` operations' slow paths (borrowed arguments, owned result).
+    IntAdd,
+    IntSub,
+    IntMul,
+    IntDiv,
+    IntRem,
+    /// `gleam_value gleam_rt_int_negate(gleam_value)`
+    IntNegate,
+    /// `int64_t gleam_rt_int_compare(gleam_value, gleam_value)`: -1, 0 or 1.
+    IntCompare,
+    /// `int64_t gleam_rt_int_size(gleam_value)`: a bit array segment size.
+    IntSize,
+    /// `uint64_t gleam_rt_int_low64(gleam_value)`: the low 64 bits of the
+    /// two's complement.
+    IntLow64,
     /// `noreturn void gleam_rt_panic(uint32_t kind, const char *module,
     /// size_t module_length, const char *function, size_t function_length,
     /// uint32_t line, gleam_value message_or_0)`
@@ -228,6 +246,15 @@ impl RuntimeFunction {
             RuntimeFunction::StringDropPrefix => "gleam_rt_string_drop_prefix",
             RuntimeFunction::Echo => "gleam_rt_echo",
             RuntimeFunction::Inspect => "gleam_rt_inspect",
+            RuntimeFunction::IntAdd => "gleam_rt_int_add",
+            RuntimeFunction::IntSub => "gleam_rt_int_sub",
+            RuntimeFunction::IntMul => "gleam_rt_int_mul",
+            RuntimeFunction::IntDiv => "gleam_rt_int_div",
+            RuntimeFunction::IntRem => "gleam_rt_int_rem",
+            RuntimeFunction::IntNegate => "gleam_rt_int_negate",
+            RuntimeFunction::IntCompare => "gleam_rt_int_compare",
+            RuntimeFunction::IntSize => "gleam_rt_int_size",
+            RuntimeFunction::IntLow64 => "gleam_rt_int_low64",
             RuntimeFunction::Panic => "gleam_rt_panic",
         }
     }
@@ -241,7 +268,16 @@ impl RuntimeFunction {
             | RuntimeFunction::StringConcat
             | RuntimeFunction::StringStartsWith
             | RuntimeFunction::StringDropPrefix
-            | RuntimeFunction::Echo => (Type::I64, vec![Type::I64, Type::I64]),
+            | RuntimeFunction::Echo
+            | RuntimeFunction::IntAdd
+            | RuntimeFunction::IntSub
+            | RuntimeFunction::IntMul
+            | RuntimeFunction::IntDiv
+            | RuntimeFunction::IntRem
+            | RuntimeFunction::IntCompare => (Type::I64, vec![Type::I64, Type::I64]),
+            RuntimeFunction::IntNegate | RuntimeFunction::IntSize | RuntimeFunction::IntLow64 => {
+                (Type::I64, vec![Type::I64])
+            }
             RuntimeFunction::Inspect => (Type::I64, vec![Type::I64, Type::PTR]),
             RuntimeFunction::Panic => (
                 Type::VOID,
@@ -288,6 +324,8 @@ pub(crate) struct State<'m> {
     strings: HashMap<EcoString, Constant>,
     /// Words of float literals, by their bits.
     floats: HashMap<u64, Constant>,
+    /// Words of big `Int` literals.
+    big_ints: HashMap<BigInt, Constant>,
     /// Pointers to private byte arrays (module and function names).
     bytes: HashMap<Vec<u8>, Constant>,
     /// Words of static closures.
@@ -323,6 +361,7 @@ impl<'m> State<'m> {
             runtime: HashMap::new(),
             strings: HashMap::new(),
             floats: HashMap::new(),
+            big_ints: HashMap::new(),
             bytes: HashMap::new(),
             closures: HashMap::new(),
             pending_closure_codes: Vec::new(),
@@ -472,6 +511,30 @@ impl<'m> State<'m> {
         word
     }
 
+    /// The word of the static `BIGINT` object holding `n`, which is outside
+    /// the fixnum range: header (tag 1 when negative), limb count, then the
+    /// magnitude's 64-bit limbs, least significant first.
+    pub fn big_int(&mut self, b: &mut Builder, n: &BigInt) -> Constant {
+        if let Some(word) = self.big_ints.get(n) {
+            return *word;
+        }
+        let limbs = n.magnitude().to_u64_digits();
+        let negative = n.sign() == Sign::Minus;
+        let mut words = vec![
+            b.int_const(Type::I64, header_word(0, negative as u32, KIND_INT, 0)),
+            b.int_const(Type::I64, limbs.len() as u64),
+        ];
+        for limb in limbs {
+            words.push(b.int_const(Type::I64, limb));
+        }
+        let ty = b.array_type(words.len() as u64, Type::I64);
+        let init = b.array_const(ty, &words);
+        let global = self.private_global(b, "int", ty, init);
+        let word = Self::word_of(b, global);
+        let _ = self.big_ints.insert(n.clone(), word);
+        word
+    }
+
     /// A pointer to private constant bytes (followed by a NUL byte).
     pub fn bytes(&mut self, b: &mut Builder, bytes: &[u8]) -> Constant {
         if let Some(pointer) = self.bytes.get(bytes) {
@@ -598,6 +661,7 @@ impl<'m> State<'m> {
     fn constant_value(&mut self, b: &mut Builder, value: &nir::ConstantValue) -> Constant {
         match value {
             nir::ConstantValue::Int(n) => b.int_const(Type::I64, fixnum(*n)),
+            nir::ConstantValue::BigInt(n) => self.big_int(b, n),
             nir::ConstantValue::Float(x) => self.float(b, *x),
             nir::ConstantValue::String(text) => self.string(b, text),
             nir::ConstantValue::Nullary { tag } => b.int_const(Type::I64, immediate(*tag)),

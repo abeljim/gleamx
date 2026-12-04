@@ -285,6 +285,7 @@ impl Operands {
     pub fn of(expr: &Expr) -> Operands {
         match expr {
             Expr::Int(_)
+            | Expr::BigInt(_)
             | Expr::Float(_)
             | Expr::String(_)
             | Expr::Nullary { .. }
