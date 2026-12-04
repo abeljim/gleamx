@@ -75,8 +75,12 @@ pub struct Function {
 }
 
 impl Function {
+    /// The representation of `var`; `Any` for a variable without
+    /// [`VarInfo`].
     pub fn repr(&self, var: Var) -> Repr {
-        self.vars[var.0 as usize].repr
+        self.vars
+            .get(var.0 as usize)
+            .map_or(Repr::Any, |info| info.repr)
     }
 }
 
@@ -101,14 +105,19 @@ pub enum ConstantValue {
     Float(f64),
     String(EcoString),
     /// A constructor without fields.
-    Nullary { tag: u32 },
+    Nullary {
+        tag: u32,
+    },
     /// A `FIELDS` object: a constructor with fields, a tuple or a list cell.
     Object {
         tag: u32,
         fields: Vec<ConstantValue>,
     },
     /// A top-level Gleam function used as a value.
-    FunctionRef { symbol: Symbol, arity: u32 },
+    FunctionRef {
+        symbol: Symbol,
+        arity: u32,
+    },
     /// The value of another constant, possibly in another module.
     ConstantRef(Symbol),
 }
@@ -487,7 +496,9 @@ fn print_stmt(function: &Function, stmt: &Stmt, depth: usize, out: &mut String) 
             writeln!(out, "{indent}}}")?;
             print_stmt(function, rest, depth, out)
         }
-        Stmt::Jump { id, args } => writeln!(out, "{indent}jump j{}({})", id.0, vars(function, args)),
+        Stmt::Jump { id, args } => {
+            writeln!(out, "{indent}jump j{}({})", id.0, vars(function, args))
+        }
         Stmt::Dup { var, body } => {
             writeln!(out, "{indent}dup {}", v(*var))?;
             print_stmt(function, body, depth, out)
