@@ -117,7 +117,11 @@ crate::zig_enum! {
 }
 
 /// Writes `prefix` then `text` (Zig's `w.writeVecAll(&.{ prefix, text })`).
-fn write_prefixed(w: &mut dyn std::fmt::Write, prefix: &[u8], text: &str) -> std::fmt::Result {
+fn write_prefixed<W: std::fmt::Write + ?Sized>(
+    w: &mut W,
+    prefix: &[u8],
+    text: &str,
+) -> std::fmt::Result {
     w.write_str(std::str::from_utf8(prefix).map_err(|_| std::fmt::Error)?)?;
     w.write_str(text)
 }
@@ -132,7 +136,7 @@ crate::zig_enum! {
 
 impl MemoryAccessKind {
     // zig: Builder.zig:8340 format
-    pub fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> std::fmt::Result {
         MemoryAccessKindPrefixed::format(
             MemoryAccessKindPrefixed {
                 memory_access_kind: self,
@@ -166,7 +170,7 @@ pub struct MemoryAccessKindPrefixed<'a> {
 
 impl MemoryAccessKindPrefixed<'_> {
     // zig: Builder.zig:8348 format
-    pub fn format(p: Self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(p: Self, w: &mut W) -> std::fmt::Result {
         match p.memory_access_kind {
             MemoryAccessKind::Normal => Ok(()),
             MemoryAccessKind::Volatile => write_prefixed(w, p.prefix, "volatile"),
@@ -190,7 +194,7 @@ crate::zig_enum! {
 
 impl SyncScope {
     // zig: Builder.zig:8368 format
-    pub fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> std::fmt::Result {
         SyncScopePrefixed::format(
             SyncScopePrefixed {
                 sync_scope: self,
@@ -224,7 +228,7 @@ pub struct SyncScopePrefixed<'a> {
 
 impl SyncScopePrefixed<'_> {
     // zig: Builder.zig:8376 format
-    pub fn format(p: Self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(p: Self, w: &mut W) -> std::fmt::Result {
         match p.sync_scope {
             SyncScope::System => Ok(()),
             SyncScope::Singlethread => write_prefixed(w, p.prefix, "syncscope(\"singlethread\")"),
@@ -255,7 +259,7 @@ crate::impl_extra_word_enum!(AtomicOrdering);
 
 impl AtomicOrdering {
     // zig: Builder.zig:8401 format
-    pub fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> std::fmt::Result {
         AtomicOrderingPrefixed::format(
             AtomicOrderingPrefixed {
                 atomic_ordering: self,
@@ -289,7 +293,7 @@ pub struct AtomicOrderingPrefixed<'a> {
 
 impl AtomicOrderingPrefixed<'_> {
     // zig: Builder.zig:8409 format
-    pub fn format(p: Self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(p: Self, w: &mut W) -> std::fmt::Result {
         match p.atomic_ordering {
             AtomicOrdering::None => Ok(()),
             _ => write_prefixed(w, p.prefix, p.atomic_ordering.name()),

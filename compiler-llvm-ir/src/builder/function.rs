@@ -934,9 +934,9 @@ impl FunctionInstructionIndex {
     }
 
     // zig: Builder.zig:6123 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: &FunctionInstructionIndexFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         let mut builder_ref = data.builder.borrow_mut();
         let builder: &mut Builder = &mut builder_ref;

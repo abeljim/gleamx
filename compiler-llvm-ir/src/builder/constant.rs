@@ -614,7 +614,10 @@ impl Constant {
     }
 
     // zig: Builder.zig:8848 format
-    pub(crate) fn format(data: &ConstantFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
+        data: &ConstantFormatData<'_>,
+        w: &mut W,
+    ) -> fmt::Result {
         let mut builder_ref = data.builder.borrow_mut();
         let builder: &mut Builder = &mut builder_ref;
         if data.flags.comma {
@@ -936,7 +939,10 @@ impl Value {
     }
 
     // zig: Builder.zig:9176 format
-    pub(crate) fn format(data: &ValueFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
+        data: &ValueFormatData<'_>,
+        w: &mut W,
+    ) -> fmt::Result {
         let mut builder_ref = data.builder.borrow_mut();
         let builder: &mut Builder = &mut builder_ref;
         match data.value.unwrap() {
@@ -1035,10 +1041,10 @@ impl ConstantExtraDataTrail {
 /// Writes `std.math.big.int.Const{ .limbs = limbs, .positive = positive }`
 /// in decimal, like [`format_big_int_decimal`] but without allocating when
 /// the magnitude fits in 64 bits.
-pub(crate) fn write_big_int_decimal(
+pub(crate) fn write_big_int_decimal<W: std::fmt::Write + ?Sized>(
     limbs: &[u64],
     positive: bool,
-    w: &mut dyn fmt::Write,
+    w: &mut W,
 ) -> fmt::Result {
     match *limbs {
         [limb] => {

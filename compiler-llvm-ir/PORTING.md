@@ -141,8 +141,10 @@ entry allocas and open phis in `wip.rs`, ...).
   name.
 - `*Builder` / `*const Builder` parameters → `&mut Builder` / `&Builder`.
   `WipFunction` holds `builder: &'a mut Builder`.
-- `std.Io.Writer` → `&mut dyn std::fmt::Write` (or a generic `W: fmt::Write`);
-  `Writer.Error` → `std::fmt::Error`. Zig custom formatters (`fmt(...)` returning
+- `std.Io.Writer` → a generic `w: &mut W` with `W: std::fmt::Write + ?Sized`
+  (so `print` and every `format` fn are compiled for the caller's writer, and
+  still accept a `&mut dyn std::fmt::Write`); `Writer.Error` →
+  `std::fmt::Error`. Zig custom formatters (`fmt(...)` returning
   a `std.fmt.Alt`/formatter struct) → small structs implementing
   `std::fmt::Display`. Text output must be byte-identical to Zig's.
 - `assert(...)` → `assert!(...)` (always checked). `unreachable` →

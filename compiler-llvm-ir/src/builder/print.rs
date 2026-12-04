@@ -9,7 +9,10 @@ use crate::intern::IndexMap;
 
 /// `if (need_newline) try w.writeByte('\n') else need_newline = true;`: the
 /// blank line `print` writes between non-empty sections.
-fn separate_section(need_newline: &mut bool, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+fn separate_section<W: std::fmt::Write + ?Sized>(
+    need_newline: &mut bool,
+    w: &mut W,
+) -> std::fmt::Result {
     if *need_newline {
         w.write_char('\n')
     } else {
@@ -21,8 +24,8 @@ fn separate_section(need_newline: &mut bool, w: &mut dyn std::fmt::Write) -> std
 /// Zig's `{d}` of an integer: the decimal digits, written with one
 /// `write_str` (no `core::fmt` machinery, like Zig's comptime-specialised
 /// `printInt`).
-pub(crate) fn write_int<I: itoa::Integer>(
-    w: &mut dyn std::fmt::Write,
+pub(crate) fn write_int<I: itoa::Integer, W: std::fmt::Write + ?Sized>(
+    w: &mut W,
     value: I,
 ) -> std::fmt::Result {
     w.write_str(itoa::Buffer::new().format(value))
@@ -33,7 +36,7 @@ pub(crate) fn write_int<I: itoa::Integer>(
 /// calling the same `format` fn as its `Display` impl, so `put!` skips
 /// `core::fmt`'s runtime argument handling.
 pub(crate) trait FormatTo {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result;
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result;
 }
 
 /// `w.print(fmt, args)` with the format string split at its placeholders:
@@ -42,7 +45,7 @@ pub(crate) trait FormatTo {
 /// `std::fmt::Result`.
 macro_rules! put {
     ($w:expr; $($item:expr),+ $(,)?) => {{
-        let w: &mut dyn std::fmt::Write = &mut *$w;
+        let w = &mut *$w;
         'put: {
             $(
                 if let Err(error) = $crate::builder::print::FormatTo::format_to(&$item, w) {
@@ -56,37 +59,37 @@ macro_rules! put {
 pub(crate) use put;
 
 impl FormatTo for str {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
         w.write_str(self)
     }
 }
 
 impl<T: FormatTo + ?Sized> FormatTo for &T {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
         (**self).format_to(w)
     }
 }
 
 impl FormatTo for std::borrow::Cow<'_, str> {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
         w.write_str(self)
     }
 }
 
 impl FormatTo for std::string::String {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
         w.write_str(self)
     }
 }
 
 impl FormatTo for char {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
         w.write_char(*self)
     }
 }
 
 impl FormatTo for bool {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
         w.write_str(if *self { "true" } else { "false" })
     }
 }
@@ -94,7 +97,7 @@ impl FormatTo for bool {
 macro_rules! impl_format_to_int {
     ($($ty:ty),*) => {$(
         impl FormatTo for $ty {
-            fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+            fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
                 write_int(w, *self)
             }
         }
@@ -103,7 +106,7 @@ macro_rules! impl_format_to_int {
 impl_format_to_int!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
 
 impl FormatTo for num_bigint::BigInt {
-    fn format_to(&self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn format_to<W: std::fmt::Write + ?Sized>(&self, w: &mut W) -> std::fmt::Result {
         write!(w, "{self}")
     }
 }
@@ -112,7 +115,7 @@ impl FormatTo for num_bigint::BigInt {
 macro_rules! impl_format_to {
     ($($ty:ty: |$this:ident, $w:ident| $body:expr;)*) => {$(
         impl FormatTo for $ty {
-            fn format_to(&self, $w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+            fn format_to<W: std::fmt::Write + ?Sized>(&self, $w: &mut W) -> std::fmt::Result {
                 let $this = self;
                 $body
             }
@@ -198,7 +201,7 @@ impl Builder {
 
     /// `print`: writes the module as textual LLVM IR.
     // zig: Builder.zig:10937 print
-    pub fn print(&mut self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn print<W: std::fmt::Write + ?Sized>(&mut self, w: &mut W) -> std::fmt::Result {
         // gleamx fix: unnamed globals print with the numbers LLVM gives them.
         // The `defer` that resets `print_global_slots` is the reset after
         // `print_module`, which holds the rest of `print`.
@@ -209,7 +212,7 @@ impl Builder {
     }
 
     /// The body of `print` after the gleamx fix that numbers unnamed globals.
-    fn print_module(&mut self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    fn print_module<W: std::fmt::Write + ?Sized>(&mut self, w: &mut W) -> std::fmt::Result {
         use FunctionInstructionTag as T;
 
         let mut need_newline = false;
@@ -1226,11 +1229,11 @@ impl Builder {
 
     /// One iteration of the loop over `metadata_formatter.map` at the end of
     /// `print`: the definition of metadata node `key`, after its `!N = `.
-    fn print_metadata_map_entry(
+    fn print_metadata_map_entry<W: std::fmt::Write + ?Sized>(
         &mut self,
         metadata_formatter: &MetadataFormatter,
         key: MetadataFormatterMapKey,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         use MetadataFormatterFmtNode as N;
         use MetadataFormatterSpecializedDistinct::{Bang, DistinctBang};
@@ -1777,12 +1780,12 @@ impl Builder {
     }
 
     // zig: reference/Builder.zig:12763 printComdat (Roc addition)
-    pub(crate) fn print_comdat(
+    pub(crate) fn print_comdat<W: std::fmt::Write + ?Sized>(
         &self,
         comdat: ComdatIndex,
         global: GlobalIndex,
         prefix: &[u8],
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         if comdat == ComdatIndex::NONE {
             return Ok(());
@@ -1803,10 +1806,10 @@ impl Builder {
     /// `printEscapedString`: writes `slice` with `\\` doubled and bytes outside
     /// printable ASCII (and `"`) as `\XX`, quoted per `quotes`.
     // zig: Builder.zig:12011 printEscapedString
-    pub fn print_escaped_string(
+    pub fn print_escaped_string<W: std::fmt::Write + ?Sized>(
         slice: &[u8],
         quotes: QuoteBehavior,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         let need_quotes = match quotes {
             QuoteBehavior::AlwaysQuote => true,
@@ -1846,9 +1849,9 @@ impl Builder {
     /// LLVM lexer unescapes `\XX` in `!name` tokens; a quoted name is not
     /// valid syntax.
     // zig: reference/Builder.zig:12791 printMetadataIdentifier (gleamx fix)
-    pub fn print_metadata_identifier(
+    pub fn print_metadata_identifier<W: std::fmt::Write + ?Sized>(
         slice: &[u8],
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         for (index, &byte) in slice.iter().enumerate() {
             match byte {

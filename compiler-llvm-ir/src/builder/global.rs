@@ -9,7 +9,7 @@ use super::*;
 use std::fmt;
 
 /// Writes Zig `[]const u8` text (always ASCII here) to a `fmt::Write`.
-fn write_bytes(w: &mut dyn fmt::Write, bytes: &[u8]) -> fmt::Result {
+fn write_bytes<W: std::fmt::Write + ?Sized>(w: &mut W, bytes: &[u8]) -> fmt::Result {
     w.write_str(std::str::from_utf8(bytes).expect("format prefix must be UTF-8"))
 }
 
@@ -32,7 +32,7 @@ crate::zig_enum! {
 
 impl Linkage {
     // zig: Builder.zig:2835 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         if self != Linkage::External {
             put!(w; " ", self.name())?;
         }
@@ -40,7 +40,10 @@ impl Linkage {
     }
 
     // zig: Builder.zig:2839 formatOptional
-    pub(crate) fn format_optional(data: Option<Linkage>, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub(crate) fn format_optional<W: std::fmt::Write + ?Sized>(
+        data: Option<Linkage>,
+        w: &mut W,
+    ) -> fmt::Result {
         if let Some(linkage) = data {
             put!(w; " ", linkage.name())?;
         }
@@ -82,7 +85,7 @@ crate::zig_enum! {
 
 impl Preemption {
     // zig: Builder.zig:2852 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         if self == Preemption::DsoLocal {
             put!(w; " ", self.name())?;
         }
@@ -126,7 +129,7 @@ impl Visibility {
     }
 
     // zig: Builder.zig:2870 format
-    pub fn format(self, writer: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, writer: &mut W) -> fmt::Result {
         if self != Visibility::Default {
             write!(writer, " {}", self.name())?;
         }
@@ -151,7 +154,7 @@ crate::zig_enum! {
 
 impl DllStorageClass {
     // zig: Builder.zig:2880 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         if self != DllStorageClass::Default {
             put!(w; " ", self.name())?;
         }
@@ -178,7 +181,7 @@ crate::zig_enum! {
 
 impl ThreadLocal {
     // zig: Builder.zig:2892 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         ThreadLocalPrefixed {
             thread_local: self,
             prefix: b"",
@@ -210,7 +213,7 @@ pub struct ThreadLocalPrefixed<'a> {
 
 impl ThreadLocalPrefixed<'_> {
     // zig: Builder.zig:2900 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         match self.thread_local {
             ThreadLocal::Default => Ok(()),
             ThreadLocal::Generaldynamic => {
@@ -252,7 +255,7 @@ crate::zig_enum! {
 
 impl UnnamedAddr {
     // zig: Builder.zig:2927 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         if self != UnnamedAddr::Default {
             put!(w; " ", self.name())?;
         }
@@ -281,7 +284,7 @@ impl AddrSpace {
     pub const DEFAULT: AddrSpace = AddrSpace(0);
 
     // zig: Builder.zig:3021 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         AddrSpacePrefixed {
             addr_space: self,
             prefix: b"",
@@ -419,7 +422,7 @@ pub struct AddrSpacePrefixed<'a> {
 
 impl AddrSpacePrefixed<'_> {
     // zig: Builder.zig:3029 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         match self.addr_space {
             AddrSpace::DEFAULT => Ok(()),
             _ => {
@@ -446,7 +449,7 @@ crate::zig_enum! {
 
 impl ExternallyInitialized {
     // zig: Builder.zig:3046 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         if self != ExternallyInitialized::Default {
             put!(w; " ", self.name())?;
         }
@@ -589,7 +592,7 @@ pub struct AlignmentPrefixed<'a> {
 
 impl AlignmentPrefixed<'_> {
     // zig: Builder.zig:3130 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         let Some(byte_units) = self.alignment.to_byte_units() else {
             return Ok(());
         };
@@ -743,7 +746,7 @@ impl CallConv {
     }
 
     // zig: Builder.zig:3211 format
-    pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> fmt::Result {
         if self == CallConv::DEFAULT {
             return Ok(());
         }
@@ -933,7 +936,10 @@ impl GlobalIndex {
     }
 
     // zig: Builder.zig:3487 format
-    pub(crate) fn format(data: GlobalIndexFormatData<'_>, w: &mut dyn fmt::Write) -> fmt::Result {
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
+        data: GlobalIndexFormatData<'_>,
+        w: &mut W,
+    ) -> fmt::Result {
         let global = data.global.unwrap(data.builder);
         // gleamx fix: `print` numbers unnamed globals in print order, as LLVM
         // does, instead of printing the id `addGlobal` assigned.

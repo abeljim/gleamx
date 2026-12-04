@@ -700,9 +700,9 @@ impl Type {
     }
 
     // zig: Builder.zig:1463 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: TypeFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         assert!(data.type_ != Type::NONE);
         let builder = data.builder;

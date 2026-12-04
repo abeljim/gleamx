@@ -65,9 +65,9 @@ impl String {
     }
 
     // zig: Builder.zig:885 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: StringFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         assert!(data.string != String::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {
@@ -175,9 +175,9 @@ impl StrtabString {
     }
 
     // zig: Builder.zig:3294 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: StrtabStringFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         assert!(data.string != StrtabString::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {

@@ -406,9 +406,9 @@ impl AttributeIndex {
 
     /// `format`: writes the attribute in LLVM assembly syntax.
     // zig: Builder.zig:2002 format
-    pub fn format(
+    pub fn format<W: std::fmt::Write + ?Sized>(
         data: AttributeIndexFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         let attribute = data.attribute_index.to_attribute(data.builder);
         // `@tagName(attribute)`.
@@ -1355,7 +1355,7 @@ impl AttributeCapturesComponents {
 
     /// gleamx fix: LLVM's operator<<(CaptureComponents).
     // zig: reference/Builder.zig:2610 format (gleamx fix)
-    pub(crate) fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> std::fmt::Result {
         if self == AttributeCapturesComponents::NONE {
             return w.write_str("none");
         }
@@ -1795,9 +1795,9 @@ impl Attributes {
     }
 
     // zig: Builder.zig:2641 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: AttributesFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         for attribute_index in data.attributes.slice(data.builder) {
             AttributeIndex::format(

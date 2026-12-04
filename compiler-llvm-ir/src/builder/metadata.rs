@@ -249,9 +249,9 @@ impl MetadataString {
     }
 
     // zig: Builder.zig:9288 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: &MetadataStringFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         Builder::print_escaped_string(
             data.metadata.slice(data.builder),
@@ -513,10 +513,10 @@ enum MetadataFlagsFormatField {
 /// Shared body of `DIFlags.format` and `DISPFlags.format`: the `inline for`
 /// over the struct fields, printing `<prefix><Name>` for each set bool and
 /// each non-`Zero` enum, separated by ` | `, or `0` when nothing is set.
-fn metadata_format_flags(
+fn metadata_format_flags<W: std::fmt::Write + ?Sized>(
     prefix: &str,
     fields: &[MetadataFlagsFormatField],
-    w: &mut dyn std::fmt::Write,
+    w: &mut W,
 ) -> std::fmt::Result {
     let mut need_pipe = false;
     for field in fields {
@@ -543,7 +543,7 @@ fn metadata_format_flags(
 
 impl MetadataDIFlags {
     // zig: Builder.zig:9456 format
-    pub fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> std::fmt::Result {
         use MetadataFlagsFormatField::{Bool, Enum, Int};
         metadata_format_flags(
             "DIFlag",
@@ -678,7 +678,7 @@ impl Default for MetadataSubprogramDISPFlags {
 
 impl MetadataSubprogramDISPFlags {
     // zig: Builder.zig:9514 format
-    pub fn format(self, w: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    pub fn format<W: std::fmt::Write + ?Sized>(self, w: &mut W) -> std::fmt::Result {
         use MetadataFlagsFormatField::{Bool, Enum, Int};
         metadata_format_flags(
             "DISPFlag",
@@ -1031,9 +1031,9 @@ crate::zig_enum! {
 
 impl MetadataFormatter {
     // zig: Builder.zig:9731 format
-    pub(crate) fn format(
+    pub(crate) fn format<W: std::fmt::Write + ?Sized>(
         data: &MetadataFormatterFormatData<'_>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         let mut builder_ref = data.builder.borrow_mut();
         MetadataFormatter::format_node(
@@ -1048,13 +1048,13 @@ impl MetadataFormatter {
 
     /// The body of `format`, taking `FormatData`'s fields (and the builder)
     /// separately so it can recurse without building a `FormatData`.
-    fn format_node(
+    fn format_node<W: std::fmt::Write + ?Sized>(
         formatter: &MetadataFormatter,
         builder: &mut Builder,
         prefix: MetadataFormatterPrefix<'_>,
         node: MetadataFormatterFormatDataNode<'_>,
         specialized: Option<FormatFlags>,
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         type Node<'n> = MetadataFormatterFormatDataNode<'n>;
         if node == Node::None {
@@ -1321,13 +1321,13 @@ impl MetadataFormatter {
     /// `(field name, node)` pairs in field order. Takes `builder` (upstream's
     /// `formatter.builder`) as a parameter; see [`MetadataFormatter`].
     // zig: Builder.zig:9903 specialized
-    pub(crate) fn specialized<const N: usize>(
+    pub(crate) fn specialized<const N: usize, W: std::fmt::Write + ?Sized>(
         &self,
         builder: &mut Builder,
         distinct: MetadataFormatterSpecializedDistinct,
         node: MetadataFormatterSpecializedNode,
         nodes: &[(&str, MetadataFormatterFmtNode<'_>); N],
-        w: &mut dyn std::fmt::Write,
+        w: &mut W,
     ) -> std::fmt::Result {
         // Upstream evaluates every `formatter.fmt(name ++ ": ", ...)` argument
         // (numbering the referenced nodes, in field order) before printing.
