@@ -713,10 +713,16 @@ pub const bool: Decoder(Bool) = Decoder(decode_bool)
 
 fn decode_bool(data: Dynamic) -> #(Bool, List(DecodeError)) {
   case is_bool(data) {
-    True -> #(unsafe_cast_from_dynamic(data), [])
+    True -> #(bool_from_dynamic(data), [])
     False -> #(False, decode_error("Bool", data))
   }
 }
+
+// On native, `dynamic.bool` makes a Dynamic atom, which this unwraps.
+@external(erlang, "gleam_stdlib", "identity")
+@external(javascript, "../../gleam_stdlib.mjs", "identity")
+@external(native, "../../gleam_stdlib_dynamic.c", "gleam_stdlib_dynamic_decode_bool_value")
+fn bool_from_dynamic(data: Dynamic) -> Bool
 
 @external(erlang, "erlang", "is_boolean")
 @external(javascript, "../../gleam_stdlib.mjs", "is_bool")

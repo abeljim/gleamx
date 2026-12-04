@@ -23,11 +23,11 @@ static int is_list_cell(gleam_value value) {
          gleam_header_of(value)->count == 2;
 }
 
-/* A FIELDS object other than a list cell or the Dynamic nil: a tuple or a
+/* A FIELDS object other than a list cell or a Dynamic atom: a tuple or a
  * record. */
 static int is_tuple(gleam_value value) {
   return object_kind(value, GLEAM_KIND_FIELDS) && !is_list_cell(value) &&
-         !gleam_is_dynamic_nil(value);
+         !gleam_is_dynamic_atom(value);
 }
 
 static int is_int(gleam_value value) {
@@ -98,6 +98,9 @@ static const char *classify(gleam_value data) {
   if (gleam_is_dynamic_nil(data)) {
     return "Nil";
   }
+  if (gleam_is_dynamic_bool(data)) {
+    return "Bool";
+  }
   if (is_int(data)) {
     return "Int";
   }
@@ -123,6 +126,8 @@ static const char *classify(gleam_value data) {
 gleam_value gleam_stdlib_dynamic_classify(gleam_value data) { return gleam_string(classify(data)); }
 
 gleam_value gleam_stdlib_dynamic_nil(void) { return gleam_dynamic_nil(); }
+
+gleam_value gleam_stdlib_dynamic_bool(gleam_value b) { return gleam_dynamic_bool(gleam_bool_value(b)); }
 
 /* erlang:list_to_tuple. An object has at most GLEAM_MAX_FIELDS fields. */
 gleam_value gleam_stdlib_dynamic_array(gleam_value list) {
@@ -161,8 +166,17 @@ static gleam_value decode_error(const char *expected, gleam_value data) {
 /* `#(value, [])` (owned value). */
 static gleam_value decoded(gleam_value value) { return gleam_tuple2(value, GLEAM_EMPTY_LIST); }
 
+/* `dynamic.bool(_)`, or the word of a Bool (as in a record's fields). */
 gleam_value gleam_stdlib_dynamic_decode_is_bool(gleam_value data) {
-  return gleam_bool(data == GLEAM_TRUE || data == GLEAM_FALSE);
+  return gleam_bool(gleam_is_dynamic_bool(data) || data == GLEAM_TRUE || data == GLEAM_FALSE);
+}
+
+/* The Bool of data that `is_bool` accepts. */
+gleam_value gleam_stdlib_dynamic_decode_bool_value(gleam_value data) {
+  if (gleam_is_dynamic_bool(data)) {
+    return gleam_bool(gleam_header_of(data)->tag == GLEAM_DYNAMIC_TRUE);
+  }
+  return data;
 }
 
 gleam_value gleam_stdlib_dynamic_decode_is_int(gleam_value data) { return gleam_bool(is_int(data)); }

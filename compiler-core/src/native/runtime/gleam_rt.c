@@ -761,8 +761,10 @@ static void inspect_untyped(inspector *in, gleam_value value) {
     return;
   case GLEAM_KIND_FIELDS:
     if (header->count == 0) {
-      /* Only `dynamic.nil()` is a FIELDS object without fields. */
-      text_puts(&in->text, "Nil");
+      /* Only Dynamic atoms are FIELDS objects without fields. */
+      text_puts(&in->text, header->tag == GLEAM_DYNAMIC_TRUE    ? "True"
+                           : header->tag == GLEAM_DYNAMIC_FALSE ? "False"
+                                                                : "Nil");
     } else if (is_list(value)) {
       inspect_list(in, value, NULL, NULL, GLEAM_TYPE_UNKNOWN);
     } else if (header->tag == 0) {

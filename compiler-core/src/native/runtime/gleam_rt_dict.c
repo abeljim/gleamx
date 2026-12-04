@@ -46,7 +46,11 @@ typedef struct {
 
 static dict_node empty_dict = {{0, DICT_BITMAP, GLEAM_KIND_DICT, 0}, 0, 0, 0};
 
-_Alignas(8) const gleam_header gleam_rt_dynamic_nil = {0, 0, GLEAM_KIND_FIELDS, 0};
+_Alignas(8) const gleam_header gleam_rt_dynamic_atoms[3] = {
+    {0, GLEAM_DYNAMIC_NIL, GLEAM_KIND_FIELDS, 0},
+    {0, GLEAM_DYNAMIC_FALSE, GLEAM_KIND_FIELDS, 0},
+    {0, GLEAM_DYNAMIC_TRUE, GLEAM_KIND_FIELDS, 0},
+};
 
 static dict_node *dict_node_of(gleam_value value) { return (dict_node *)(uintptr_t)value; }
 

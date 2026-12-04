@@ -1637,43 +1637,53 @@ pub fn code_unit_size_unicode_a_test() {
 }
 
 pub fn code_unit_size_unicode_zi4_test() {
-  assert string.code_unit_size("字")
-    == case current_target {
-      Erlang | Native -> 3
-      JavaScript -> 1
-    }
+  // Bound first: the JavaScript backend miscompiles `assert` of a `case`
+  // with more than two branches.
+  let expected = case current_target {
+    Erlang | Native -> 3
+    JavaScript -> 1
+  }
+  assert string.code_unit_size("字") == expected
 }
 
 pub fn code_unit_size_unicode_umlaut_test() {
-  assert string.code_unit_size("ä")
-    == case current_target {
-      Erlang | Native -> 2
-      JavaScript -> 1
-    }
+  // Bound first: the JavaScript backend miscompiles `assert` of a `case`
+  // with more than two branches.
+  let expected = case current_target {
+    Erlang | Native -> 2
+    JavaScript -> 1
+  }
+  assert string.code_unit_size("ä") == expected
 }
 
 pub fn code_unit_size_unicode_emoji_test() {
-  assert string.code_unit_size("👩")
-    == case current_target {
-      Erlang | Native -> 4
-      JavaScript -> 2
-    }
+  // Bound first: the JavaScript backend miscompiles `assert` of a `case`
+  // with more than two branches.
+  let expected = case current_target {
+    Erlang | Native -> 4
+    JavaScript -> 2
+  }
+  assert string.code_unit_size("👩") == expected
 }
 
 pub fn code_unit_size_unicode_skin_tone_test() {
-  assert string.code_unit_size("👩🏾")
-    == case current_target {
-      Erlang | Native -> 8
-      JavaScript -> 4
-    }
+  // Bound first: the JavaScript backend miscompiles `assert` of a `case`
+  // with more than two branches.
+  let expected = case current_target {
+    Erlang | Native -> 8
+    JavaScript -> 4
+  }
+  assert string.code_unit_size("👩🏾") == expected
 }
 
 pub fn code_unit_size_unicode_complex_test() {
-  assert string.code_unit_size("👩🏾‍🦰")
-    == case current_target {
-      Erlang | Native -> 15
-      JavaScript -> 7
-    }
+  // Bound first: the JavaScript backend miscompiles `assert` of a `case`
+  // with more than two branches.
+  let expected = case current_target {
+    Erlang | Native -> 15
+    JavaScript -> 7
+  }
+  assert string.code_unit_size("👩🏾‍🦰") == expected
 }
 
 pub fn inspect_map_test() {

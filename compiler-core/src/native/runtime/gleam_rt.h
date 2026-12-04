@@ -683,15 +683,32 @@ static inline int gleam_is_dict(gleam_value value) {
   return !gleam_is_immediate(value) && gleam_header_of(value)->kind == GLEAM_KIND_DICT;
 }
 
-/* `dynamic.nil()`: the value Erlang's `nil` atom stands for in `Dynamic`
- * data. Gleam's `Nil` is the immediate 1, which is also `0`, `False` and
- * `[]`, so Dynamic data uses this distinct static object instead: a FIELDS
- * object without fields, which no Gleam value is. It prints as `Nil`. */
-extern const gleam_header gleam_rt_dynamic_nil;
-static inline gleam_value gleam_dynamic_nil(void) { return gleam_from_pointer(&gleam_rt_dynamic_nil); }
-static inline int gleam_is_dynamic_nil(gleam_value value) {
+/* Dynamic atoms: `dynamic.nil()` and `dynamic.bool(b)`, the values
+ * Erlang's `nil`, `false` and `true` atoms stand for in `Dynamic` data.
+ * Gleam's `Nil`, `False` and `True` are the immediates 1, 1 and 3, which are
+ * also the Ints 0 and 1 (and `[]`), so Dynamic data uses these distinct
+ * static objects instead: FIELDS objects without fields, which no Gleam
+ * value is, told apart by their tag. They print as `Nil`, `False` and
+ * `True`. Decoders also accept the immediates where a record's fields hold
+ * them. */
+enum { GLEAM_DYNAMIC_NIL = 0, GLEAM_DYNAMIC_FALSE = 1, GLEAM_DYNAMIC_TRUE = 2 };
+extern const gleam_header gleam_rt_dynamic_atoms[3];
+static inline int gleam_is_dynamic_atom(gleam_value value) {
   return !gleam_is_immediate(value) && gleam_header_of(value)->kind == GLEAM_KIND_FIELDS &&
          gleam_header_of(value)->count == 0;
+}
+static inline gleam_value gleam_dynamic_nil(void) {
+  return gleam_from_pointer(&gleam_rt_dynamic_atoms[GLEAM_DYNAMIC_NIL]);
+}
+static inline int gleam_is_dynamic_nil(gleam_value value) {
+  return gleam_is_dynamic_atom(value) && gleam_header_of(value)->tag == GLEAM_DYNAMIC_NIL;
+}
+static inline gleam_value gleam_dynamic_bool(int b) {
+  return gleam_from_pointer(&gleam_rt_dynamic_atoms[b ? GLEAM_DYNAMIC_TRUE : GLEAM_DYNAMIC_FALSE]);
+}
+/* Whether `value` is `dynamic.bool(_)`. */
+static inline int gleam_is_dynamic_bool(gleam_value value) {
+  return gleam_is_dynamic_atom(value) && gleam_header_of(value)->tag != GLEAM_DYNAMIC_NIL;
 }
 
 #ifdef __cplusplus

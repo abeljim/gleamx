@@ -598,15 +598,18 @@ A `Dynamic` is a value's word, so `gleam/dynamic` and `gleam/dynamic/decode`
 (`gleam_stdlib_dynamic.c`) tell types apart by representation only, as
 closely to the Erlang target as that allows:
 
+- `dynamic.nil()`, `dynamic.bool(False)` and `dynamic.bool(True)` are
+  static objects of their own, "Dynamic atoms" (`FIELDS` objects without
+  fields, which no Gleam value is, told apart by tag), printing as `Nil`,
+  `False` and `True`. `classify` says `"Nil"` and `"Bool"` for them, and
+  `dynamic.nil()` is the only value `decode.optional` treats as absent, so
+  `0`, `False` and `[]` are not taken for `nil`.
 - An immediate is an `Int`: `classify` says `"Int"`, and `decode.int`
   accepts it. `True` is the word of `1` and `False`, `Nil` and `[]` that of
-  `0`, so `decode.bool` accepts exactly `0` and `1` (`dynamic.int(1)`
-  decodes as `True`), `decode.list` accepts `0` as `[]`, and
-  `dynamic.classify(dynamic.bool(True))` is `"Int"` (Erlang: `"Bool"`).
-- `dynamic.nil()` is a static object of its own (a `FIELDS` object without
-  fields, which no Gleam value is) that prints as `Nil` and is the only
-  value `decode.optional` treats as absent, so `0`, `False` and `[]` are not
-  taken for `nil`.
+  `0`. `decode.bool` accepts the Dynamic atoms and also the words of `0` and
+  `1`, since a record coerced to `Dynamic` holds Bools as words, so
+  `dynamic.int(1)` decodes as `True` (Erlang: an error); `decode.list`
+  accepts `0` as `[]`.
 - A `FIELDS` object of tag 1 with two fields is a list cell; any other is a
   tuple (`"Array"`): `dynamic.array` builds one (at most 255 elements; an
   empty one is `#()`, the word of `0`), and `decode.at([i], ..)` indexes its

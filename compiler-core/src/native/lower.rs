@@ -16,8 +16,8 @@ mod descriptor;
 mod expr;
 
 use super::{Error, ModuleConfig, nir};
-use crate::build::Target;
 use crate::ast::{Publicity, SrcSpan, TypedFunction};
+use crate::build::Target;
 use crate::type_::{Type, collapse_links, prelude::PRELUDE_MODULE_NAME};
 use builder::FnCtx;
 use ecow::{EcoString, eco_format};

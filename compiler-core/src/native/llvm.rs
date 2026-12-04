@@ -170,9 +170,10 @@ fn define_c_closure_call(b: &mut Builder, arity: usize) {
     let code_type = ty;
     let mut wip = start_body(b, function);
     let args: Vec<_> = (0..=arity as u32).map(|i| wip.arg(i)).collect();
+    let closure = wip.arg(0);
     let pointer = wip.cast(
         gleam_llvm_ir::builder::FunctionInstructionTag::Inttoptr,
-        args[0],
+        closure,
         Type::PTR,
         b"",
     );

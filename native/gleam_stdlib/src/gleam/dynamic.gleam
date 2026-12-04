@@ -33,7 +33,7 @@ pub fn classify(data: Dynamic) -> String
 ///
 @external(erlang, "gleam_stdlib", "identity")
 @external(javascript, "../gleam_stdlib.mjs", "identity")
-@external(native, "../gleam_stdlib.c", "gleam_stdlib_identity")
+@external(native, "../gleam_stdlib_dynamic.c", "gleam_stdlib_dynamic_bool")
 pub fn bool(a: Bool) -> Dynamic
 
 /// Create a dynamic value from a string.
