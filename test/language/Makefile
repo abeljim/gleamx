@@ -1,5 +1,5 @@
 .PHONY: build
-build: clean erlang nodejs deno
+build: clean erlang nodejs deno native
 
 .PHONY: clean
 clean:
@@ -24,3 +24,8 @@ deno:
 bun:
 	@echo test/language on JavaScript with Bun
 	cargo run --quiet -- test --target javascript --runtime bun
+
+.PHONY: native
+native:
+	@echo test/language on the native target
+	GLEAM_RT_CHECK_LEAKS=1 cargo run --quiet -- test --target native

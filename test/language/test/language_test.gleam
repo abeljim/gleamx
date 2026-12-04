@@ -1116,6 +1116,37 @@ fn bit_array_target_tests() -> List(Test) {
   []
 }
 
+// The Erlang tests, except the UTF-16/32 codepoint patterns, which the native
+// target does not support yet.
+@target(native)
+fn bit_array_target_tests() -> List(Test) {
+  [
+    "<<60, 0>> == <<1.0:float-16>>"
+      |> example(fn() { assert_equal(True, <<60, 0>> == <<1.0:float-16>>) }),
+    "assignment int pattern in a bit array"
+      |> example(fn() {
+        assert_equal(10, {
+          let assert <<10 as a, _>> = <<10, 20>>
+          a
+        })
+      }),
+    "assignment float pattern in a bit array"
+      |> example(fn() {
+        assert_equal(3.14, {
+          let assert <<3.14 as pi:float>> = <<3.14>>
+          pi
+        })
+      }),
+    "assignment string pattern in a bit array"
+      |> example(fn() {
+        assert_equal("Hello", {
+          let assert <<"Hello" as h:utf8, ", world!">> = <<"Hello, world!">>
+          h
+        })
+      }),
+  ]
+}
+
 fn sized_bit_array_tests() -> List(Test) {
   [
     "<<257:size(8)>> == <<1>>"
@@ -2379,6 +2410,15 @@ fn typescript_file_included_tests() {
 @target(erlang)
 fn typescript_file_included_tests() {
   let path = "./build/dev/erlang/language/_gleam_artefacts/ffi_typescript.ts"
+  [
+    path
+    |> example(fn() { assert_equal(file_exists(path), True) }),
+  ]
+}
+
+@target(native)
+fn typescript_file_included_tests() {
+  let path = "./build/dev/native/language/_gleam_artefacts/ffi_typescript.ts"
   [
     path
     |> example(fn() { assert_equal(file_exists(path), True) }),
