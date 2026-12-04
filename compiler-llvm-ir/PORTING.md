@@ -275,6 +275,12 @@ General:
 
 Per region:
 
+- `bitcode_writer.rs`: the word buffer grows with `std.ArrayList`'s policy
+  (`growCapacity`: +50% plus a cache line of words, through the private
+  `append`/`ensure_unused_capacity`) instead of `Vec`'s doubling, so its
+  capacity and the peak memory of `toBitcode` follow upstream's. `writeBits`
+  handles a write that does not complete a word inline and leaves the rest
+  of upstream's body to `write_bits_slow`.
 - `bitcode_writer.rs`: `writeBits`/`writeVbr` take `u64` (all callers pass at
   most 64 bits; zero-extension is Zig's widening to `BufType`), and
   `BufType`/`bufValue` are `PackedField::to_packed`. `fixed_runtime: type` is
@@ -439,6 +445,9 @@ Phase 2, textual IR output (`print.rs` and the `format` fns):
   hash map) instead of an `IndexMap`, which stores a 64-bit hash per entry
   and a `usize` per slot. It holds every numbered node (231,000 in the
   benchmark module), so this cuts `print`'s peak memory and cache misses.
+  Its key (`MetadataFormatterMapKey`) holds `Metadata` and the
+  `Metadata.Optional` fields of a location as their packed 32-bit words, as
+  Zig stores them (20 bytes instead of 28).
 - `Metadata.Formatter.specialized` takes its fields as an array (generic over
   its length, like upstream's comptime argument struct), resolves them into a
   stack array of that length, and writes each `name ++ ": "` prefix as the

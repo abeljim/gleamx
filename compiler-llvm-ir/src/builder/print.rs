@@ -543,7 +543,7 @@ impl Builder {
                                 let (index, _) = metadata_formatter
                                     .map
                                     .borrow_mut()
-                                    .get_or_put(MetadataFormatterMapKey::DebugLocation(location));
+                                    .get_or_put(MetadataFormatterMapKey::debug_location(location));
                                 maybe_dbg_index = Some(u32::try_from(index).unwrap());
                             }
                         }
@@ -1220,6 +1220,7 @@ impl Builder {
 
         let metadata_item = match key {
             MetadataFormatterMapKey::DebugLocation(location) => {
+                let location = MetadataFormatterMapKey::location(location);
                 return metadata_formatter.specialized(
                     self,
                     Bang,
@@ -1234,7 +1235,7 @@ impl Builder {
                     w,
                 );
             }
-            MetadataFormatterMapKey::Metadata(metadata) => metadata.item(self),
+            MetadataFormatterMapKey::Metadata(metadata) => Metadata::from_bits(metadata).item(self),
         };
 
         match metadata_item.tag {

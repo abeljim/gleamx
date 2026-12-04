@@ -912,10 +912,40 @@ crate::extra_data! {
 }
 
 /// Key type of `Metadata.Formatter.map` (an anonymous `union(enum)` upstream).
+/// The payloads are stored as Zig stores them, `Metadata` and
+/// `Metadata.Optional` as their packed 32-bit words, so a key is 20 bytes
+/// (28 with the Rust field layout); the map holds every numbered node.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum MetadataFormatterMapKey {
-    Metadata(Metadata),
-    DebugLocation(DebugLocationLocation),
+    /// `Metadata::to_bits`.
+    Metadata(u32),
+    /// `line`, `column`, and the bits of `scope` and `inlined_at`.
+    DebugLocation([u32; 4]),
+}
+
+impl MetadataFormatterMapKey {
+    pub(crate) fn metadata(metadata: Metadata) -> Self {
+        Self::Metadata(metadata.to_bits())
+    }
+
+    pub(crate) fn debug_location(location: DebugLocationLocation) -> Self {
+        Self::DebugLocation([
+            location.line,
+            location.column,
+            location.scope.to_bits(),
+            location.inlined_at.to_bits(),
+        ])
+    }
+
+    /// The location of a [`MetadataFormatterMapKey::DebugLocation`] payload.
+    pub(crate) fn location([line, column, scope, inlined_at]: [u32; 4]) -> DebugLocationLocation {
+        DebugLocationLocation {
+            line,
+            column,
+            scope: MetadataOptional::from_bits(scope),
+            inlined_at: MetadataOptional::from_bits(inlined_at),
+        }
+    }
 }
 
 /// `Metadata.Formatter`: numbers metadata nodes while printing textual IR.
@@ -1310,7 +1340,7 @@ impl MetadataFormatter {
                 let (index, _) = self
                     .map
                     .borrow_mut()
-                    .get_or_put(MetadataFormatterMapKey::Metadata(unwrapped_metadata));
+                    .get_or_put(MetadataFormatterMapKey::metadata(unwrapped_metadata));
                 MetadataFormatterFormatDataNode::Index(u32::try_from(index).unwrap())
             }
         }

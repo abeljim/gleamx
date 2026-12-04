@@ -175,13 +175,13 @@ impl BitcodeWriter {
             if self.bit_count != 0 {
                 return;
             }
-            self.buffer.push(self.bit_buffer);
+            self.append(self.bit_buffer);
             self.bit_buffer = 0;
         }
 
         // Write 32-bit chunks of input bits
         while in_bits >= 32 {
-            self.buffer.push(in_buffer as u32);
+            self.append(in_buffer as u32);
 
             in_buffer >>= 31;
             in_buffer >>= 1;
@@ -254,7 +254,7 @@ impl BitcodeWriter {
     // zig: bitcode_writer.zig:142 writeBlob
     pub fn write_blob(&mut self, blob: &[u8]) {
         let blob_word_size = blob.len().next_multiple_of(4);
-        self.buffer.reserve(blob_word_size + 1);
+        self.ensure_unused_capacity(blob_word_size + 1);
         self.align_to_32();
 
         for chunk in blob.chunks(4) {
@@ -271,9 +271,33 @@ impl BitcodeWriter {
             return;
         }
 
-        self.buffer.push(self.bit_buffer);
+        self.append(self.bit_buffer);
         self.bit_buffer = 0;
         self.bit_count = 0;
+    }
+
+    /// `buffer.append(word)`.
+    fn append(&mut self, word: u32) {
+        self.ensure_unused_capacity(1);
+        self.buffer.push(word);
+    }
+
+    /// `buffer.ensureUnusedCapacity(additional)` with `std.ArrayList`'s
+    /// growth (`growCapacity`: add half the capacity plus a cache line of
+    /// items until it fits) instead of `Vec`'s doubling, so the buffer's
+    /// capacity, and the peak memory, follow upstream's.
+    fn ensure_unused_capacity(&mut self, additional: usize) {
+        /// `init_capacity`: `@max(1, std.atomic.cache_line / @sizeOf(u32))`.
+        const INIT_CAPACITY: usize = 64 / std::mem::size_of::<u32>();
+        let minimum = self.buffer.len() + additional;
+        let mut capacity = self.buffer.capacity();
+        if capacity >= minimum {
+            return;
+        }
+        while capacity < minimum {
+            capacity = capacity.saturating_add(capacity / 2 + INIT_CAPACITY);
+        }
+        self.buffer.reserve_exact(capacity - self.buffer.len());
     }
 
     /// `enterTopBlock`.
