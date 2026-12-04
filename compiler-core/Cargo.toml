@@ -10,6 +10,8 @@ license-file = "LICENCE"
 codespan-reporting = "0"
 # Graph data structures
 petgraph = "0.8"
+# LLVM IR builder and bitcode writer for the native target
+compiler-llvm-ir = { path = "../compiler-llvm-ir" }
 # Cap'n Proto binary format runtime
 capnp = "0"
 # Template rendering

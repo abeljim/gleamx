@@ -77,6 +77,7 @@ pub mod javascript;
 pub mod language_server;
 pub mod line_numbers;
 pub mod manifest;
+pub mod native;
 pub mod metadata;
 pub mod package_interface;
 pub mod parse;

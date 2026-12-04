@@ -1,0 +1,555 @@
+//! NIR: the native backend's intermediate representation.
+//!
+//! A first-order, A-normal-form IR: every operand is a variable, functions
+//! are closure converted, and pattern matching is already compiled to
+//! switches and join points. See `docs/native-backend.md` for the value
+//! representation and calling convention.
+//!
+//! `lower` produces NIR without `Dup`/`Drop`; `rc` inserts them so every
+//! variable is consumed exactly once; `llvm` turns the result into bitcode.
+
+use ecow::EcoString;
+use std::fmt::{self, Write};
+
+/// A variable, local to a function: an index into [`Function::vars`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Var(pub u32);
+
+/// A join point, local to a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct JoinId(pub u32);
+
+/// A symbol in the linked program: a function, a constant, or a C external.
+/// Gleam functions are `"<module>.<name>"`, see the design document.
+pub type Symbol = EcoString;
+
+/// What a variable's word can be, from its static type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Repr {
+    /// Never a pointer: `Int`, `Bool`, `Nil`, `UtfCodepoint`, custom types
+    /// whose constructors have no fields. Not reference counted.
+    Immediate,
+    /// Always a pointer: `Float`, `String`, `BitArray`, tuples, functions,
+    /// custom types whose constructors all have fields.
+    Boxed,
+    /// Either: type variables, `List`, other custom types.
+    Any,
+}
+
+impl Repr {
+    pub fn is_counted(self) -> bool {
+        self != Repr::Immediate
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Module {
+    /// The Gleam module name, e.g. `gleam/list`.
+    pub name: EcoString,
+    pub functions: Vec<Function>,
+    pub constants: Vec<Constant>,
+    /// C functions this module calls (`@external(native, ...)`), with their
+    /// source files.
+    pub externals: Vec<External>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linkage {
+    Public,
+    Private,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Function {
+    pub symbol: Symbol,
+    pub linkage: Linkage,
+    /// The parameters. For the code of an anonymous function the first one is
+    /// the closure itself (`Repr::Boxed`), read with
+    /// [`Expr::Field`] and [`ObjectLayout::Closure`].
+    pub params: Vec<Var>,
+    /// Indexed by [`Var`].
+    pub vars: Vec<VarInfo>,
+    pub body: Stmt,
+    /// The 1-based source line of the definition, for panics and debug info.
+    pub line: u32,
+}
+
+impl Function {
+    pub fn repr(&self, var: Var) -> Repr {
+        self.vars[var.0 as usize].repr
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VarInfo {
+    /// The Gleam name this variable came from, if any.
+    pub name: Option<EcoString>,
+    pub repr: Repr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Constant {
+    pub symbol: Symbol,
+    pub linkage: Linkage,
+    pub value: ConstantValue,
+}
+
+/// A value known at compile time: emitted as static data with rc 0.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstantValue {
+    Int(i64),
+    Float(f64),
+    String(EcoString),
+    /// A constructor without fields.
+    Nullary { tag: u32 },
+    /// A `FIELDS` object: a constructor with fields, a tuple or a list cell.
+    Object {
+        tag: u32,
+        fields: Vec<ConstantValue>,
+    },
+    /// A top-level Gleam function used as a value.
+    FunctionRef { symbol: Symbol, arity: u32 },
+    /// The value of another constant, possibly in another module.
+    ConstantRef(Symbol),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct External {
+    /// The C symbol.
+    pub symbol: Symbol,
+    pub arity: u32,
+    /// The C source file, as written in `@external(native, <file>, ...)`,
+    /// relative to the module.
+    pub file: EcoString,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stmt {
+    /// `let var = expr` then `body`.
+    Let {
+        var: Var,
+        expr: Expr,
+        body: Box<Stmt>,
+    },
+    /// Return the (owned) variable. `Let x = Call..; Return x` is a tail call.
+    Return(Var),
+    /// Branch on `value` (borrowed). `cases` are distinct keys.
+    Switch {
+        value: Var,
+        on: SwitchOn,
+        cases: Vec<(i64, Stmt)>,
+        default: Box<Stmt>,
+    },
+    /// Branch on a `Bool` variable (borrowed).
+    If {
+        condition: Var,
+        then: Box<Stmt>,
+        otherwise: Box<Stmt>,
+    },
+    /// Define join point `id`: `body` runs with `params` bound when `rest`
+    /// (or `body` itself, for loops) jumps to it. `body` may use variables in
+    /// scope at the `Join`.
+    Join {
+        id: JoinId,
+        params: Vec<Var>,
+        body: Box<Stmt>,
+        rest: Box<Stmt>,
+    },
+    /// Jump to a join point, passing (owned) arguments.
+    Jump { id: JoinId, args: Vec<Var> },
+    /// Increment the reference count of `var`. Inserted by `rc` only.
+    Dup { var: Var, body: Box<Stmt> },
+    /// Decrement the reference count of `var`, freeing it at zero. Inserted
+    /// by `rc` only.
+    Drop { var: Var, body: Box<Stmt> },
+    /// Stop the program. `message` (a `String`, borrowed) is the user's
+    /// message, if any.
+    Panic {
+        kind: PanicKind,
+        message: Option<Var>,
+        /// The Gleam function the panic is in.
+        function: EcoString,
+        line: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchOn {
+    /// The constructor tag. How to read it depends on the variable's
+    /// [`Repr`]: `Immediate` is `word >> 1`, `Boxed` is the header tag, `Any`
+    /// checks the low bit first.
+    Tag,
+    /// The value of an `Int` (or `UtfCodepoint`); keys are the integers.
+    Int,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanicKind {
+    Panic,
+    Todo,
+    LetAssert,
+    Assert,
+}
+
+impl PanicKind {
+    pub fn code(self) -> u32 {
+        match self {
+            PanicKind::Panic => 0,
+            PanicKind::Todo => 1,
+            PanicKind::LetAssert => 2,
+            PanicKind::Assert => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectLayout {
+    /// A `FIELDS` object with this many fields.
+    Fields(u32),
+    /// A `CLOSURE` object with this many captured values.
+    Closure(u32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    /// The same word as another variable (a move: `rc` treats it as a use).
+    Var(Var),
+    /// An `Int` literal.
+    Int(i64),
+    /// A `Float` literal (a static object).
+    Float(f64),
+    /// A `String` literal (a static object).
+    String(EcoString),
+    /// A constructor without fields.
+    Nullary { tag: u32 },
+    /// The value of a module constant.
+    Constant(Symbol),
+    /// A top-level Gleam function as a value (its static closure).
+    FunctionRef { symbol: Symbol, arity: u32 },
+    /// Call a Gleam function. Arguments are owned.
+    Call { symbol: Symbol, args: Vec<Var> },
+    /// Call a closure. The closure and the arguments are owned.
+    CallClosure { closure: Var, args: Vec<Var> },
+    /// Call a C external. Arguments are borrowed, the result is owned.
+    CallExternal { symbol: Symbol, args: Vec<Var> },
+    /// A primitive operation. Arguments are borrowed, the result is owned.
+    Prim { op: PrimOp, args: Vec<Var> },
+    /// Allocate a `FIELDS` object. Fields are owned (moved in); at least one.
+    Construct { tag: u32, fields: Vec<Var> },
+    /// Allocate a closure for the anonymous function `code`. Captures are
+    /// owned.
+    MakeClosure { code: Symbol, captures: Vec<Var> },
+    /// Read field `index` of `object` (borrowed). The result is borrowed
+    /// from `object`: `rc` dups it.
+    Field {
+        object: Var,
+        index: u32,
+        layout: ObjectLayout,
+    },
+}
+
+/// Primitive operations. They borrow their arguments and return owned values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrimOp {
+    IntAdd,
+    IntSub,
+    IntMul,
+    IntDiv,
+    IntRem,
+    IntNegate,
+    IntLt,
+    IntLtEq,
+    IntGt,
+    IntGtEq,
+    FloatAdd,
+    FloatSub,
+    FloatMul,
+    FloatDiv,
+    FloatNegate,
+    FloatLt,
+    FloatLtEq,
+    FloatGt,
+    FloatGtEq,
+    BoolNot,
+    /// `==` on values whose words are equal exactly when the values are:
+    /// `Repr::Immediate` types.
+    EqImmediate,
+    /// `==` on `Float`s.
+    EqFloat,
+    /// `==` on `String`s.
+    EqString,
+    /// Structural `==` on any values.
+    Eq,
+    /// `<>`.
+    StringConcat,
+}
+
+impl PrimOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            PrimOp::IntAdd => "int_add",
+            PrimOp::IntSub => "int_sub",
+            PrimOp::IntMul => "int_mul",
+            PrimOp::IntDiv => "int_div",
+            PrimOp::IntRem => "int_rem",
+            PrimOp::IntNegate => "int_negate",
+            PrimOp::IntLt => "int_lt",
+            PrimOp::IntLtEq => "int_lt_eq",
+            PrimOp::IntGt => "int_gt",
+            PrimOp::IntGtEq => "int_gt_eq",
+            PrimOp::FloatAdd => "float_add",
+            PrimOp::FloatSub => "float_sub",
+            PrimOp::FloatMul => "float_mul",
+            PrimOp::FloatDiv => "float_div",
+            PrimOp::FloatNegate => "float_negate",
+            PrimOp::FloatLt => "float_lt",
+            PrimOp::FloatLtEq => "float_lt_eq",
+            PrimOp::FloatGt => "float_gt",
+            PrimOp::FloatGtEq => "float_gt_eq",
+            PrimOp::BoolNot => "bool_not",
+            PrimOp::EqImmediate => "eq_immediate",
+            PrimOp::EqFloat => "eq_float",
+            PrimOp::EqString => "eq_string",
+            PrimOp::Eq => "eq",
+            PrimOp::StringConcat => "string_concat",
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            PrimOp::IntNegate | PrimOp::FloatNegate | PrimOp::BoolNot => 1,
+            _ => 2,
+        }
+    }
+}
+
+// --- Printing -----------------------------------------------------------
+
+impl fmt::Display for Module {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "module {}", self.name)?;
+        for external in &self.externals {
+            writeln!(
+                f,
+                "external {}/{} from {:?}",
+                external.symbol, external.arity, external.file
+            )?;
+        }
+        for constant in &self.constants {
+            writeln!(
+                f,
+                "{}const \"{}\" = {}",
+                linkage(constant.linkage),
+                constant.symbol,
+                DisplayConstant(&constant.value)
+            )?;
+        }
+        for function in &self.functions {
+            writeln!(f)?;
+            write!(f, "{function}")?;
+        }
+        Ok(())
+    }
+}
+
+fn linkage(linkage: Linkage) -> &'static str {
+    match linkage {
+        Linkage::Public => "",
+        Linkage::Private => "private ",
+    }
+}
+
+struct DisplayConstant<'a>(&'a ConstantValue);
+
+impl fmt::Display for DisplayConstant<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ConstantValue::Int(i) => write!(f, "{i}"),
+            ConstantValue::Float(x) => write!(f, "{x:?}"),
+            ConstantValue::String(s) => write!(f, "{s:?}"),
+            ConstantValue::Nullary { tag } => write!(f, "#{tag}"),
+            ConstantValue::Object { tag, fields } => {
+                write!(f, "#{tag}(")?;
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{}", DisplayConstant(field))?;
+                }
+                f.write_str(")")
+            }
+            ConstantValue::FunctionRef { symbol, arity } => write!(f, "fn \"{symbol}\"/{arity}"),
+            ConstantValue::ConstantRef(symbol) => write!(f, "const \"{symbol}\""),
+        }
+    }
+}
+
+impl fmt::Display for Function {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}fn \"{}\"(", linkage(self.linkage), self.symbol)?;
+        for (i, param) in self.params.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{}", DisplayVar(self, *param))?;
+        }
+        writeln!(f, ") {{")?;
+        let mut out = String::new();
+        print_stmt(self, &self.body, 1, &mut out)?;
+        f.write_str(&out)?;
+        writeln!(f, "}}")
+    }
+}
+
+/// `v3`, `v3:name`, with `!` for `Immediate` and `*` for `Boxed` variables.
+struct DisplayVar<'a>(&'a Function, Var);
+
+impl fmt::Display for DisplayVar<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let info = self.0.vars.get(self.1.0 as usize);
+        write!(f, "v{}", self.1.0)?;
+        if let Some(info) = info {
+            if let Some(name) = &info.name {
+                write!(f, ":{name}")?;
+            }
+            match info.repr {
+                Repr::Immediate => f.write_str("!")?,
+                Repr::Boxed => f.write_str("*")?,
+                Repr::Any => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn vars(function: &Function, vars: &[Var]) -> String {
+    let mut out = String::new();
+    for (i, var) in vars.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "{}", DisplayVar(function, *var));
+    }
+    out
+}
+
+fn print_stmt(function: &Function, stmt: &Stmt, depth: usize, out: &mut String) -> fmt::Result {
+    let indent = "  ".repeat(depth);
+    let v = |var: Var| DisplayVar(function, var);
+    match stmt {
+        Stmt::Let { var, expr, body } => {
+            write!(out, "{indent}let {} = ", v(*var))?;
+            print_expr(function, expr, out)?;
+            out.push('\n');
+            print_stmt(function, body, depth, out)
+        }
+        Stmt::Return(var) => writeln!(out, "{indent}return {}", v(*var)),
+        Stmt::Switch {
+            value,
+            on,
+            cases,
+            default,
+        } => {
+            let on = match on {
+                SwitchOn::Tag => "tag",
+                SwitchOn::Int => "int",
+            };
+            writeln!(out, "{indent}switch {on} {} {{", v(*value))?;
+            for (key, case) in cases {
+                writeln!(out, "{indent}  {key} ->")?;
+                print_stmt(function, case, depth + 2, out)?;
+            }
+            writeln!(out, "{indent}  _ ->")?;
+            print_stmt(function, default, depth + 2, out)?;
+            writeln!(out, "{indent}}}")
+        }
+        Stmt::If {
+            condition,
+            then,
+            otherwise,
+        } => {
+            writeln!(out, "{indent}if {} {{", v(*condition))?;
+            print_stmt(function, then, depth + 1, out)?;
+            writeln!(out, "{indent}}} else {{")?;
+            print_stmt(function, otherwise, depth + 1, out)?;
+            writeln!(out, "{indent}}}")
+        }
+        Stmt::Join {
+            id,
+            params,
+            body,
+            rest,
+        } => {
+            writeln!(out, "{indent}join j{}({}) {{", id.0, vars(function, params))?;
+            print_stmt(function, body, depth + 1, out)?;
+            writeln!(out, "{indent}}}")?;
+            print_stmt(function, rest, depth, out)
+        }
+        Stmt::Jump { id, args } => writeln!(out, "{indent}jump j{}({})", id.0, vars(function, args)),
+        Stmt::Dup { var, body } => {
+            writeln!(out, "{indent}dup {}", v(*var))?;
+            print_stmt(function, body, depth, out)
+        }
+        Stmt::Drop { var, body } => {
+            writeln!(out, "{indent}drop {}", v(*var))?;
+            print_stmt(function, body, depth, out)
+        }
+        Stmt::Panic {
+            kind,
+            message,
+            function: name,
+            line,
+        } => {
+            let kind = match kind {
+                PanicKind::Panic => "panic",
+                PanicKind::Todo => "todo",
+                PanicKind::LetAssert => "let_assert",
+                PanicKind::Assert => "assert",
+            };
+            write!(out, "{indent}{kind} in {name} line {line}")?;
+            if let Some(message) = message {
+                write!(out, " message {}", v(*message))?;
+            }
+            out.push('\n');
+            Ok(())
+        }
+    }
+}
+
+fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result {
+    match expr {
+        Expr::Var(var) => write!(out, "{}", DisplayVar(function, *var)),
+        Expr::Int(i) => write!(out, "{i}"),
+        Expr::Float(x) => write!(out, "{x:?}"),
+        Expr::String(s) => write!(out, "{s:?}"),
+        Expr::Nullary { tag } => write!(out, "#{tag}"),
+        Expr::Constant(symbol) => write!(out, "const \"{symbol}\""),
+        Expr::FunctionRef { symbol, arity } => write!(out, "fn \"{symbol}\"/{arity}"),
+        Expr::Call { symbol, args } => write!(out, "call \"{symbol}\"({})", vars(function, args)),
+        Expr::CallClosure { closure, args } => write!(
+            out,
+            "call_closure {}({})",
+            DisplayVar(function, *closure),
+            vars(function, args)
+        ),
+        Expr::CallExternal { symbol, args } => {
+            write!(out, "call_external \"{symbol}\"({})", vars(function, args))
+        }
+        Expr::Prim { op, args } => write!(out, "{}({})", op.name(), vars(function, args)),
+        Expr::Construct { tag, fields } => write!(out, "#{tag}({})", vars(function, fields)),
+        Expr::MakeClosure { code, captures } => {
+            write!(out, "closure \"{code}\"[{}]", vars(function, captures))
+        }
+        Expr::Field {
+            object,
+            index,
+            layout,
+        } => {
+            let layout = match layout {
+                ObjectLayout::Fields(n) => format!("fields/{n}"),
+                ObjectLayout::Closure(n) => format!("closure/{n}"),
+            };
+            write!(out, "{}.{index} ({layout})", DisplayVar(function, *object))
+        }
+    }
+}
