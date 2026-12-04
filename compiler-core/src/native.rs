@@ -17,6 +17,7 @@ mod tests;
 
 use crate::ast::{SrcSpan, TypedModule};
 use crate::line_numbers::LineNumbers;
+use crate::type_::ModuleInterface;
 use camino::Utf8Path;
 use ecow::EcoString;
 
@@ -26,6 +27,10 @@ pub struct ModuleConfig<'a> {
     pub line_numbers: &'a LineNumbers,
     /// The module's source file.
     pub path: &'a Utf8Path,
+    /// The interfaces of the modules of the build, for the constructors of
+    /// imported types. Values copied from other modules' constants (read from
+    /// the build cache) name their constructors only by name.
+    pub modules: &'a im::HashMap<EcoString, ModuleInterface>,
 }
 
 /// Why a module cannot be compiled for the native target.

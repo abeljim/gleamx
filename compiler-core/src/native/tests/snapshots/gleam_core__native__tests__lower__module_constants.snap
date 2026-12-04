@@ -43,7 +43,7 @@ const "my/mod.nothing" = #1
 const "my/mod.function" = fn "my/mod.main"/0
 const "my/mod.constructor" = fn "my/mod.$other.T"/1
 const "my/mod.reference" = #0(1, "b", #1(1, #1(2, #0)))
-const "my/mod.other_pair" = const "other.pair"
+const "my/mod.other_pair" = #0(1, 2)
 const "my/mod.empty" = #0
 
 private fn "my/mod.$other.T"(v0) {

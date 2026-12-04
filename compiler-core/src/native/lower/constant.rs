@@ -1,28 +1,35 @@
 //! Module constants, and constant expressions inside functions (guards,
 //! references to constants).
 //!
-//! A module constant is static data. References to a constant of this module
-//! are inlined when evaluating another constant; constants of other modules
-//! are referenced by symbol unless they are a scalar (`Int`, `Float`,
-//! `String`, constructor without fields), which is inlined.
+//! A module constant is static data. A constant referring to another constant,
+//! of this module or of another one, gets a copy of its value: a constant's
+//! initializer must be a link-time constant, and the word stored in another
+//! module's constant global is not one. The value of another module's
+//! constant comes from its module interface, which can refer to that
+//! module's private functions, so functions referenced by constants are not
+//! private (see [`super::module`]).
+//!
+//! Functions read another module's constant from its global, unless it is a
+//! scalar (`Int`, `Float`, `String`, constructor without fields), which is
+//! inlined.
 
 use super::{
     Error, Lowerer, Result, check_field_count, constructor_tag, int_value, linkage, string_literal,
 };
 use crate::ast::{Constant, SrcSpan, TypedConstant, TypedModuleConstant};
 use crate::native::nir::{self, ConstantValue, Expr, Repr, Var};
-use crate::type_::{ValueConstructor, ValueConstructorVariant};
+use crate::type_::{Type, ValueConstructor, ValueConstructorVariant, collapse_links};
 use ecow::EcoString;
 
 /// A record constructor referenced in a constant.
-struct ConstantConstructor<'c> {
-    module: &'c EcoString,
-    name: &'c EcoString,
+struct ConstantConstructor {
+    module: EcoString,
+    name: EcoString,
     arity: usize,
     variant_index: u16,
 }
 
-fn record_constructor(constructor: &ValueConstructor) -> Option<ConstantConstructor<'_>> {
+fn record_constructor(constructor: &ValueConstructor) -> Option<ConstantConstructor> {
     match &constructor.variant {
         ValueConstructorVariant::Record {
             module,
@@ -31,37 +38,12 @@ fn record_constructor(constructor: &ValueConstructor) -> Option<ConstantConstruc
             variant_index,
             ..
         } => Some(ConstantConstructor {
-            module,
-            name,
+            module: module.clone(),
+            name: name.clone(),
             arity: *arity as usize,
             variant_index: *variant_index,
         }),
         _ => None,
-    }
-}
-
-/// Whether a constant is a scalar that is cheaper to inline than to
-/// reference.
-fn is_scalar(constant: &TypedConstant) -> bool {
-    match constant {
-        Constant::Int { .. }
-        | Constant::Float { .. }
-        | Constant::String { .. }
-        | Constant::StringConcatenation { .. } => true,
-        Constant::Record {
-            arguments,
-            record_constructor: Some(constructor),
-            ..
-        } => arguments.is_empty() && record_constructor(constructor).is_some_and(|c| c.arity == 0),
-        Constant::Var {
-            constructor: Some(constructor),
-            ..
-        } => match &constructor.variant {
-            ValueConstructorVariant::ModuleConstant { literal, .. } => is_scalar(literal),
-            ValueConstructorVariant::Record { arity, .. } => *arity == 0,
-            _ => false,
-        },
-        _ => false,
     }
 }
 
@@ -73,6 +55,80 @@ fn unsupported_bit_array(location: SrcSpan) -> Error {
 }
 
 impl Lowerer<'_> {
+    /// Whether a constant is a scalar that is cheaper to inline than to
+    /// reference.
+    fn is_scalar(&self, constant: &TypedConstant) -> bool {
+        match constant {
+            Constant::Int { .. }
+            | Constant::Float { .. }
+            | Constant::String { .. }
+            | Constant::StringConcatenation { .. } => true,
+            Constant::Record { arguments, .. } => {
+                arguments.is_empty()
+                    && self
+                        .constant_record_constructor(constant)
+                        .is_some_and(|c| c.arity == 0)
+            }
+            Constant::Var {
+                constructor: Some(constructor),
+                ..
+            } => match &constructor.variant {
+                ValueConstructorVariant::ModuleConstant { literal, .. } => self.is_scalar(literal),
+                ValueConstructorVariant::Record { arity, .. } => *arity == 0,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The constructor of a `Constant::Record`. A constant read from the
+    /// build cache only names its constructor (`tag`): it is looked up in the
+    /// interface of its type's module.
+    fn constant_record_constructor(&self, constant: &TypedConstant) -> Option<ConstantConstructor> {
+        let Constant::Record {
+            record_constructor: constructor,
+            tag,
+            type_,
+            ..
+        } = constant
+        else {
+            return None;
+        };
+        if let Some(constructor) = constructor {
+            return record_constructor(constructor);
+        }
+        // A constructor with fields used as a function has a function type.
+        let type_ = match collapse_links(type_.clone()).as_ref() {
+            Type::Fn { return_, .. } => collapse_links(return_.clone()),
+            _ => collapse_links(type_.clone()),
+        };
+        let Type::Named { module, name, .. } = type_.as_ref() else {
+            return None;
+        };
+        let (module, name) = (module.clone(), name.clone());
+        let variants = if module == self.name {
+            self.local_constructors(&name)?
+        } else {
+            self.config
+                .modules
+                .get(&module)?
+                .types_value_constructors
+                .get(&name)?
+                .variants
+                .as_slice()
+        };
+        let (index, variant) = variants
+            .iter()
+            .enumerate()
+            .find(|(_, variant)| variant.name == *tag)?;
+        Some(ConstantConstructor {
+            module,
+            name: tag.clone(),
+            arity: variant.parameters.len(),
+            variant_index: index as u16,
+        })
+    }
+
     pub(super) fn module_constant(&mut self, constant: &TypedModuleConstant) -> Result<()> {
         let value = self.constant_value(&constant.value)?;
         self.constants.push(nir::Constant {
@@ -116,13 +172,11 @@ impl Lowerer<'_> {
             }
             Constant::Record {
                 arguments,
-                record_constructor: constructor,
                 location,
                 ..
             } => {
-                let constructor = constructor
-                    .as_deref()
-                    .and_then(record_constructor)
+                let constructor = self
+                    .constant_record_constructor(constant)
                     .expect("constant record has a constructor");
                 if arguments.is_empty() {
                     return self.constant_constructor(&constructor, *location);
@@ -132,8 +186,8 @@ impl Lowerer<'_> {
                     .map(|argument| self.constant_value(&argument.value))
                     .collect::<Result<Vec<_>>>()?;
                 let tag = constructor_tag(
-                    constructor.module,
-                    constructor.name,
+                    &constructor.module,
+                    &constructor.name,
                     constructor.variant_index,
                 );
                 constant_object(tag, fields, *location)
@@ -145,19 +199,10 @@ impl Lowerer<'_> {
             } => {
                 let constructor = constructor.as_deref().expect("constant variable resolved");
                 match &constructor.variant {
-                    ValueConstructorVariant::ModuleConstant {
-                        module,
-                        name,
-                        literal,
-                        ..
-                    } => {
-                        if *module == self.name || is_scalar(literal) {
-                            self.constant_value(literal)
-                        } else {
-                            Ok(ConstantValue::ConstantRef(self.symbol(module, name)))
-                        }
-                    }
-                    ValueConstructorVariant::LocalConstant { literal } => {
+                    // A copy, also of another module's constant (see the
+                    // module documentation).
+                    ValueConstructorVariant::ModuleConstant { literal, .. }
+                    | ValueConstructorVariant::LocalConstant { literal } => {
                         self.constant_value(literal)
                     }
                     ValueConstructorVariant::ModuleFn {
@@ -190,20 +235,20 @@ impl Lowerer<'_> {
     /// A record constructor referenced without arguments in a constant.
     fn constant_constructor(
         &mut self,
-        constructor: &ConstantConstructor<'_>,
+        constructor: &ConstantConstructor,
         location: SrcSpan,
     ) -> Result<ConstantValue> {
         let tag = constructor_tag(
-            constructor.module,
-            constructor.name,
+            &constructor.module,
+            &constructor.name,
             constructor.variant_index,
         );
         if constructor.arity == 0 {
             return Ok(ConstantValue::Nullary { tag });
         }
         let symbol = self.constructor_wrapper(
-            constructor.module,
-            constructor.name,
+            &constructor.module,
+            &constructor.name,
             constructor.arity,
             tag,
             location,
@@ -244,7 +289,7 @@ impl Lowerer<'_> {
         name: &EcoString,
         literal: &TypedConstant,
     ) -> Result<Var> {
-        if is_scalar(literal) {
+        if self.is_scalar(literal) {
             return self.constant_expr(literal);
         }
         let repr = self.repr(&literal.type_());
@@ -299,18 +344,16 @@ impl Lowerer<'_> {
             }
             Constant::Record {
                 arguments,
-                record_constructor: constructor,
                 location,
                 ..
             } => {
-                let constructor = constructor
-                    .as_deref()
-                    .and_then(record_constructor)
+                let constructor = self
+                    .constant_record_constructor(constant)
                     .expect("constant record has a constructor");
                 if arguments.is_empty() {
                     return self.constructor_value(
-                        constructor.module,
-                        constructor.name,
+                        &constructor.module,
+                        &constructor.name,
                         constructor.arity,
                         constructor.variant_index,
                         *location,
@@ -321,8 +364,8 @@ impl Lowerer<'_> {
                     .map(|argument| self.constant_expr(&argument.value))
                     .collect::<Result<Vec<_>>>()?;
                 let tag = constructor_tag(
-                    constructor.module,
-                    constructor.name,
+                    &constructor.module,
+                    &constructor.name,
                     constructor.variant_index,
                 );
                 self.construct(tag, fields, *location)
@@ -358,8 +401,8 @@ impl Lowerer<'_> {
                     ValueConstructorVariant::Record { .. } => {
                         let c = record_constructor(constructor).expect("record constructor");
                         self.constructor_value(
-                            c.module,
-                            c.name,
+                            &c.module,
+                            &c.name,
                             c.arity,
                             c.variant_index,
                             *location,

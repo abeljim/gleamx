@@ -45,12 +45,46 @@ pub fn module(config: &ModuleConfig<'_>) -> Result<nir::Module> {
     for function in &definitions.functions {
         lowerer.function(function)?;
     }
+    export_constant_functions(&mut lowerer);
     Ok(nir::Module {
         name: lowerer.name,
         functions: lowerer.functions,
         constants: lowerer.constants,
         externals: lowerer.externals,
     })
+}
+
+/// Gives public linkage to this module's functions that its constants refer
+/// to: other modules copy the values of this module's constants (see
+/// `constant`), including references to private functions.
+fn export_constant_functions(lowerer: &mut Lowerer<'_>) {
+    fn collect(value: &nir::ConstantValue, symbols: &mut HashSet<Symbol>) {
+        match value {
+            nir::ConstantValue::FunctionRef { symbol, .. } => {
+                let _ = symbols.insert(symbol.clone());
+            }
+            nir::ConstantValue::Object { fields, .. } => {
+                for field in fields {
+                    collect(field, symbols);
+                }
+            }
+            nir::ConstantValue::Int(_)
+            | nir::ConstantValue::Float(_)
+            | nir::ConstantValue::String(_)
+            | nir::ConstantValue::Nullary { .. }
+            | nir::ConstantValue::ConstantRef(_) => {}
+        }
+    }
+    let mut symbols = HashSet::new();
+    for constant in &lowerer.constants {
+        collect(&constant.value, &mut symbols);
+    }
+    for function in &mut lowerer.functions {
+        // Other modules make their own constructor wrappers.
+        if symbols.contains(&function.symbol) && !lowerer.wrappers.contains(&function.symbol) {
+            function.linkage = Linkage::Public;
+        }
+    }
 }
 
 /// The C file and symbol of a function's `@external(native, file, symbol)`.
