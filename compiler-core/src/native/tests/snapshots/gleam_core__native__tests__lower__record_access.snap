@@ -29,9 +29,9 @@ type "my/mod.Person$type"/0 = Person(String, Int)
 type "my/mod.Shared$type"/0 = One(Int, Int) | Two(Int)
 
 fn "my/mod.main"(v0:p*, v1:r, v2:s*) {
-  let v3! = v0:p*.1 (fields/2)
+  let v3 = v0:p*.1 (fields/2)
   let v4* = v1:r.1 (fields/2)
-  let v5! = v2:s*.0 (fields/1)
-  let v6* = #0(v3!, v4*, v5!)
+  let v5 = v2:s*.0 (fields/1)
+  let v6* = #0(v3, v4*, v5)
   return v6*
 }

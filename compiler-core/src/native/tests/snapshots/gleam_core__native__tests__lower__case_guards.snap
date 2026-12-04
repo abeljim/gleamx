@@ -34,7 +34,7 @@ module my/mod
 type "my/mod.Person$type"/0 = Person(String, Int)
 private const "my/mod.limit" = 10
 
-fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
+fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
   join j0() {
     let v126! = 5
     return v126!
@@ -75,9 +75,9 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
     let v117! = 0
     return v117!
   }
-  let v7:a! = v0:x*.0 (fields/2)
+  let v7:a = v0:x*.0 (fields/2)
   let v8! = 10
-  let v9! = int_gt(v7:a!, v8!)
+  let v9! = int_gt(v7:a, v8!)
   join j10(v10!) {
     if v10! {
       let v14! = 1
@@ -91,8 +91,8 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
           let v22! = 2
           return v22!
         } else {
-          let v23:age! = v1:p*.1 (fields/2)
-          let v24! = eq_immediate(v23:age!, v3:outer!)
+          let v23:age = v1:p*.1 (fields/2)
+          let v24! = int_eq(v23:age, v3:outer)
           if v24! {
             let v25! = 3
             return v25!
@@ -100,7 +100,7 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
             switch tag v2:l {
               0 ->
                 let v26! = 0
-                let v27! = int_lt(v3:outer!, v26!)
+                let v27! = int_lt(v3:outer, v26!)
                 let v28! = bool_not(v27!)
                 if v28! {
                   jump j0()
@@ -128,13 +128,13 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
                         jump j3(v2:l)
                       } else {
                         let v42! = 2
-                        let v43! = int_rem(v3:outer!, v42!)
+                        let v43! = int_rem(v3:outer, v42!)
                         let v44! = 1
                         let v45! = 1
-                        let v46! = int_div(v44!, v45!)
-                        let v47! = int_sub(v43!, v46!)
+                        let v46 = int_div(v44!, v45!)
+                        let v47 = int_sub(v43!, v46)
                         let v48! = 0
-                        let v49! = eq_immediate(v47!, v48!)
+                        let v49! = int_eq(v47, v48!)
                         if v49! {
                           jump j4()
                         } else {
@@ -153,12 +153,12 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
                             jump j5()
                           } else {
                             let v61! = 10
-                            let v62! = int_gt_eq(v61!, v3:outer!)
+                            let v62! = int_gt_eq(v61!, v3:outer)
                             if v62! {
                               jump j6()
                             } else {
                               let v63! = 2
-                              let v64! = int_lt_eq(v3:outer!, v63!)
+                              let v64! = int_lt_eq(v3:outer, v63!)
                               if v64! {
                                 jump j7()
                               } else {
@@ -179,18 +179,18 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
                   }
                 }
               _ ->
-                let v68:h! = v2:l.0 (fields/2)
+                let v68:h = v2:l.0 (fields/2)
                 let v69! = 1
-                let v70! = int_add(v68:h!, v69!)
+                let v70 = int_add(v68:h, v69!)
                 let v71! = 2
-                let v72! = int_mul(v3:outer!, v71!)
-                let v73! = int_gt_eq(v70!, v72!)
+                let v72 = int_mul(v3:outer, v71!)
+                let v73! = int_gt_eq(v70, v72)
                 if v73! {
                   let v74! = 4
                   return v74!
                 } else {
                   let v75! = 0
-                  let v76! = int_lt(v3:outer!, v75!)
+                  let v76! = int_lt(v3:outer, v75!)
                   let v77! = bool_not(v76!)
                   if v77! {
                     jump j0()
@@ -218,13 +218,13 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
                           jump j3(v2:l)
                         } else {
                           let v91! = 2
-                          let v92! = int_rem(v3:outer!, v91!)
+                          let v92! = int_rem(v3:outer, v91!)
                           let v93! = 1
                           let v94! = 1
-                          let v95! = int_div(v93!, v94!)
-                          let v96! = int_sub(v92!, v95!)
+                          let v95 = int_div(v93!, v94!)
+                          let v96 = int_sub(v92!, v95)
                           let v97! = 0
-                          let v98! = eq_immediate(v96!, v97!)
+                          let v98! = int_eq(v96, v97!)
                           if v98! {
                             jump j4()
                           } else {
@@ -243,12 +243,12 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
                               jump j5()
                             } else {
                               let v110! = 10
-                              let v111! = int_gt_eq(v110!, v3:outer!)
+                              let v111! = int_gt_eq(v110!, v3:outer)
                               if v111! {
                                 jump j6()
                               } else {
                                 let v112! = 2
-                                let v113! = int_lt_eq(v3:outer!, v112!)
+                                let v113! = int_lt_eq(v3:outer, v112!)
                                 if v113! {
                                   jump j7()
                                 } else {
@@ -285,7 +285,7 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer!) {
   }
   if v9! {
     let v11! = 100
-    let v12! = int_lt(v7:a!, v11!)
+    let v12! = int_lt(v7:a, v11!)
     jump j10(v12!)
   } else {
     let v13! = #0

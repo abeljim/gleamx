@@ -17,26 +17,26 @@ pub fn main(a: Int, s: String) {
 ----- NIR
 module my/mod
 
-private fn "my/mod.main$2"(v0*, v1:c!) {
-  let v2:a! = v0*.0 (closure/2)
-  let v3:b! = v0*.1 (closure/2)
-  let v4! = int_add(v2:a!, v3:b!)
-  let v5! = int_add(v4!, v1:c!)
-  return v5!
+private fn "my/mod.main$2"(v0*, v1:c) {
+  let v2:a = v0*.0 (closure/2)
+  let v3:b = v0*.1 (closure/2)
+  let v4 = int_add(v2:a, v3:b)
+  let v5 = int_add(v4, v1:c)
+  return v5
 }
 
-private fn "my/mod.main$1"(v0*, v1:b!) {
-  let v2:a! = v0*.0 (closure/2)
+private fn "my/mod.main$1"(v0*, v1:b) {
+  let v2:a = v0*.0 (closure/2)
   let v6:s* = v0*.1 (closure/2)
-  let v3:g* = closure "my/mod.main$2"[v2:a!, v1:b!]
+  let v3:g* = closure "my/mod.main$2"[v2:a, v1:b]
   let v4! = 1
-  let v5! = call_closure v3:g*(v4!)
-  let v7* = #0(v5!, v6:s*)
+  let v5 = call_closure v3:g*(v4!)
+  let v7* = #0(v5, v6:s*)
   return v7*
 }
 
-fn "my/mod.main"(v0:a!, v1:s*) {
-  let v2:f* = closure "my/mod.main$1"[v0:a!, v1:s*]
+fn "my/mod.main"(v0:a, v1:s*) {
+  let v2:f* = closure "my/mod.main$1"[v0:a, v1:s*]
   let v3! = 2
   let v4* = call_closure v2:f*(v3!)
   return v4*

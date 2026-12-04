@@ -12,8 +12,8 @@ pub fn f(x: Int) -> Int { x + 1 }
 ----- NIR
 module my/mod
 
-fn "my/mod.f"(v0:x!) {
+fn "my/mod.f"(v0:x) {
   let v1! = 1
-  let v2! = int_add(v0:x!, v1!)
-  return v2!
+  let v2 = int_add(v0:x, v1!)
+  return v2
 }

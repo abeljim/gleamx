@@ -23,11 +23,11 @@ fn "my/mod.main"(v0:x*) {
   }
   switch tag v0:x* {
     0 ->
-      let v1:a! = v0:x*.0 (fields/1)
+      let v1:a = v0:x*.0 (fields/1)
       let v2! = 1
-      let v3! = int_gt(v1:a!, v2!)
+      let v3! = int_gt(v1:a, v2!)
       if v3! {
-        return v1:a!
+        return v1:a
       } else {
         jump j0()
       }

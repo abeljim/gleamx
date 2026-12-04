@@ -15,8 +15,8 @@ pub fn main() {
 ----- NIR
 module my/mod
 
-private fn "my/mod.make$1"(v0*, v1:x!) {
-  return v1:x!
+private fn "my/mod.make$1"(v0*, v1:x) {
+  return v1:x
 }
 
 private fn "my/mod.make"() {
@@ -27,6 +27,6 @@ private fn "my/mod.make"() {
 fn "my/mod.main"() {
   let v0* = call "my/mod.make"()
   let v1! = 1
-  let v2! = call_closure v0*(v1!)
-  return v2!
+  let v2 = call_closure v0*(v1!)
+  return v2
 }

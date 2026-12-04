@@ -25,8 +25,8 @@ type "my/mod.Shared$type"/0 = One(Int, Int) | Two(Int)
 fn "my/mod.main"(v0:s*) {
   switch tag v0:s* {
     0 ->
-      let v1! = v0:s*.1 (fields/2)
-      return v1!
+      let v1 = v0:s*.1 (fields/2)
+      return v1
     _ ->
       let v2! = 0
       return v2!

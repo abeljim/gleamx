@@ -34,7 +34,7 @@ Every Gleam value is one 64-bit word (`i64` in LLVM).
 
 | Gleam value | Word |
 | --- | --- |
-| `Int` | fixnum `(n << 1) \| 1`, n in [-2^62, 2^62) |
+| `Int` | fixnum `(n << 1) \| 1` for n in [-2^62, 2^62), else pointer to an `INT` object (see [Ints](#ints)) |
 | `UtfCodepoint` | fixnum of the code point |
 | constructor without fields (incl. `Nil`, `True`, `False`, `[]`, `#()`) | immediate `(tag << 1) \| 1` |
 | constructor with fields, tuple, `[x, ..y]` | pointer to a `FIELDS` object |
@@ -51,10 +51,9 @@ word is 1 or 3. `Nil` is 0. `[]` is tag 0 (word 1) and `[x, ..y]` is a
 `FIELDS` object with tag 1 and fields `[x, y]`. Tuples are `FIELDS` objects with
 tag 0, except the empty tuple `#()`, which is the immediate of tag 0.
 
-`Int` overflow panics ("Int overflow: arbitrary precision integers are not yet
-supported on the native target"); promotion to heap bignums is planned. `/`
-and `%` truncate like Erlang's `div`/`rem`, and divide by zero gives 0. `/.` by
-zero gives 0.0.
+`Int`s are arbitrary precision, like on Erlang: a result outside the fixnum
+range is an `INT` object, never an overflow. `/` and `%` truncate like
+Erlang's `div`/`rem`, and divide by zero gives 0. `/.` by zero gives 0.0.
 
 ### Objects
 
@@ -76,6 +75,7 @@ typedef struct {
 | `FLOAT` = 2 | `double` |
 | `STRING` = 3 | `uint64_t byte_length`, the bytes, a NUL byte (not counted) |
 | `BITS` = 4 | `uint64_t bit_length`, `const uint8_t *data`, then the bytes, or for a slice (`count` 1) the `BITS` object holding them; see [Bit arrays](#bit-arrays) |
+| `INT` = 5 | `uint64_t` limb count n, then n `uint64_t` limbs of the magnitude, least significant first; `tag` 1 when negative; see [Ints](#ints) |
 
 Fields start at offset 8: field `i` of a `FIELDS` object is at `8 + 8 * i`,
 and capture `i` of a closure at `16 + 8 * i`. An object has at most 255 value
@@ -101,17 +101,86 @@ its object, so `rc` dups it.
 
 A variable's `Repr` comes from its type and lets `rc` and codegen skip work:
 
-- `Immediate`: never a pointer (`Int`, `Bool`, `Nil`, `UtfCodepoint`, custom
-  types whose constructors have no fields). No reference counting.
+- `Immediate`: never a pointer (`Bool`, `Nil`, `UtfCodepoint`, custom types
+  whose constructors have no fields, and `Int`s known to be fixnums: literals
+  in the fixnum range, bit array lengths). No reference counting.
 - `Boxed`: always a pointer (`Float`, `String`, `BitArray`, non-empty tuples, functions,
   custom types whose constructors all have fields). No low-bit check.
-- `Any`: either (type variables, `List`, other custom types).
+- `Any`: either (`Int`, type variables, `List`, other custom types).
 
 Freeing an object drops its fields iteratively, with an explicit work list,
 so a long list does not overflow the C stack.
 
 Planned (not in the first slice): Perceus reuse of freed cells, borrow
 inference for parameters, unboxed `Int`/`Float` locals.
+
+## Ints
+
+An `Int` is a fixnum `(n << 1) | 1` when n is in [-2^62, 2^62), and
+otherwise a pointer to an `INT` object (a bignum):
+
+```text
+offset 0   header: tag = 1 when negative, 0 otherwise; count = 0
+offset 8   uint64_t n, the number of limbs (at least 1)
+offset 16  n uint64_t limbs of the magnitude, least significant first,
+           the last one non-zero
+```
+
+The form is canonical: a value in the fixnum range is always a fixnum, and
+an `INT` object always holds a value outside it. So two `Int`s are equal
+exactly when their words are, or when both are `INT` objects with the same
+sign and limbs, and a fixnum never equals an `INT`. `Int` literals outside the
+fixnum range are static `INT` objects (rc 0), in functions (`Expr::BigInt`)
+and in constants (`ConstantValue::BigInt`). `UtfCodepoint`s are always
+fixnums.
+
+`Int` is `Repr::Any`, so `Int` variables are reference counted: `Dup` and
+`Drop` check the low bit and do nothing for a fixnum. Literals in the fixnum
+range are `Immediate`, and the code generator knows the variables bound to
+one, so they cost nothing. Bit array offsets and sizes are `Int`s too.
+
+Every `Int` operation (`int_add`, `int_sub`, `int_mul`, `int_div`, `int_rem`,
+`int_negate`, the comparisons and `int_eq`) has an inline fast path: when the
+operands are fixnums (one `and` of the words and a test of the low bit,
+skipped for operands known to be fixnums), it computes on the words with
+LLVM's `*.with.overflow` intrinsics (`a + b - 1`, `a - (b - 1)`,
+`(a - 1) * (b >> 1) + 1`, `2 - a`), and only when an operand is an `INT` or
+the result overflows the fixnum range does it call the runtime
+(`gleam_rt_int_add` and friends in `runtime/gleam_rt_int.c`, which return a
+fixnum whenever the result fits one). Comparisons call
+`gleam_rt_int_compare`; `int_eq` is a word comparison unless both words are
+pointers. The slow paths are marked unlikely. The fast path is computed
+whatever the words are (the instructions are harmless on pointers), so one
+branch tests both the tags and the overflow. `rc` drops the operands an
+operation uses last right after it; on the fast path they are fixnums, so the
+code generator only emits those drops on the slow path. The remainder of a
+division by a fixnum literal is a fixnum, so lowering makes it `Immediate`.
+
+Cost: a loop of fixnum arithmetic pays a tag test per operation and per
+`Drop` of a loop variable. Measured at `-O2` (best of 5, x86_64), summing
+1..10^8 takes 87 ms (36 ms before bignums, when LLVM could reason about the
+plain words), `fib(35)` 71 ms (57 ms), and a loop of `acc + n % 7 * 3` over
+10^8 values 248 ms (121 ms).
+
+The runtime's bignums are sign and magnitude with 64-bit limbs: schoolbook
+addition, subtraction and multiplication, and Knuth's algorithm D for
+division, so operations are O(n * m) in the operands' sizes. Printing
+(`gleam_rt_int_to_string`, used by `echo` and `string.inspect`) divides by
+10^19 repeatedly. The interpreter (`interp.rs`) represents an `INT` object as
+a `num_bigint::BigInt` and checks the canonical form.
+
+`case` on `Int`s switches on the word with fixnum keys (an `INT` takes the
+default branch); keys outside the fixnum range are compared with `int_eq` in
+the default branch.
+
+C externals build `Int`s with `gleam_int(int64_t)` (an `INT` when outside the
+fixnum range), `gleam_rt_int_from_u64` and `gleam_rt_int_from_string`, and
+read them with `gleam_int_to_i64(value, &fits)`, `gleam_int_fits_i64`,
+`gleam_int_value` (exact when the value fits an `int64_t`, else its low 64
+bits), `gleam_int_is_fixnum`, `gleam_rt_int_to_string` and the `INT` object
+accessors (`gleam_bigint_negative`, `gleam_bigint_length`,
+`gleam_bigint_limbs`); the arithmetic functions are also available
+(`gleam_rt.h`).
 
 ## Bit arrays
 
@@ -167,7 +236,10 @@ Erlang (so `<<1.1:float-32>>` does not match itself). Segments whose value and
 size are literals are encoded at compile time (`native/bits.rs`). Code
 generation calls `runtime/gleam_rt_bits.c` for most operations, with inline
 fast paths for the length, byte aligned 8/16/32-bit integer reads and 8-bit
-integer writes at known byte positions.
+integer writes at known byte positions. Sizes and offsets are `Int`s; reads
+only happen after the size tests passed, so their offsets and sizes are
+fixnums. A segment size that is an `INT` counts as 0 when negative and panics
+when positive (Erlang raises an error too).
 
 Semantics follow the Erlang target: `Int` segments are truncated to their size
 (two's complement, sign extended beyond 64 bits), a negative size counts as 0,
@@ -179,11 +251,11 @@ match like Erlang's `utf8`, `utf16` and `utf32`, at any bit offset: not
 overlong UTF-8, surrogates, values above U+10FFFF or unpaired UTF-16
 surrogates. Building a float
 segment whose size is not 16, 32 or 64, or a `bits` segment longer than its
-value, panics (Erlang raises `badarg`). Reading an `Int` outside the fixnum
-range panics like any `Int` overflow.
+value, panics (Erlang raises `badarg`). `Int` segments of any size are
+written from the two's complement of the value, `INT`s included, and reading
+one gives an `INT` when it is outside the fixnum range.
 
-Not supported yet: `Int`s outside the fixnum range (literals in segments
-with a dynamic size, reads of wider values). A `String` variable in a `utf16` or `utf32` segment is encoded in UTF-16 or
+A `String` variable in a `utf16` or `utf32` segment is encoded in UTF-16 or
 UTF-32, like a literal and like JavaScript; the Erlang target writes its UTF-8
 bytes instead.
 
@@ -268,8 +340,8 @@ the use site, however deeply generic types nest. The interpreter
 (`interp/inspect.rs`) implements the same printing.
 
 When the type is `Unknown` (inside a generic function), or the value does not
-fit its descriptor, the value is printed from its word alone: an immediate as
-an Int, a `FIELDS` object as a list if it is a chain of list cells, else as a
+fit its descriptor, the value is printed from its word alone: an immediate or
+an `INT` object as an Int, a `FIELDS` object as a list if it is a chain of list cells, else as a
 tuple when its tag is 0, else `//native(#tag(fields))`; a closure as
 `//fn(...) { ... }` (closures do not record their arity). C externals that
 only receive a word can call `gleam_inspect_untyped(value)` for this.
@@ -308,7 +380,7 @@ interleaves as written. The value of `echo x` is `x`; `x |> echo` echoes the
 previous step of the pipeline.
 
 Differences from Erlang: values whose type is not known print from their word
-(see above), where Erlang prints them in full; Ints are fixnums; Floats can
+(see above), where Erlang prints them in full; Floats can
 be infinite or NaN on overflow, printed `Infinity`, `-Infinity` and `NaN`
 (Erlang raises instead). The JavaScript target differs from Erlang more:
 labelled fields, `1e+21`-style Floats, `//utfcodepoint(a)`.
@@ -385,6 +457,6 @@ the expected output unchanged.
 2. `BitArray`s and bit array patterns (done), string prefix patterns (done),
    `echo` and `string.inspect` (type descriptors, done), the `test/language`
    suite on native, a `gleam_stdlib` with native externals.
-3. Performance: Perceus reuse, borrow inference, unboxed Int/Float, inlining,
-   bignum promotion.
+3. Performance: Perceus reuse, borrow inference, unboxed Int/Float, inlining.
+   (Arbitrary precision `Int`s with fixnum fast paths: done.)
 4. DWARF debug info, cross-compilation (target triples), wasm.

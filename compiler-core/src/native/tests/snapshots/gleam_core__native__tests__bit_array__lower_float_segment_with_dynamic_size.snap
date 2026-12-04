@@ -13,10 +13,10 @@ pub fn main(f: Float, n: Int) {
 ----- NIR
 module my/mod
 
-fn "my/mod.main"(v0:f*, v1:n!) {
+fn "my/mod.main"(v0:f*, v1:n) {
   join j0(v2!) {
     if v2! {
-      let v12* = bits[float(v0:f*, v1:n!) big]
+      let v12* = bits[float(v0:f*, v1:n) big]
       return v12*
     } else {
       let v11* = "Float segments must be 16, 32 or 64 bits"
@@ -24,19 +24,19 @@ fn "my/mod.main"(v0:f*, v1:n!) {
     }
   }
   let v3! = 16
-  let v4! = eq_immediate(v1:n!, v3!)
+  let v4! = int_eq(v1:n, v3!)
   if v4! {
     let v10! = #1
     jump j0(v10!)
   } else {
     let v5! = 32
-    let v6! = eq_immediate(v1:n!, v5!)
+    let v6! = int_eq(v1:n, v5!)
     if v6! {
       let v9! = #1
       jump j0(v9!)
     } else {
       let v7! = 64
-      let v8! = eq_immediate(v1:n!, v7!)
+      let v8! = int_eq(v1:n, v7!)
       jump j0(v8!)
     }
   }

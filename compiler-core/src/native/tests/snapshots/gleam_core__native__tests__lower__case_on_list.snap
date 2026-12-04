@@ -16,15 +16,15 @@ pub fn sum(list: List(Int), acc: Int) -> Int {
 ----- NIR
 module my/mod
 
-fn "my/mod.sum"(v0:list, v1:acc!) {
+fn "my/mod.sum"(v0:list, v1:acc) {
   switch tag v0:list {
     0 ->
-      return v1:acc!
+      return v1:acc
     _ ->
-      let v2:first! = v0:list.0 (fields/2)
+      let v2:first = v0:list.0 (fields/2)
       let v3:rest = v0:list.1 (fields/2)
-      let v4! = int_add(v1:acc!, v2:first!)
-      let v5! = call "my/mod.sum"(v3:rest, v4!)
-      return v5!
+      let v4 = int_add(v1:acc, v2:first)
+      let v5 = call "my/mod.sum"(v3:rest, v4)
+      return v5
   }
 }

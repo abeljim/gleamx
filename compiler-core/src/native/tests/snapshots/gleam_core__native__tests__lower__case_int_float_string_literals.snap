@@ -26,18 +26,18 @@ pub fn main(i: Int, f: Float, s: String) {
 ----- NIR
 module my/mod
 
-fn "my/mod.main"(v0:i!, v1:f*, v2:s*) {
-  join j0(v3:a!) {
-    join j2(v7:b!) {
+fn "my/mod.main"(v0:i, v1:f*, v2:s*) {
+  join j0(v3:a) {
+    join j2(v7:b) {
       let v12* = "a"
       let v13! = eq_string(v2:s*, v12*)
       if v13! {
-        return v3:a!
+        return v3:a
       } else {
         let v14* = "b"
         let v15! = eq_string(v2:s*, v14*)
         if v15! {
-          return v7:b!
+          return v7:b
         } else {
           let v16! = 0
           return v16!
@@ -58,7 +58,7 @@ fn "my/mod.main"(v0:i!, v1:f*, v2:s*) {
     let v6! = 20
     jump j0(v6!)
   }
-  switch int v0:i! {
+  switch int v0:i {
     0 ->
       let v4! = 10
       jump j0(v4!)

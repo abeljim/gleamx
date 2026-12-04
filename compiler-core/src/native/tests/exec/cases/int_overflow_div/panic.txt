@@ -1,4 +1,0 @@
-error: panic
-module: main
-function: divide
-message: Int overflow: arbitrary precision integers are not yet supported on the native target

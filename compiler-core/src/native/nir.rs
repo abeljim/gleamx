@@ -9,6 +9,7 @@
 //! variable is consumed exactly once; `llvm` turns the result into bitcode.
 
 use ecow::EcoString;
+use num_bigint::BigInt;
 use std::fmt::{self, Write};
 
 /// A variable, local to a function: an index into [`Function::vars`].
@@ -26,14 +27,28 @@ pub type Symbol = EcoString;
 /// What a variable's word can be, from its static type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Repr {
-    /// Never a pointer: `Int`, `Bool`, `Nil`, `UtfCodepoint`, custom types
-    /// whose constructors have no fields. Not reference counted.
+    /// Never a pointer: `Bool`, `Nil`, `UtfCodepoint`, custom types whose
+    /// constructors have no fields, `Int`s known to be fixnums (literals,
+    /// bit array lengths). Not reference counted.
     Immediate,
     /// Always a pointer: `Float`, `String`, `BitArray`, tuples, functions,
     /// custom types whose constructors all have fields.
     Boxed,
-    /// Either: type variables, `List`, other custom types.
+    /// Either: `Int` (a fixnum or a `BIGINT` object), type variables, `List`,
+    /// other custom types.
     Any,
+}
+
+/// The smallest and largest fixnum `Int`s: [-2^62, 2^62). An `Int` in this
+/// range is always a fixnum; one outside is a `BIGINT` object.
+pub const MIN_FIXNUM: i64 = -(1 << 62);
+pub const MAX_FIXNUM: i64 = (1 << 62) - 1;
+
+/// The value of `n` as a fixnum, if it is in the fixnum range.
+pub fn fixnum_value(n: &BigInt) -> Option<i64> {
+    i64::try_from(n)
+        .ok()
+        .filter(|n| (MIN_FIXNUM..=MAX_FIXNUM).contains(n))
 }
 
 impl Repr {
@@ -142,7 +157,10 @@ pub struct Constant {
 /// A value known at compile time: emitted as static data with rc 0.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConstantValue {
+    /// A fixnum `Int`, in [`MIN_FIXNUM`, `MAX_FIXNUM`].
     Int(i64),
+    /// An `Int` outside the fixnum range: a static `BIGINT` object.
+    BigInt(BigInt),
     Float(f64),
     String(EcoString),
     /// A constructor without fields.
@@ -283,7 +301,8 @@ pub enum SwitchOn {
     /// [`Repr`]: `Immediate` is `word >> 1`, `Boxed` is the header tag, `Any`
     /// checks the low bit first.
     Tag,
-    /// The value of an `Int` (or `UtfCodepoint`); keys are the integers.
+    /// The value of an `Int` (or `UtfCodepoint`); keys are fixnums. A
+    /// `BIGINT` never equals a fixnum, so it takes the default branch.
     Int,
 }
 
@@ -320,8 +339,10 @@ pub enum ObjectLayout {
 pub enum Expr {
     /// The same word as another variable (a move: `rc` treats it as a use).
     Var(Var),
-    /// An `Int` literal.
+    /// An `Int` literal in the fixnum range ([`MIN_FIXNUM`, `MAX_FIXNUM`]).
     Int(i64),
+    /// An `Int` literal outside the fixnum range (a static `BIGINT` object).
+    BigInt(BigInt),
     /// A `Float` literal (a static object).
     Float(f64),
     /// A `String` literal (a static object).
@@ -379,8 +400,8 @@ pub enum BitArrayOp {
     Build(Vec<Segment>),
     /// The number of bits of `bits` (an `Int`).
     Length { bits: Var },
-    /// The `size` bits at `offset` as an `Int`. Values outside the fixnum
-    /// range are an `Int` overflow panic.
+    /// The `size` bits at `offset` as an `Int` (a `BIGINT` when it is
+    /// outside the fixnum range).
     ReadInt {
         bits: Var,
         offset: Var,
@@ -544,8 +565,8 @@ impl BitArrayOp {
             BitArrayOp::Build(_) | BitArrayOp::ReadFloat { .. } | BitArrayOp::Slice { .. } => {
                 Repr::Boxed
             }
+            BitArrayOp::ReadInt { .. } => Repr::Any,
             BitArrayOp::Length { .. }
-            | BitArrayOp::ReadInt { .. }
             | BitArrayOp::IsFiniteFloat { .. }
             | BitArrayOp::Matches { .. }
             | BitArrayOp::CodepointLength { .. }
@@ -555,6 +576,10 @@ impl BitArrayOp {
 }
 
 /// Primitive operations. They borrow their arguments and return owned values.
+///
+/// `Int` operations have Erlang's semantics: results outside the fixnum range
+/// are `BIGINT`s (never an overflow), `IntDiv` and `IntRem` truncate (`div`
+/// and `rem`) and give 0 when dividing by zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrimOp {
     IntAdd,
@@ -567,6 +592,8 @@ pub enum PrimOp {
     IntLtEq,
     IntGt,
     IntGtEq,
+    /// `==` on `Int`s.
+    IntEq,
     FloatAdd,
     FloatSub,
     FloatMul,
@@ -578,7 +605,7 @@ pub enum PrimOp {
     FloatGtEq,
     BoolNot,
     /// `==` on values whose words are equal exactly when the values are:
-    /// `Repr::Immediate` types.
+    /// `Repr::Immediate` types (not `Int`, see [`PrimOp::IntEq`]).
     EqImmediate,
     /// `==` on `Float`s.
     EqFloat,
@@ -614,6 +641,7 @@ impl PrimOp {
             PrimOp::IntLtEq => "int_lt_eq",
             PrimOp::IntGt => "int_gt",
             PrimOp::IntGtEq => "int_gt_eq",
+            PrimOp::IntEq => "int_eq",
             PrimOp::FloatAdd => "float_add",
             PrimOp::FloatSub => "float_sub",
             PrimOp::FloatMul => "float_mul",
@@ -688,6 +716,7 @@ impl fmt::Display for DisplayConstant<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             ConstantValue::Int(i) => write!(f, "{i}"),
+            ConstantValue::BigInt(i) => write!(f, "{i}"),
             ConstantValue::Float(x) => write!(f, "{x:?}"),
             ConstantValue::String(s) => write!(f, "{s:?}"),
             ConstantValue::Nullary { tag } => write!(f, "#{tag}"),
@@ -914,6 +943,7 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
     match expr {
         Expr::Var(var) => write!(out, "{}", DisplayVar(function, *var)),
         Expr::Int(i) => write!(out, "{i}"),
+        Expr::BigInt(i) => write!(out, "{i}"),
         Expr::Float(x) => write!(out, "{x:?}"),
         Expr::String(s) => write!(out, "{s:?}"),
         Expr::Nullary { tag } => write!(out, "#{tag}"),

@@ -13,7 +13,7 @@
 //!   contain (`error: let assert`, `message: ...`); the exit status must be 1.
 //!   Written by hand.
 //! - `erlang_differs.txt`, when the Erlang target legitimately behaves
-//!   differently (Int overflow panics on native): why. `regenerate.sh` skips
+//!   differently (none at the moment): why. `regenerate.sh` skips
 //!   the case and `expected.txt` is written by hand.
 //!
 //! For every case:
@@ -85,10 +85,9 @@ cases!(
     hello,
     imported_types,
     int_arithmetic,
-    int_overflow_add,
-    int_overflow_div,
-    int_overflow_mul,
-    int_overflow_negate,
+    int_promotion_div,
+    int_promotion_mul,
+    int_promotion_negate,
     labelled_args,
     let_assert_fails,
     let_assert_message,
@@ -116,10 +115,6 @@ cases!(
 const ENTRY_MODULE: &str = "main";
 const EXEC_IO_GLEAM: &str = include_str!("exec/support/exec_io.gleam");
 const EXEC_FFI_C: &str = include_str!("exec/support/exec_ffi.c");
-
-/// Messages of the runtime's panics (`runtime/gleam_rt.c`).
-const INT_OVERFLOW: &str =
-    "Int overflow: arbitrary precision integers are not yet supported on the native target";
 
 fn cases_dir() -> Utf8PathBuf {
     Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/native/tests/exec/cases")
@@ -374,9 +369,7 @@ fn check_interpreter(case: &Case, modules: &[nir::Module]) {
 
     let stderr = match result {
         Ok(_) => None,
-        Err(error @ (InterpError::Panic { .. } | InterpError::IntOverflow { .. })) => {
-            Some(interpreter_panic(&error))
-        }
+        Err(error @ InterpError::Panic { .. }) => Some(interpreter_panic(&error)),
         Err(error) => panic!(
             "{}: interpreter: {error}\nstdout so far:\n{stdout}",
             case.name
@@ -392,7 +385,7 @@ fn check_interpreter(case: &Case, modules: &[nir::Module]) {
         (None, Some(stderr)) => panic!("{}: interpreter panicked:\n{stderr}", case.name),
         (Some(_), None) => panic!("{}: interpreter did not panic", case.name),
         (Some(expected), Some(stderr)) => {
-            // The interpreter knows no module, nor the line of an overflow:
+            // The interpreter knows no module:
             // only check the kinds of line it shows.
             for line in expected {
                 let key = line.split(':').next().unwrap_or_default();
@@ -432,12 +425,6 @@ fn interpreter_panic(error: &InterpError) -> String {
             };
             let message = message.as_deref().unwrap_or(default_message);
             format!("error: {name}\nfunction: {function}\nline: {line}\nmessage: {message}\n")
-        }
-        InterpError::IntOverflow { function } => {
-            let function = function
-                .rsplit_once('.')
-                .map_or(function.as_str(), |(_, name)| name);
-            format!("error: panic\nfunction: {function}\nmessage: {INT_OVERFLOW}\n")
         }
         _ => unreachable!("not a panic"),
     }

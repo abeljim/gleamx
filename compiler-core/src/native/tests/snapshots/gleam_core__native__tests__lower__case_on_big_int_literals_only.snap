@@ -1,0 +1,29 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub fn main(x: Int) {\n  case x {\n    100_000_000_000_000_000_000 -> 1\n    _ -> 2\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main(x: Int) {
+  case x {
+    100_000_000_000_000_000_000 -> 1
+    _ -> 2
+  }
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"(v0:x) {
+  let v1 = 100000000000000000000
+  let v2! = int_eq(v0:x, v1)
+  if v2! {
+    let v3! = 1
+    return v3!
+  } else {
+    let v4! = 2
+    return v4!
+  }
+}

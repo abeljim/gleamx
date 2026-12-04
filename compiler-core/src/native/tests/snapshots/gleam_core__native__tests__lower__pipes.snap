@@ -19,36 +19,36 @@ pub fn main() {
 ----- NIR
 module my/mod
 
-private fn "my/mod.add"(v0:a!, v1:b!) {
-  let v2! = int_add(v0:a!, v1:b!)
-  return v2!
+private fn "my/mod.add"(v0:a, v1:b) {
+  let v2 = int_add(v0:a, v1:b)
+  return v2
 }
 
-private fn "my/mod.adder$1"(v0*, v1:b!) {
-  let v2:a! = v0*.0 (closure/1)
-  let v3! = int_add(v2:a!, v1:b!)
-  return v3!
+private fn "my/mod.adder$1"(v0*, v1:b) {
+  let v2:a = v0*.0 (closure/1)
+  let v3 = int_add(v2:a, v1:b)
+  return v3
 }
 
-private fn "my/mod.adder"(v0:a!) {
-  let v1* = closure "my/mod.adder$1"[v0:a!]
+private fn "my/mod.adder"(v0:a) {
+  let v1* = closure "my/mod.adder$1"[v0:a]
   return v1*
 }
 
-private fn "my/mod.main$1"(v0*, v1:_capture!) {
+private fn "my/mod.main$1"(v0*, v1:_capture) {
   let v2! = 3
-  let v3! = call "my/mod.add"(v2!, v1:_capture!)
-  return v3!
+  let v3 = call "my/mod.add"(v2!, v1:_capture)
+  return v3
 }
 
 fn "my/mod.main"() {
   let v0:_pipe! = 1
   let v1! = 2
-  let v2:_pipe! = call "my/mod.add"(v0:_pipe!, v1!)
+  let v2:_pipe = call "my/mod.add"(v0:_pipe!, v1!)
   let v3* = closure "my/mod.main$1"[]
-  let v4:_pipe! = call_closure v3*(v2:_pipe!)
+  let v4:_pipe = call_closure v3*(v2:_pipe)
   let v5! = 4
   let v6* = call "my/mod.adder"(v5!)
-  let v7! = call_closure v6*(v4:_pipe!)
-  return v7!
+  let v7 = call_closure v6*(v4:_pipe)
+  return v7
 }

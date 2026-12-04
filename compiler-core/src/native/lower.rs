@@ -79,6 +79,7 @@ fn export_constant_functions(lowerer: &mut Lowerer<'_>) {
             | nir::ConstantValue::String(_)
             | nir::ConstantValue::Nullary { .. }
             | nir::ConstantValue::BitArray { .. }
+            | nir::ConstantValue::BigInt(_)
             | nir::ConstantValue::ConstantRef(_) => {}
         }
     }
@@ -223,6 +224,15 @@ impl Lowerer<'_> {
         var
     }
 
+    /// An `Int` literal: a fixnum (`Immediate`), or a static `BIGINT` when it
+    /// is outside the fixnum range.
+    fn int_literal(&mut self, value: &BigInt) -> Var {
+        match nir::fixnum_value(value) {
+            Some(n) => self.let_(Expr::Int(n), Repr::Immediate),
+            None => self.let_(Expr::BigInt(value.clone()), Repr::Any),
+        }
+    }
+
     fn finish(&mut self, tail: Stmt) -> Stmt {
         self.ctx().finish(tail)
     }
@@ -285,7 +295,9 @@ impl Lowerer<'_> {
             Type::Var { .. } => Repr::Any,
             Type::Named { module, name, .. } if module == PRELUDE_MODULE_NAME => {
                 match name.as_str() {
-                    "Int" | "UtfCodepoint" | "Bool" | "Nil" => Repr::Immediate,
+                    // An `Int` is a fixnum or a pointer to a `BIGINT`.
+                    "Int" => Repr::Any,
+                    "UtfCodepoint" | "Bool" | "Nil" => Repr::Immediate,
                     "Float" | "String" | "BitArray" => Repr::Boxed,
                     // `Ok` and `Error` both have a field.
                     "Result" => Repr::Boxed,
@@ -460,17 +472,11 @@ fn check_field_count(count: usize, what: &str, location: SrcSpan) -> Result<()> 
     }
 }
 
-/// An `Int` as a fixnum: in [-2^62, 2^62).
-fn int_value(value: &BigInt, location: SrcSpan) -> Result<i64> {
-    let max: BigInt = BigInt::from(1) << 62;
-    let min: BigInt = -max.clone();
-    if *value >= min && *value < max {
-        Ok(i64::try_from(value).expect("fixnum fits in i64"))
-    } else {
-        Err(Error::Unsupported {
-            feature: "Int literals outside [-2^62, 2^62)".into(),
-            location,
-        })
+/// The constant of an `Int` literal.
+fn int_constant(value: &BigInt) -> nir::ConstantValue {
+    match nir::fixnum_value(value) {
+        Some(n) => nir::ConstantValue::Int(n),
+        None => nir::ConstantValue::BigInt(value.clone()),
     }
 }
 

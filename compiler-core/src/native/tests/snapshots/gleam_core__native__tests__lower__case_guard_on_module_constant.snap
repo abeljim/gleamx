@@ -31,9 +31,9 @@ fn "my/mod.main"(v0:x*) {
     let v3! = 1
     return v3!
   } else {
-    let v4:a! = v0:x*.0 (fields/2)
+    let v4:a = v0:x*.0 (fields/2)
     let v5! = 1
-    let v6! = eq_immediate(v4:a!, v5!)
+    let v6! = int_eq(v4:a, v5!)
     if v6! {
       let v7! = 2
       return v7!

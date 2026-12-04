@@ -15,14 +15,14 @@ pub fn main() {
 ----- NIR
 module my/mod
 
-fn "my/mod.sub"(v0:a!, v1:b!) {
-  let v2! = int_sub(v0:a!, v1:b!)
-  return v2!
+fn "my/mod.sub"(v0:a, v1:b) {
+  let v2 = int_sub(v0:a, v1:b)
+  return v2
 }
 
 fn "my/mod.main"() {
   let v0! = 2
   let v1! = 1
-  let v2! = call "my/mod.sub"(v0!, v1!)
-  return v2!
+  let v2 = call "my/mod.sub"(v0!, v1!)
+  return v2
 }

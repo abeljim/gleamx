@@ -12,10 +12,15 @@
  * Generated code only reads within the bit array (its pattern tests check
  * the sizes first). The semantics are those of the Erlang target; the NIR
  * interpreter (`native/bits.rs`) implements the same ones.
+ *
+ * Ints of any size are written and read through their two's complement
+ * (`int_twos` and `int_from_twos` from gleam_rt_int.c, which comes before
+ * this file in the runtime).
  */
 #include "gleam_rt.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Slices of at most this many bits are copied; longer ones share the bytes
@@ -160,22 +165,20 @@ gleam_value gleam_rt_bits_matches(gleam_value bits, uint64_t offset, uint64_t ex
 
 /* --- Integers ----------------------------------------------------------- */
 
-/* Byte `index` (0 = least significant) of the two's complement of `n`. */
-static unsigned int_byte(int64_t n, uint64_t index) {
-  if (index < 8) {
-    return (unsigned)((uint64_t)n >> (8 * index)) & 0xFF;
-  }
-  return n < 0 ? 0xFF : 0;
+/* Byte `index` (0 = least significant) of a two's complement. */
+static unsigned int_byte(const int_twos *n, uint64_t index) {
+  return (unsigned)(int_twos_limb(n, index / 8) >> (8 * (index % 8))) & 0xFF;
 }
 
 /* Writes `n` truncated (or sign extended) to `size` bits. Little endian puts
  * the least significant byte first and the `size % 8` most significant bits
  * last, as on Erlang. */
-static void put_int(uint8_t *data, uint64_t position, int64_t n, uint64_t size, int little) {
+static void put_int(uint8_t *data, uint64_t position, const int_twos *n, uint64_t size,
+                    int little) {
   uint64_t whole = size / 8;
   unsigned rest = (unsigned)(size % 8);
   if (!little && size <= 64) {
-    put_bits(data, position, (uint64_t)n, (unsigned)size);
+    put_bits(data, position, int_twos_limb(n, 0), (unsigned)size);
     return;
   }
   if (little) {
@@ -197,10 +200,24 @@ static void put_int(uint8_t *data, uint64_t position, int64_t n, uint64_t size, 
   }
 }
 
+/* `put_int` of a 64-bit integer. */
+static void put_i64(uint8_t *data, uint64_t position, int64_t n, uint64_t size, int little) {
+  int_twos twos;
+  twos.small = (uint64_t)n;
+  twos.limbs = &twos.small;
+  twos.length = 1;
+  twos.fill = n < 0 ? ~(uint64_t)0 : 0;
+  twos.owned = NULL;
+  put_int(data, position, &twos, size, little);
+}
+
 gleam_value gleam_rt_bits_put_int(gleam_value bits, uint64_t cursor, gleam_value value,
                                   int64_t size, uint64_t flags) {
   if (size > 0) {
-    put_int(flat_data(bits), cursor, gleam_int_value(value), (uint64_t)size, flags & BITS_LITTLE);
+    int_twos twos;
+    int_twos_of(value, &twos);
+    put_int(flat_data(bits), cursor, &twos, (uint64_t)size, flags & BITS_LITTLE);
+    int_twos_free(&twos);
   }
   return GLEAM_NIL;
 }
@@ -236,11 +253,8 @@ static uint64_t get_uint(const uint8_t *data, uint64_t position, unsigned size, 
   return value;
 }
 
-#define FIXNUM_MAX ((int64_t)(((uint64_t)1 << 62) - 1))
-#define FIXNUM_MIN (-FIXNUM_MAX - 1)
-
-/* The Int of `size` bits at `offset`, or 0 (not a valid word) when it is
- * outside the fixnum range. */
+/* The Int of `size` bits at `offset`: a BIGINT when it is outside the fixnum
+ * range. */
 gleam_value gleam_rt_bits_read_int(gleam_value bits, uint64_t offset, uint64_t size,
                                    uint64_t flags) {
   const uint8_t *data = bits_data(bits);
@@ -253,34 +267,29 @@ gleam_value gleam_rt_bits_read_int(gleam_value bits, uint64_t offset, uint64_t s
   if (size <= 64) {
     uint64_t value = get_uint(data, position, (unsigned)size, little);
     if (!is_signed) {
-      return value > (uint64_t)FIXNUM_MAX ? 0 : gleam_int((int64_t)value);
+      return value > (uint64_t)GLEAM_FIXNUM_MAX ? gleam_rt_int_from_u64(value)
+                                                : gleam_int((int64_t)value);
     }
     if (size < 64 && (value >> (size - 1)) & 1) {
       value |= ~(uint64_t)0 << size;
     }
-    int64_t n = (int64_t)value;
-    return n > FIXNUM_MAX || n < FIXNUM_MIN ? 0 : gleam_int(n);
+    return gleam_int((int64_t)value);
   }
-  /* Wider: the bits above the 62 low ones must all be the sign. */
-  uint64_t sign = 0;
-  if (is_signed) {
-    uint64_t at = int_bit_position(position, size, size - 1, little);
-    sign = (data[at >> 3] >> (7 - (at & 7))) & 1;
-  }
-  uint64_t value = 0;
+  /* Wider: collect the two's complement in limbs, sign extended. */
+  size_t count = (size_t)((size + 63) / 64);
+  uint64_t *limbs = int_limbs(count);
   for (uint64_t index = 0; index < size; index++) {
     uint64_t at = int_bit_position(position, size, index, little);
     uint64_t bit = (data[at >> 3] >> (7 - (at & 7))) & 1;
-    if (index < 62) {
-      value |= bit << index;
-    } else if (bit != sign) {
-      return 0;
-    }
+    limbs[index / 64] |= bit << (index % 64);
   }
-  if (sign) {
-    value |= ~(uint64_t)0 << 62;
+  int negative = is_signed && ((limbs[(size - 1) / 64] >> ((size - 1) % 64)) & 1);
+  if (negative && size % 64 != 0) {
+    limbs[count - 1] |= ~(uint64_t)0 << (size % 64);
   }
-  return gleam_int((int64_t)value);
+  gleam_value result = int_from_twos(limbs, count, negative);
+  free(limbs);
+  return result;
 }
 
 /* --- Floats ------------------------------------------------------------- */
@@ -353,7 +362,7 @@ gleam_value gleam_rt_bits_put_float(gleam_value bits, uint64_t cursor, gleam_val
   } else {
     memcpy(&raw, &x, sizeof(raw));
   }
-  put_int(flat_data(bits), cursor, (int64_t)raw, (uint64_t)size, flags & BITS_LITTLE);
+  put_i64(flat_data(bits), cursor, (int64_t)raw, (uint64_t)size, flags & BITS_LITTLE);
   return GLEAM_NIL;
 }
 
@@ -446,15 +455,15 @@ static uint64_t put_codepoint(uint8_t *data, uint64_t position, uint32_t codepoi
     return 32;
   case 1:
     if (codepoint < 0x10000) {
-      put_int(data, position, codepoint, 16, little);
+      put_i64(data, position, codepoint, 16, little);
       return 16;
     }
     codepoint -= 0x10000;
-    put_int(data, position, 0xD800 | (codepoint >> 10), 16, little);
-    put_int(data, position + 16, 0xDC00 | (codepoint & 0x3FF), 16, little);
+    put_i64(data, position, 0xD800 | (codepoint >> 10), 16, little);
+    put_i64(data, position + 16, 0xDC00 | (codepoint & 0x3FF), 16, little);
     return 32;
   default:
-    put_int(data, position, codepoint, 32, little);
+    put_i64(data, position, codepoint, 32, little);
     return 32;
   }
 }

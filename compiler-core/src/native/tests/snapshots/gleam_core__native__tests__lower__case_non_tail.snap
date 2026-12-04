@@ -19,19 +19,19 @@ pub fn main(x: Bool) {
 ----- NIR
 module my/mod
 
-private fn "my/mod.f"(v0:x!) {
-  return v0:x!
+private fn "my/mod.f"(v0:x) {
+  return v0:x
 }
 
 fn "my/mod.main"(v0:x!) {
-  join j0(v1:y!) {
-    let v5! = call "my/mod.f"(v1:y!)
-    return v5!
+  join j0(v1:y) {
+    let v5 = call "my/mod.f"(v1:y)
+    return v5
   }
   if v0:x! {
     let v2! = 1
-    let v3! = call "my/mod.f"(v2!)
-    jump j0(v3!)
+    let v3 = call "my/mod.f"(v2!)
+    jump j0(v3)
   } else {
     let v4! = 2
     jump j0(v4!)

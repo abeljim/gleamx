@@ -10,7 +10,8 @@
 //! - primitive operations, calls to functions of the same module and calls
 //!   to the module's externals have the right number of arguments; objects
 //!   have at most 255 fields, constructed ones at least one; field indices are
-//!   within the layout; switch keys are distinct;
+//!   within the layout; switch keys are distinct (and fixnums for `Int`
+//!   switches); `Int` literals are fixnums and `BigInt` literals are not;
 //! - custom type descriptors are defined once, their fields only use the
 //!   type's parameters, and an `Inspect`'s type uses none.
 //!
@@ -28,6 +29,7 @@ use super::nir::{
     BitArrayOp, Expr, Function, JoinId, Module, ObjectLayout, Repr, Segment, Stmt, SwitchOn,
     TypeDesc, Var, with_stack,
 };
+use super::nir::{MAX_FIXNUM, MIN_FIXNUM, fixnum_value};
 use super::rc::{Operands, VarSet, join_free_vars};
 use std::collections::{HashMap, HashSet};
 
@@ -214,6 +216,12 @@ impl Checker<'_> {
                     if *on == SwitchOn::Tag && *key < 0 {
                         self.error(format!("switch on v{} has negative tag {key}", value.0));
                     }
+                    if *on == SwitchOn::Int && !is_fixnum(*key) {
+                        self.error(format!(
+                            "switch on v{} has case {key} outside the fixnum range",
+                            value.0
+                        ));
+                    }
                     self.stmt(case);
                 }
                 self.stmt(default);
@@ -359,8 +367,17 @@ impl Checker<'_> {
                 }
             }
             Expr::BitArray(op) => self.bit_array_op(op),
+            Expr::Int(n) => {
+                if !is_fixnum(*n) {
+                    self.error(format!("Int literal {n} outside the fixnum range"));
+                }
+            }
+            Expr::BigInt(n) => {
+                if fixnum_value(n).is_some() {
+                    self.error(format!("BigInt literal {n} in the fixnum range"));
+                }
+            }
             Expr::Var(_)
-            | Expr::Int(_)
             | Expr::Float(_)
             | Expr::String(_)
             | Expr::Nullary { .. }
@@ -370,8 +387,9 @@ impl Checker<'_> {
         }
     }
 
-    /// Bit array operands: bit arrays, strings and floats are boxed, sizes
-    /// and offsets immediate; literal bytes hold their bits.
+    /// Bit array operands: bit arrays, strings and floats are boxed, code
+    /// points immediate, `Int`s (values, sizes and offsets) not boxed;
+    /// literal bytes hold their bits.
     fn bit_array_op(&mut self, op: &BitArrayOp) {
         let function = self.function;
         let mut errors = vec![];
@@ -630,4 +648,8 @@ impl State {
     fn add(&mut self, var: Var) {
         *self.owned.entry(var).or_default() += 1;
     }
+}
+
+fn is_fixnum(n: i64) -> bool {
+    (MIN_FIXNUM..=MAX_FIXNUM).contains(&n)
 }

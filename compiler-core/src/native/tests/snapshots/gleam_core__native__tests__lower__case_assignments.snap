@@ -28,8 +28,8 @@ fn "my/mod.main"(v0:x) {
       return v6*
     _ ->
       let v7:pair* = v0:x.0 (fields/2)
-      let v8:a! = v7:pair*.0 (fields/2)
-      let v9* = #0(v8:a!, v7:pair*, v0:x)
+      let v8:a = v7:pair*.0 (fields/2)
+      let v9* = #0(v8:a, v7:pair*, v0:x)
       return v9*
   }
 }

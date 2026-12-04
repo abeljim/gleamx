@@ -144,6 +144,9 @@ static int objects_equal(gleam_value a, gleam_value b) {
     return strings_equal(a, b);
   case GLEAM_KIND_BITS:
     return gleam_rt_bits_equal(a, b);
+  case GLEAM_KIND_INT:
+    /* Ints are canonical: equal BIGINTs have the same sign and limbs. */
+    return gleam_rt_int_compare(a, b) == 0;
   case GLEAM_KIND_CLOSURE: {
     void *a_code, *b_code;
     memcpy(&a_code, a_header + 1, sizeof(void *));
@@ -629,7 +632,7 @@ static void inspect_function(inspector *in, int64_t arity) {
 }
 
 /* Objects printed the same whatever their type: Floats, Strings, bit
- * arrays. Returns 0 for other values. */
+ * arrays, BIGINTs. Returns 0 for other values. */
 static int inspect_scalar(inspector *in, gleam_value value) {
   if (gleam_is_immediate(value)) {
     return 0;
@@ -645,6 +648,12 @@ static int inspect_scalar(inspector *in, gleam_value value) {
     inspect_bytes(&in->text, (const unsigned char *)gleam_string_data(value),
                   gleam_string_length(value), 0);
     return 1;
+  case GLEAM_KIND_INT: {
+    gleam_value digits = gleam_rt_int_to_string(value);
+    text_append(&in->text, gleam_string_data(digits), gleam_string_length(digits));
+    gleam_drop(digits);
+    return 1;
+  }
   case GLEAM_KIND_BITS: {
     /* The bits may start at any bit of the data (a slice): copy them to
      * whole bytes first. */

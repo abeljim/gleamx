@@ -23,6 +23,6 @@ module my/mod
 fn "my/mod.main"() {
   let v0:y! = 1
   let v1! = 1
-  let v2:x! = int_add(v0:y!, v1!)
-  return v2:x!
+  let v2:x = int_add(v0:y!, v1!)
+  return v2:x
 }
