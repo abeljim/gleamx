@@ -20,3 +20,16 @@ gleam_value inspect_ffi_bits(gleam_value bytes, gleam_value bit_length) {
 }
 
 gleam_value inspect_ffi_untyped(gleam_value value) { return gleam_inspect_untyped(value); }
+
+/* A dict of the pairs of a list, later ones replacing earlier ones. */
+gleam_value inspect_ffi_dict(gleam_value entries) {
+  gleam_value dict = gleam_rt_dict_new();
+  for (; entries != GLEAM_EMPTY_LIST; entries = gleam_list_tail(entries)) {
+    gleam_value pair = gleam_list_head(entries);
+    gleam_value next =
+        gleam_rt_dict_insert(dict, gleam_dup(gleam_field(pair, 0)), gleam_dup(gleam_field(pair, 1)));
+    gleam_drop(dict);
+    dict = next;
+  }
+  return dict;
+}

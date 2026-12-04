@@ -3,7 +3,8 @@ import gleam/list
 import gleam/result
 
 // A list is used as the dict value as an empty list has the smallest
-// representation in Erlang's binary format
+// representation in Erlang's binary format. On native `[]` is the same word
+// as `Nil`, and a list prints like on Erlang.
 @target(erlang)
 type Token =
   List(Nil)
@@ -11,18 +12,18 @@ type Token =
 @target(erlang)
 const token = []
 
+@target(native)
+type Token =
+  List(Nil)
+
+@target(native)
+const token = []
+
 @target(javascript)
 type Token =
   Nil
 
 @target(javascript)
-const token = Nil
-
-@target(native)
-type Token =
-  Nil
-
-@target(native)
 const token = Nil
 
 /// A set is a collection of unique members of the same type.

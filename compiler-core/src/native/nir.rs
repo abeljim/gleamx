@@ -212,6 +212,8 @@ pub enum TypeDesc {
     Nil,
     List(Box<TypeDesc>),
     Result(Box<TypeDesc>, Box<TypeDesc>),
+    /// `gleam/dict.Dict(key, value)`: the runtime's dicts.
+    Dict(Box<TypeDesc>, Box<TypeDesc>),
     Tuple(Vec<TypeDesc>),
     Fn {
         arity: u32,
@@ -751,6 +753,7 @@ impl fmt::Display for TypeDesc {
             TypeDesc::Nil => f.write_str("Nil"),
             TypeDesc::List(element) => write!(f, "List({element})"),
             TypeDesc::Result(ok, error) => write!(f, "Result({ok}, {error})"),
+            TypeDesc::Dict(key, value) => write!(f, "Dict({key}, {value})"),
             TypeDesc::Tuple(elements) => {
                 f.write_str("#")?;
                 type_descs(f, elements)

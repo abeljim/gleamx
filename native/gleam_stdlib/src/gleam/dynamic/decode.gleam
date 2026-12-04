@@ -687,6 +687,7 @@ fn optional_step(
 ///
 pub const string: Decoder(String) = Decoder(decode_string)
 
+@external(native, "../../gleam_stdlib_dynamic.c", "gleam_stdlib_dynamic_decode_decode_string")
 fn decode_string(data: Dynamic) -> #(String, List(DecodeError)) {
   case is_string(data) {
     True -> #(unsafe_cast_from_dynamic(data), [])
@@ -809,6 +810,7 @@ fn decode_dynamic(data: Dynamic) -> #(Dynamic, List(DecodeError)) {
 pub const bit_array: Decoder(BitArray) = Decoder(decode_bit_array)
 
 @external(javascript, "../../gleam_stdlib.mjs", "decode_bit_array")
+@external(native, "../../gleam_stdlib_dynamic.c", "gleam_stdlib_dynamic_decode_decode_bit_array")
 fn decode_bit_array(data: Dynamic) -> #(BitArray, List(DecodeError)) {
   case is_bit_array(data) {
     True -> #(unsafe_cast_from_dynamic(data), [])

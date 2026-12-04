@@ -396,6 +396,71 @@ fn untyped_inspection_compiled() {
     );
 }
 
+/// Dicts made with the runtime's dicts (`gleam_rt_dict_insert`), like the
+/// standard library's `gleam/dict`.
+const DICT: &str = r#"pub type Dict(k, v)
+
+@external(native, "./inspect_ffi.c", "inspect_ffi_dict")
+pub fn from_list(entries: List(#(k, v))) -> Dict(k, v)
+"#;
+
+const DICTS: &str = r#"import gleam/dict
+
+pub type Holder {
+  Holder(dict.Dict(Bool, List(Int)))
+}
+
+fn generic(x: a) -> a {
+  echo x
+}
+
+pub fn main() {
+  echo dict.from_list([#("b", 2), #("a", 1)])
+  echo dict.from_list([#(True, [1]), #(False, [])])
+  echo Holder(dict.from_list([#(False, [2, 3])]))
+  echo dict.from_list([#(3, dict.from_list([#(1.5, Nil)])), #(-10, dict.from_list([]))])
+  echo dict.from_list([#(#(1, "b"), 0), #(#(1, "a"), 0), #(#(0, "z"), 0)])
+  let _ = generic(dict.from_list([#(True, "x")]))
+  echo dict.from_list([#(1, 1), #(2, 2)]) == dict.from_list([#(2, 2), #(1, 1), #(2, 2)])
+  echo dict.from_list([#(1, 1)]) == dict.from_list([#(1, 2)])
+  echo dict.from_list([#(dict.from_list([#(1, 1)]), 1)])
+    == dict.from_list([#(dict.from_list([#(1, 1)]), 1)])
+}
+"#;
+
+/// Entries sorted by key, like Erlang prints small maps.
+const DICT_ECHOES: &[(u32, Option<&str>, &str)] = &[
+    (12, None, "dict.from_list([#(\"a\", 1), #(\"b\", 2)])"),
+    (13, None, "dict.from_list([#(False, []), #(True, [1])])"),
+    (14, None, "Holder(dict.from_list([#(False, [2, 3])]))"),
+    (
+        15,
+        None,
+        "dict.from_list([#(-10, dict.from_list([])), #(3, dict.from_list([#(1.5, Nil)]))])",
+    ),
+    (
+        16,
+        None,
+        "dict.from_list([#(#(0, \"z\"), 0), #(#(1, \"a\"), 0), #(#(1, \"b\"), 0)])",
+    ),
+    // Untyped, `True` is the immediate 1 (Erlang prints `True`).
+    (8, None, "dict.from_list([#(1, \"x\")])"),
+    (18, None, "True"),
+    (19, None, "False"),
+    (20, None, "True"),
+];
+
+#[test]
+fn dicts_compiled() {
+    let modules = compile_modules(&[("gleam/dict", DICT), ("my/dicts", DICTS)]);
+    check_compiled(
+        "inspect-dicts",
+        &modules,
+        "my/dicts",
+        &echoes("my/dicts", DICT_ECHOES),
+    );
+}
+
 /// Bit arrays made in C (bit array expressions are not supported yet).
 const BITS: &str = r#"@external(native, "./inspect_ffi.c", "inspect_ffi_bits")
 fn bits(bytes: List(Int), bit_length: Int) -> BitArray

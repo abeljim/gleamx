@@ -76,6 +76,7 @@ typedef struct {
 | `STRING` = 3 | `uint64_t byte_length`, the bytes, a NUL byte (not counted) |
 | `BITS` = 4 | `uint64_t bit_length`, `const uint8_t *data`, then the bytes, or for a slice (`count` 1) the `BITS` object holding them; see [Bit arrays](#bit-arrays) |
 | `INT` = 5 | `uint64_t` limb count n, then n `uint64_t` limbs of the magnitude, least significant first; `tag` 1 when negative; see [Ints](#ints) |
+| `DICT` = 6 | a node of a `Dict`'s trie; see [Dicts](#dicts) |
 
 Fields start at offset 8: field `i` of a `FIELDS` object is at `8 + 8 * i`,
 and capture `i` of a closure at `16 + 8 * i`. An object has at most 255 value
@@ -263,7 +264,77 @@ C externals read bit arrays with `gleam_bits_length`, `gleam_bits_byte`,
 `gleam_bits_data` and `gleam_bits_offset`, and build them with
 `gleam_bits_new`, or `gleam_bits_alloc` then `gleam_bits_bytes` (`gleam_rt.h`).
 
-## Functions and calls
+## Dicts
+
+`gleam/dict.Dict` is built into the runtime, like maps are on the BEAM
+(`runtime/gleam_rt_dict.c`, API in `gleam_rt.h`). A dict is a persistent
+CHAMP trie (a compressed hash array mapped prefix tree) whose nodes are
+`DICT` objects:
+
+```text
+offset 0   header: tag 0 (bitmap node) or 1 (collision node);
+           count = the number of value words of a bitmap node, 0 otherwise
+offset 8   uint64_t size: the number of entries under the node
+offset 16  uint32_t datamap, uint32_t nodemap (bitmap nodes)
+offset 24  the value words: the entries (key, value) in the order of their
+           datamap bits, then the child nodes in the order of their nodemap
+           bits; a collision node holds `size` entries
+```
+
+A bitmap node at depth d places a key by bits 5d to 5d + 4 of its 64-bit
+hash: as an entry when no other key under the node has those bits, else in
+a child node. The 13 levels use all 64 bits, so keys with equal hashes end
+up together in a collision node at depth 13. A node other than the root has
+at least two entries (deleting moves a last entry up into the parent), so
+the trie of a set of keys does not depend on the insertion order. Children
+are counted references in value words: freeing walks them like fields, and
+an update copies the nodes on the path to the entry it changes and shares
+the rest with the old version. The dict is its root node; the empty dict is
+a static node. C externals borrow their arguments, so they cannot know a
+dict is unshared: every update copies its path, and the standard library's
+"transient" dicts are ordinary dicts.
+
+Keys are compared with `gleam_rt_eq` and hashed with `gleam_rt_hash`, which
+agrees with it: Ints are canonical, `0.0` and `-0.0` hash alike (they are
+equal), a bit array hashes its bits whatever its representation, and a
+dict hashes the sum of its entries' hashes. Two dicts are equal when they
+have the same size and every key of one has an equal value in the other.
+
+A dict of at most 32 entries iterates (`fold`, `to_list`, `keys`, `values`,
+decoding) in key order, like an Erlang map of at most 32 keys, whose
+entries are sorted; a larger one iterates in the order of its trie, which
+only depends on its keys. The order is `gleam_rt_compare`, a total order
+of values that follows Erlang's term order for values of the same type:
+Ints and Floats numerically, Strings and bit arrays bytewise, tuples and
+records by size then fields, lists element-wise. It differs where the
+representation does: constructors without fields are ordered by tag
+(Erlang orders atoms by name, but `False` is before `True` either way), and
+dicts by size then hash.
+
+## Dynamic
+
+A `Dynamic` is a value's word, so `gleam/dynamic` and `gleam/dynamic/decode`
+(`gleam_stdlib_dynamic.c`) tell types apart by representation only, as
+closely to the Erlang target as that allows:
+
+- An immediate is an `Int`: `classify` says `"Int"`, and `decode.int`
+  accepts it. `True` is the word of `1` and `False`, `Nil` and `[]` that of
+  `0`, so `decode.bool` accepts exactly `0` and `1` (`dynamic.int(1)`
+  decodes as `True`), `decode.list` accepts `0` as `[]`, and
+  `dynamic.classify(dynamic.bool(True))` is `"Int"` (Erlang: `"Bool"`).
+- `dynamic.nil()` is a static object of its own (a `FIELDS` object without
+  fields, which no Gleam value is) that prints as `Nil` and is the only
+  value `decode.optional` treats as absent, so `0`, `False` and `[]` are not
+  taken for `nil`.
+- A `FIELDS` object of tag 1 with two fields is a list cell; any other is a
+  tuple (`"Array"`): `dynamic.array` builds one (at most 255 elements; an
+  empty one is `#()`, the word of `0`), and `decode.at([i], ..)` indexes its
+  fields. A record is a tuple of its fields, where on Erlang it is a tuple
+  starting with the constructor's atom, so indexes differ by one.
+- Strings and byte-aligned bit arrays are both binaries on Erlang:
+  `decode.string` accepts a bit array holding UTF-8 (copying it into a
+  `String`), `decode.bit_array` accepts a `String` (copying its bytes), and
+  `classify` says `"String"` for a byte-aligned bit array.
 
 - A Gleam function `f` in module `a/b` is the LLVM function `"a/b.f"`, with
   `tailcc`, `i64` parameters and an `i64` result. Gleam module names are
@@ -314,6 +385,7 @@ At an inspection site lowering builds a `nir::TypeDesc` from the value's type
 and emits `Expr::Inspect { value, type_ }` (the value is borrowed, the result
 is an owned `String`). The descriptor is a tree: `Int`, `Float`, `String`,
 `BitArray`, `UtfCodepoint`, `Bool`, `Nil`, `List(e)`, `Result(o, e)`,
+`Dict(k, v)` (the type `Dict` of `gleam/dict`, see [Dicts](#dicts)),
 `#(a, b, ..)`, `fn/arity`, `Custom(symbol, args)` and `Unknown` for type
 variables. A custom type is not expanded in the tree: `Custom` names the
 type's `nir::CustomTypeDesc`, applied to the descriptors of its type
@@ -370,6 +442,9 @@ The format is the Erlang target's (`compiler-core/templates/echo.erl`):
 - Bit arrays as `<<1, 2, 3:size(4)>>`, except that a byte-aligned bit array
   holding valid UTF-8 prints as a string, as on Erlang (`<<104, 105>>` is
   `"hi"`, `<<>>` is `""`).
+- Dicts as `dict.from_list([#(k, v), ..])`, the entries sorted by key
+  (`gleam_rt_compare`), which is how Erlang prints a map of at most 32 keys
+  of one type. Erlang prints a larger map in its internal order.
 
 `echo value as message` writes `\x1b[90m<path>:<line>\x1b[39m <message>\n<value>\n`
 to stderr, where `<path>` is the module's source file relative to its
