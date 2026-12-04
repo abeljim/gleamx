@@ -18,6 +18,7 @@
  */
 #include "gleam_rt.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -543,4 +544,348 @@ static gleam_value int_from_twos(uint64_t *limbs, size_t count, int negative) {
     }
   }
   return int_make(negative, limbs, count);
+}
+
+/* --- Bitwise operations, bases and Floats ---------------------------------
+ *
+ * For the standard library's `gleam/int` and `gleam/float`, and generated
+ * code. Erlang's semantics: bitwise operations act on the infinite two's
+ * complement, shifts are arithmetic, and a shift right rounds towards
+ * negative infinity. */
+
+static GLEAM_NORETURN void int_panic(const char *function, const char *message) {
+  gleam_rt_panic(GLEAM_PANIC_PANIC, "gleam_rt", 8, function, strlen(function), 0,
+                 gleam_string(message));
+}
+
+enum { INT_AND, INT_OR, INT_XOR };
+
+static uint64_t int_bit_op(int op, uint64_t x, uint64_t y) {
+  switch (op) {
+  case INT_AND:
+    return x & y;
+  case INT_OR:
+    return x | y;
+  default:
+    return x ^ y;
+  }
+}
+
+static gleam_value int_bitwise(int op, gleam_value a, gleam_value b) {
+  if (gleam_is_immediate(a) && gleam_is_immediate(b)) {
+    /* The tag bits are 1 in both words, so and and or keep the tag and xor
+     * clears it. The result is in the fixnum range, like the operands. */
+    return op == INT_XOR ? (a ^ b) | 1 : int_bit_op(op, a, b);
+  }
+  int_twos x, y;
+  int_twos_of(a, &x);
+  int_twos_of(b, &y);
+  /* One more limb than the operands, equal to the result's fill, holds its
+   * sign, so `int_from_twos` sees the whole value. */
+  size_t count = (x.length > y.length ? x.length : y.length) + 1;
+  uint64_t *limbs = int_limbs(count);
+  for (size_t i = 0; i < count; i++) {
+    limbs[i] = int_bit_op(op, int_twos_limb(&x, i), int_twos_limb(&y, i));
+  }
+  int negative = int_bit_op(op, x.fill, y.fill) != 0;
+  gleam_value result = int_from_twos(limbs, count, negative);
+  free(limbs);
+  int_twos_free(&x);
+  int_twos_free(&y);
+  return result;
+}
+
+gleam_value gleam_rt_int_and(gleam_value a, gleam_value b) { return int_bitwise(INT_AND, a, b); }
+
+gleam_value gleam_rt_int_or(gleam_value a, gleam_value b) { return int_bitwise(INT_OR, a, b); }
+
+gleam_value gleam_rt_int_xor(gleam_value a, gleam_value b) { return int_bitwise(INT_XOR, a, b); }
+
+gleam_value gleam_rt_int_not(gleam_value a) {
+  if (gleam_is_immediate(a)) {
+    return a ^ ~(uint64_t)1; /* ~n is in the fixnum range too */
+  }
+  /* ~n = -n - 1 */
+  gleam_value negated = gleam_rt_int_negate(a);
+  gleam_value result = gleam_rt_int_add(negated, gleam_int(-1));
+  gleam_drop(negated);
+  return result;
+}
+
+/* The largest left shift of a non-zero Int: a larger one panics ("system
+ * limit"), as on Erlang, whose own limit is lower (Ints of about 2^22 bits). */
+#define INT_MAX_SHIFT ((int64_t)1 << 32)
+
+/* The number of significant bits of a non-zero magnitude. */
+static uint64_t mag_bit_length(const uint64_t *limbs, size_t length) {
+  return (uint64_t)length * 64 - (uint64_t)__builtin_clzll(limbs[length - 1]);
+}
+
+/* floor(x / 2^shift). */
+static gleam_value int_shift_right_view(const int_view *x, uint64_t shift) {
+  if (x->length == 0) {
+    return gleam_int(0);
+  }
+  if (shift >= mag_bit_length(x->limbs, x->length)) {
+    /* Every bit is shifted out. */
+    return gleam_int(x->negative ? -1 : 0);
+  }
+  size_t limb_shift = (size_t)(shift / 64);
+  unsigned bit_shift = (unsigned)(shift % 64);
+  size_t length = x->length - limb_shift;
+  uint64_t *out = int_limbs(length + 1);
+  for (size_t i = 0; i < length; i++) {
+    uint64_t low = x->limbs[i + limb_shift] >> bit_shift;
+    uint64_t high =
+        bit_shift != 0 && i + 1 < length ? x->limbs[i + limb_shift + 1] << (64 - bit_shift) : 0;
+    out[i] = low | high;
+  }
+  if (x->negative) {
+    /* floor(-m / 2^s) = -ceil(m / 2^s): one more when a 1 bit was dropped. */
+    int dropped = bit_shift != 0 && (x->limbs[limb_shift] << (64 - bit_shift)) != 0;
+    for (size_t i = 0; i < limb_shift && !dropped; i++) {
+      dropped = x->limbs[i] != 0;
+    }
+    if (dropped) {
+      uint64_t one = 1;
+      length = mag_add(out, length, &one, 1, out);
+    }
+  }
+  gleam_value result = int_make(x->negative, out, length);
+  free(out);
+  return result;
+}
+
+gleam_value gleam_rt_int_shift_left(gleam_value a, int64_t shift) {
+  if (gleam_is_immediate(a)) {
+    int64_t n = (int64_t)a >> 1;
+    if (shift <= 0) {
+      /* An arithmetic shift right (clang shifts negative numbers
+       * arithmetically, as the rest of the runtime assumes). */
+      return gleam_int(shift <= -63 ? (n < 0 ? -1 : 0) : n >> -shift);
+    }
+    if (shift < 62) {
+      int64_t limit = (int64_t)1 << (62 - shift);
+      if (n >= -limit && n < limit) {
+        return gleam_int((int64_t)((uint64_t)n << shift));
+      }
+    }
+  }
+  int_view x;
+  int_view_of(a, &x);
+  if (shift < 0) {
+    /* -INT64_MIN overflows, but such a shift drops every bit anyway. */
+    return int_shift_right_view(&x, shift == INT64_MIN ? UINT64_MAX : (uint64_t)-shift);
+  }
+  if (x.length == 0) {
+    return gleam_int(0);
+  }
+  if (shift > INT_MAX_SHIFT) {
+    int_panic("gleam_rt_int_shift_left", "System limit: the shifted Int would be too large");
+  }
+  size_t limb_shift = (size_t)(shift / 64);
+  unsigned bit_shift = (unsigned)(shift % 64);
+  size_t length = x.length + limb_shift + 1;
+  uint64_t *out = int_limbs(length);
+  for (size_t i = 0; i < x.length; i++) {
+    out[i + limb_shift] |= x.limbs[i] << bit_shift;
+    if (bit_shift != 0) {
+      out[i + limb_shift + 1] = x.limbs[i] >> (64 - bit_shift);
+    }
+  }
+  gleam_value result = int_make(x.negative, out, length);
+  free(out);
+  return result;
+}
+
+gleam_value gleam_rt_int_shift_right(gleam_value a, int64_t shift) {
+  if (shift == INT64_MIN) {
+    /* -shift overflows: shift left by at least as much, which panics unless
+     * `a` is 0. */
+    return gleam_rt_int_shift_left(a, INT64_MAX);
+  }
+  return gleam_rt_int_shift_left(a, -shift);
+}
+
+static const char int_digit_chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/* The value of a digit in bases up to 36 (letters in either case), or 36
+ * when the character is not one. */
+static unsigned int_digit_value(unsigned char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'A' && c <= 'Z') {
+    return c - 'A' + 10u;
+  }
+  if (c >= 'a' && c <= 'z') {
+    return c - 'a' + 10u;
+  }
+  return 36;
+}
+
+/* The number of digits `*digits` in base `base` whose largest value fits a
+ * limb, and `base^*digits`, or 0 when that is 2^64. */
+static uint64_t int_chunk(unsigned base, unsigned *digits) {
+  uint64_t scale = 1;
+  unsigned count = 0;
+  while (scale <= UINT64_MAX / base) {
+    scale *= base;
+    count++;
+  }
+  *digits = count;
+  return scale;
+}
+
+gleam_value gleam_rt_int_from_base_string(const char *text, size_t length, unsigned base) {
+  if (base < 2 || base > 36) {
+    return 0;
+  }
+  size_t i = 0;
+  int negative = 0;
+  if (length > 0 && (text[0] == '-' || text[0] == '+')) {
+    negative = text[0] == '-';
+    i = 1;
+  }
+  if (i == length) {
+    return 0;
+  }
+  for (size_t j = i; j < length; j++) {
+    if (int_digit_value((unsigned char)text[j]) >= base) {
+      return 0;
+    }
+  }
+  unsigned chunk_digits;
+  (void)int_chunk(base, &chunk_digits);
+  /* Each chunk of digits adds at most a limb. */
+  size_t capacity = (length - i) / chunk_digits + 2;
+  uint64_t *magnitude = int_limbs(capacity);
+  size_t magnitude_length = 0;
+  while (i < length) {
+    /* magnitude = magnitude * base^count + the next `count` digits */
+    size_t count = length - i < chunk_digits ? length - i : chunk_digits;
+    uint64_t chunk = 0, scale = 1;
+    for (size_t j = 0; j < count; j++) {
+      chunk = chunk * base + int_digit_value((unsigned char)text[i + j]);
+      scale *= base;
+    }
+    i += count;
+    uint64_t carry = chunk;
+    for (size_t j = 0; j < magnitude_length; j++) {
+      int_u128 t = (int_u128)magnitude[j] * scale + carry;
+      magnitude[j] = (uint64_t)t;
+      carry = (uint64_t)(t >> 64);
+    }
+    if (carry != 0) {
+      magnitude[magnitude_length++] = carry;
+    }
+  }
+  gleam_value result = int_make(negative, magnitude, magnitude_length);
+  free(magnitude);
+  return result;
+}
+
+gleam_value gleam_rt_int_to_base_string(gleam_value value, unsigned base) {
+  if (base == 10 || base < 2 || base > 36) {
+    return gleam_rt_int_to_string(value);
+  }
+  int_view x;
+  int_view_of(value, &x);
+  if (x.length == 0) {
+    return gleam_string("0");
+  }
+  /* At most 64 digits per limb (base 2) and a sign, written backwards from
+   * the end. */
+  size_t capacity = x.length * 64 + 1;
+  char *text = (char *)malloc(capacity);
+  if (text == NULL) {
+    int_out_of_memory();
+  }
+  size_t at = capacity;
+  if ((base & (base - 1)) == 0) {
+    /* A power of two: each digit is `width` bits of the magnitude. */
+    unsigned width = (unsigned)__builtin_ctz(base);
+    uint64_t bits = mag_bit_length(x.limbs, x.length);
+    for (uint64_t position = 0; position < bits; position += width) {
+      size_t limb = (size_t)(position / 64);
+      unsigned shift = (unsigned)(position % 64);
+      uint64_t digit = x.limbs[limb] >> shift;
+      if (shift + width > 64 && limb + 1 < x.length) {
+        digit |= x.limbs[limb + 1] << (64 - shift);
+      }
+      text[--at] = int_digit_chars[digit & (base - 1)];
+    }
+  } else {
+    /* Divide by the largest power of the base in a limb, repeatedly. */
+    unsigned chunk_digits;
+    uint64_t chunk_scale = int_chunk(base, &chunk_digits);
+    uint64_t *magnitude = int_limbs(x.length);
+    memcpy(magnitude, x.limbs, sizeof(uint64_t) * x.length);
+    size_t magnitude_length = x.length;
+    while (magnitude_length > 0) {
+      uint64_t chunk = mag_divide_limb(magnitude, magnitude_length, chunk_scale);
+      while (magnitude_length > 0 && magnitude[magnitude_length - 1] == 0) {
+        magnitude_length--;
+      }
+      /* Every chunk has `chunk_digits` digits, except the most significant
+       * one, which has no leading zeros. */
+      for (unsigned j = 0; j < chunk_digits && (magnitude_length > 0 || chunk != 0); j++) {
+        text[--at] = int_digit_chars[chunk % base];
+        chunk /= base;
+      }
+    }
+    free(magnitude);
+  }
+  if (x.negative) {
+    text[--at] = '-';
+  }
+  gleam_value string = gleam_string_new(text + at, capacity - at);
+  free(text);
+  return string;
+}
+
+int gleam_rt_int_to_double(gleam_value value, double *result) {
+  if (gleam_is_immediate(value)) {
+    *result = (double)((int64_t)value >> 1);
+    return 1;
+  }
+  /* Erlang's `float/1` (big_to_double in erts/emulator/beam/big.c): Horner's
+   * rule on the 64-bit limbs, rounding at each step. That is not always
+   * correctly rounded (it can be one unit in the last place off), but it is
+   * what Erlang gives. */
+  const uint64_t *limbs = gleam_bigint_limbs(value);
+  double x = 0.0;
+  for (size_t i = (size_t)gleam_bigint_length(value); i > 0; i--) {
+    x = x * 18446744073709551616.0 + (double)limbs[i - 1];
+  }
+  if (!isfinite(x)) {
+    return 0;
+  }
+  *result = gleam_bigint_negative(value) ? -x : x;
+  return 1;
+}
+
+gleam_value gleam_rt_int_from_double(double x) {
+  x = trunc(x);
+  if (!isfinite(x)) {
+    int_panic("gleam_rt_int_from_double", "A non-finite Float cannot be converted to an Int");
+  }
+  int negative = x < 0;
+  double magnitude = fabs(x);
+  if (magnitude < 18446744073709551616.0) {
+    uint64_t limb = (uint64_t)magnitude;
+    return int_make(negative, &limb, 1);
+  }
+  /* magnitude = mantissa * 2^(exponent - 64), where the mantissa's 53 bits
+   * are at the top of a limb and exponent > 64 (at most 1024). */
+  int exponent;
+  double fraction = frexp(magnitude, &exponent);
+  uint64_t mantissa = (uint64_t)ldexp(fraction, 64);
+  unsigned shift = (unsigned)exponent - 64;
+  size_t limb_shift = shift / 64;
+  unsigned bit_shift = shift % 64;
+  uint64_t limbs[1024 / 64 + 2] = {0};
+  limbs[limb_shift] = mantissa << bit_shift;
+  limbs[limb_shift + 1] = bit_shift == 0 ? 0 : mantissa >> (64 - bit_shift);
+  return int_make(negative, limbs, limb_shift + 2);
 }

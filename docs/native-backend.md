@@ -263,6 +263,53 @@ C externals read bit arrays with `gleam_bits_length`, `gleam_bits_byte`,
 `gleam_bits_data` and `gleam_bits_offset`, and build them with
 `gleam_bits_new`, or `gleam_bits_alloc` then `gleam_bits_bytes` (`gleam_rt.h`).
 
+## Standard library: Ints, Floats and bit arrays
+
+`native/gleam_stdlib` implements `gleam/int`, `gleam/float` and
+`gleam/bit_array` in `gleam_stdlib_number.c` and `gleam_stdlib_bit_array.c`,
+with the Erlang target's semantics; the Int algorithms are in the runtime
+(`gleam_rt_int.c`, declared under "Ints: bitwise operations, bases and
+Floats" in `gleam_rt.h`) for generated code to use too:
+
+- `gleam_rt_int_and`, `_or`, `_xor`, `_not`: Erlang's `band`, `bor`, `bxor`,
+  `bnot`, on the infinitely sign extended two's complement (fixnums are
+  handled on the words). `gleam_rt_int_shift_left`/`_right` take an
+  `int64_t`; a shift right rounds towards negative infinity, and a negative
+  shift shifts the other way.
+- `gleam_rt_int_to_base_string` (uppercase digits, like
+  `integer_to_binary/2`; linear for powers of two, else repeated division by
+  the largest power of the base in a limb) and
+  `gleam_rt_int_from_base_string` (either case, an optional sign).
+- `gleam_rt_int_to_double` is Erlang's `float/1`, including its rounding:
+  Horner's rule on the 64-bit limbs, which is not always the nearest double
+  above 2^64 (`float((2^53 + 1) * 2^64 + 1)` is 1.661534994731145e35, one
+  unit in the last place below the nearest). `gleam_rt_int_from_double` is
+  `trunc/1`, exact for any finite Float.
+- `gleam_rt_float_to_string` is the `string.inspect` printing (`float_to_binary(X, [short])`).
+
+`float.parse` accepts what `binary_to_float` accepts: a sign, digits, `.`
+(or `,`, as Erlang does), digits, and an optional exponent; the text ends at
+its first NUL byte (Erlang reads it as a C string); values beyond the finite
+doubles are errors, tiny ones underflow. `float.random` uses xoshiro256**
+seeded from `/dev/urandom`.
+
+`bit_array.slice` takes constant time (`gleam_rt_bits_slice`), and
+`bit_array.from_string` too: a string over 64 bytes becomes a slice object
+whose owner is the `STRING` (whose bytes are laid out like a flat bit
+array's), so the owner of a slice is a `BITS` or a `STRING` object.
+`bit_array.to_string` copies the bytes, unless they are a whole string from
+`from_string`.
+
+Differences from Erlang, where Erlang raises an exception:
+
+- `int.to_float` (and `float.to_precision`) of an Int beyond the finite
+  doubles panics (Erlang: `badarg`).
+- `int.bitwise_shift_left` of a non-zero Int by more than 2^32 bits panics
+  ("system limit"); Erlang's limit is lower (Ints of 4194240 bits).
+- `float.power` and `float.exponential` overflow to `Infinity`, like native
+  Float arithmetic (Erlang: `badarith`); `float.truncate`, `round`, and
+  `to_precision` of an infinite Float panic.
+
 ## Functions and calls
 
 - A Gleam function `f` in module `a/b` is the LLVM function `"a/b.f"`, with

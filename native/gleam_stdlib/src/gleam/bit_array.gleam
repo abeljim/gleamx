@@ -11,7 +11,7 @@ import gleam/string
 ///
 @external(erlang, "gleam_stdlib", "identity")
 @external(javascript, "../gleam_stdlib.mjs", "bit_array_from_string")
-@external(native, "../gleam_stdlib.c", "gleam_stdlib_identity")
+@external(native, "../gleam_stdlib_bit_array.c", "gleam_stdlib_bit_array_from_string")
 pub fn from_string(x: String) -> BitArray
 
 /// Returns an integer which is the number of bits in the bit array.
@@ -194,7 +194,7 @@ pub fn to_string(bits: BitArray) -> Result(String, Nil) {
 }
 
 @external(erlang, "gleam_stdlib", "identity")
-@external(native, "../gleam_stdlib.c", "gleam_stdlib_identity")
+@external(native, "../gleam_stdlib_bit_array.c", "gleam_stdlib_bit_array_unsafe_to_string")
 fn unsafe_to_string(a: BitArray) -> String
 
 /// Creates a new bit array by joining multiple binaries.
