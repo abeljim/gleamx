@@ -540,10 +540,10 @@ impl Builder {
                         match *debug_location {
                             DebugLocation::NoLocation => maybe_dbg_index = None,
                             DebugLocation::Location(location) => {
-                                let (index, _) = metadata_formatter.map.borrow_mut().insert_full(
-                                    MetadataFormatterMapKey::DebugLocation(location),
-                                    (),
-                                );
+                                let (index, _) = metadata_formatter
+                                    .map
+                                    .borrow_mut()
+                                    .get_or_put(MetadataFormatterMapKey::DebugLocation(location));
                                 maybe_dbg_index = Some(u32::try_from(index).unwrap());
                             }
                         }
@@ -1198,8 +1198,7 @@ impl Builder {
                     .map
                     .borrow()
                     .get_index(metadata_index)
-                    .unwrap()
-                    .0;
+                    .unwrap();
                 metadata_index += 1;
                 self.print_metadata_map_entry(&metadata_formatter, key, w)?;
             }

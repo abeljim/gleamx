@@ -434,6 +434,11 @@ Phase 2, textual IR output (`print.rs` and the `format` fns):
   cold code. A formatter argument is now built just before it is written
   instead of before the whole call; building one never writes, and the
   metadata formatters still number nodes in upstream's order.
+- `Metadata.Formatter.map` is a `crate::intern::ArraySet` (keys in
+  insertion order plus a table of `u32` indices, the layout of Zig's array
+  hash map) instead of an `IndexMap`, which stores a 64-bit hash per entry
+  and a `usize` per slot. It holds every numbered node (231,000 in the
+  benchmark module), so this cuts `print`'s peak memory and cache misses.
 - `Metadata.Formatter.specialized` takes its fields as an array (generic over
   its length, like upstream's comptime argument struct), resolves them into a
   stack array of that length, and writes each `name ++ ": "` prefix as the

@@ -81,8 +81,6 @@ crate::impl_packed_newtype!(MetadataStringOptional => 32);
 
 use std::cell::{Cell, RefCell};
 
-use crate::intern::IndexMap;
-
 use crate::intern::{ExtraData, ExtraDataTrail, ExtraDataTrailResult, ExtraWord};
 
 impl MetadataOptional {
@@ -933,8 +931,9 @@ pub(crate) enum MetadataFormatterMapKey {
 pub(crate) struct MetadataFormatter {
     /// Zig: `undefined` outside the statements that set it.
     pub need_comma: Cell<bool>,
-    /// Zig default: `.empty`.
-    pub map: RefCell<IndexMap<MetadataFormatterMapKey, ()>>,
+    /// Zig default: `.empty`. An [`ArraySet`](crate::intern::ArraySet), Zig's
+    /// array hash map layout, since it holds every numbered node.
+    pub map: RefCell<crate::intern::ArraySet<MetadataFormatterMapKey>>,
 }
 
 /// `Metadata.Formatter.FormatData`. `builder` is upstream's
@@ -1311,7 +1310,7 @@ impl MetadataFormatter {
                 let (index, _) = self
                     .map
                     .borrow_mut()
-                    .insert_full(MetadataFormatterMapKey::Metadata(unwrapped_metadata), ());
+                    .get_or_put(MetadataFormatterMapKey::Metadata(unwrapped_metadata));
                 MetadataFormatterFormatDataNode::Index(u32::try_from(index).unwrap())
             }
         }

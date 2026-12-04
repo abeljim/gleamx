@@ -150,6 +150,61 @@ impl InternMap {
     }
 }
 
+/// `std.array_hash_map.Auto(K, void)` laid out like Zig's: the keys in
+/// insertion order, plus a table of `u32` indices into them (Zig's index
+/// header). An entry costs its key and a 4-byte slot, where an
+/// [`IndexMap`] also stores a 64-bit hash per entry and a `usize` per slot;
+/// hashes are recomputed from the keys when the table grows.
+#[derive(Clone, Debug)]
+pub struct ArraySet<K> {
+    keys: Vec<K>,
+    table: HashTable<u32>,
+}
+
+impl<K> Default for ArraySet<K> {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            table: HashTable::new(),
+        }
+    }
+}
+
+impl<K: Hash + Eq> ArraySet<K> {
+    /// `count()`.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// `getOrPut(key)`: the index of `key`, adding it at the end if it is
+    /// new, and whether it was already present (`found_existing`).
+    pub fn get_or_put(&mut self, key: K) -> (usize, bool) {
+        let hash = hash_of(&key);
+        let keys = &self.keys;
+        if let Some(&index) = self.table.find(hash, |&index| keys[index as usize] == key) {
+            return (index as usize, true);
+        }
+        let index = self.keys.len();
+        let keys = &self.keys;
+        self.table.insert_unique(
+            hash,
+            u32::try_from(index).expect("array set index overflow"),
+            |&index| hash_of(&keys[index as usize]),
+        );
+        self.keys.push(key);
+        (index, false)
+    }
+
+    /// `keys()[index]`.
+    pub fn get_index(&self, index: usize) -> Option<&K> {
+        self.keys.get(index)
+    }
+}
+
 /// A type stored as one `u32` word in an extra array: `u32` itself, index
 /// enums (`@backingInt`/`@fromBackingInt`) and 32-bit packed structs
 /// (`@bitCast`). Zig's `@ptrCast` of a `[]u32` trail to `[]const T` also goes
