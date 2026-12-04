@@ -1,0 +1,90 @@
+---
+source: compiler-core/src/parse/tests.rs
+expression: "\n@target(native)\npub fn one() { 1 }\n"
+---
+Parsed {
+    module: Module {
+        name: "",
+        documentation: [],
+        type_info: (),
+        definitions: [
+            TargetedDefinition {
+                definition: Function(
+                    Function {
+                        location: SrcSpan {
+                            start: 17,
+                            end: 29,
+                        },
+                        body_start: Some(
+                            30,
+                        ),
+                        end_position: 35,
+                        name: Some(
+                            (
+                                SrcSpan {
+                                    start: 24,
+                                    end: 27,
+                                },
+                                "one",
+                            ),
+                        ),
+                        arguments: [],
+                        body: [
+                            Expression(
+                                Int {
+                                    location: SrcSpan {
+                                        start: 32,
+                                        end: 33,
+                                    },
+                                    value: "1",
+                                    int_value: 1,
+                                },
+                            ),
+                        ],
+                        publicity: Public,
+                        deprecation: NotDeprecated,
+                        return_annotation: None,
+                        return_type: (),
+                        documentation: None,
+                        external_erlang: None,
+                        external_javascript: None,
+                        external_native: None,
+                        implementations: Implementations {
+                            gleam: true,
+                            can_run_on_erlang: true,
+                            can_run_on_javascript: true,
+                            can_run_on_native: true,
+                            uses_erlang_externals: false,
+                            uses_javascript_externals: false,
+                            uses_native_externals: false,
+                        },
+                        purity: Pure,
+                    },
+                ),
+                target: Some(
+                    Native,
+                ),
+            },
+        ],
+        names: Names {
+            local_types: {},
+            imported_modules: {},
+            type_variables: {},
+            local_value_constructors: {},
+            reexport_aliases: {},
+        },
+        unused_definition_positions: {},
+    },
+    extra: ModuleExtra {
+        module_comments: [],
+        doc_comments: [],
+        comments: [],
+        empty_lines: [],
+        new_lines: [
+            0,
+            16,
+            35,
+        ],
+        trailing_commas: [],
+    },
+}

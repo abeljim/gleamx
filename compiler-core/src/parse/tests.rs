@@ -2028,3 +2028,36 @@ pub fn main(): Nil {}
         "#
     );
 }
+
+#[test]
+fn native_external_attribute() {
+    assert_parse_module!(
+        r#"
+@external(native, "./ffi.c", "print")
+pub fn print(text: String) -> Nil
+"#
+    );
+}
+
+#[test]
+fn multiple_external_for_same_project_native() {
+    assert_module_error!(
+        r#"
+@external(native, "./one.c", "two")
+@external(native, "./three.c", "four")
+pub fn one(x: Int) -> Int {
+  todo
+}
+"#
+    );
+}
+
+#[test]
+fn native_target_attribute() {
+    assert_parse_module!(
+        r#"
+@target(native)
+pub fn one() { 1 }
+"#
+    );
+}

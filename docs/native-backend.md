@@ -151,10 +151,19 @@ error to stderr and exits with status 1.
 ## Building, running, testing
 
 - `gleam build --target native` writes `build/<mode>/native/<package>/_gleam_artefacts/<module>.bc`
-  and copies the package's `.c`/`.h` FFI files next to them.
+  (`/` in the module name replaced by `@`, like `.erl` files) and copies the
+  package's `.c`/`.h` FFI files from `src/`, `test/` and `dev/` next to them,
+  keeping their relative paths. The runtime is written once per build, to
+  `build/<mode>/native/gleam_rt.c` and `gleam_rt.h`.
 - `gleam run --target native [-m module]` and `gleam test --target native`
-  also generate an entry module calling `<module>.main`, link everything with
-  the runtime into `build/<mode>/native/<package>/_exe/<module>`, and run it.
+  also write the entry module `build/dev/native/<root package>/_exe/<module>.entry.bc`
+  and link the `.bc` of every module in the build (every package's, found
+  from the build's module interfaces, so stale files are ignored), every
+  copied `.c` file and `gleam_rt.c` with
+  `clang -O2 -Wno-override-module ... -I build/dev/native -o build/dev/native/<root package>/_exe/<module> -lm`,
+  then run the executable with the program's arguments and exit with its
+  status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
+  and `clang-22` on `PATH` reporting LLVM 22 or newer.
 
 ## Phases
 

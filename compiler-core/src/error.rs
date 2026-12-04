@@ -337,6 +337,21 @@ file_names.iter().map(|x| x.as_str()).join(", "))]
 
     #[error("Cannot add a package with the same name as a dependency")]
     CannotAddSelfAsDependency { name: EcoString },
+
+    #[error("The native target does not support {feature} yet")]
+    NativeUnsupported {
+        path: Utf8PathBuf,
+        src: EcoString,
+        feature: EcoString,
+        location: crate::ast::SrcSpan,
+    },
+
+    #[error("{program} is too old for the native target")]
+    UnsupportedClangVersion {
+        program: String,
+        /// The `--version` line, or `None` if no version could be read.
+        version: Option<String>,
+    },
 }
 
 // A wrapper that ignores the inner value for equality:
@@ -1155,6 +1170,7 @@ your app.src file \"{app_ver}\"."
                             "node" => text.push_str(&brew_install("Node.js", "node")),
                             "bun" => text.push_str(&brew_install("Bun", "oven-sh/bun/bun")),
                             "git" => text.push_str(&brew_install("Git", "git")),
+                            "clang" => text.push_str(&brew_install("LLVM", "llvm")),
                             _ => (),
                         }
                     }
@@ -1211,6 +1227,12 @@ https://bun.sh/docs/installation/",
                         "
 Documentation for installing Git can be viewed here:
 https://git-scm.com/book/en/v2/Getting-Started-Installing-Git",
+                    ),
+                    "clang" => text.push_str(
+                        "
+The native target needs clang from LLVM 22 or newer. LLVM releases can be
+downloaded here:
+https://releases.llvm.org/",
                     ),
                     _ => (),
                 }
@@ -3362,6 +3384,62 @@ implementation but the function name `{function}` is not valid."
                         }
                     }
 
+                    TypeError::InvalidExternalNativeModule {
+                        location,
+                        name,
+                        module,
+                    } => {
+                        let text = wrap_format!(
+                            "The function `{name}` has an external native \
+implementation but the module path `{module}` is not valid."
+                        );
+                        Diagnostic {
+                            title: "Invalid native module".into(),
+                            text,
+                            hint: Some(
+                                "The module must be a relative path to a C source \
+file, for example `./ffi.c`."
+                                    .into(),
+                            ),
+                            level: Level::Error,
+                            location: Some(Location {
+                                label: Label {
+                                    text: None,
+                                    span: *location,
+                                },
+                                path: path.clone(),
+                                src: src.clone(),
+                                extra_labels: vec![],
+                            }),
+                        }
+                    }
+
+                    TypeError::InvalidExternalNativeFunction {
+                        location,
+                        name,
+                        function,
+                    } => {
+                        let text = wrap_format!(
+                            "The function `{name}` has an external native \
+implementation but the function name `{function}` is not a valid C identifier."
+                        );
+                        Diagnostic {
+                            title: "Invalid native function".into(),
+                            text,
+                            hint: None,
+                            level: Level::Error,
+                            location: Some(Location {
+                                label: Label {
+                                    text: None,
+                                    span: *location,
+                                },
+                                path: path.clone(),
+                                src: src.clone(),
+                                extra_labels: vec![],
+                            }),
+                        }
+                    }
+
                     TypeError::InexhaustiveLetAssignment { location, missing } => {
                         let mut text = wrap(
                             "This assignment uses a pattern that does not \
@@ -3453,6 +3531,7 @@ and there is no implementation for the {} target.\n",
                             match current_target {
                                 Target::Erlang => "Erlang",
                                 Target::JavaScript => "JavaScript",
+                                Target::Native => "native",
                             }
                         );
                         let hint = wrap("Did you mean to build for a different target?");
@@ -3481,6 +3560,7 @@ and there is no implementation for the {} target.\n",
                         let target = match target {
                             Target::Erlang => "Erlang",
                             Target::JavaScript => "JavaScript",
+                            Target::Native => "native",
                         };
                         let text = wrap_format!(
                             "The `{name}` function is public but doesn't have an \
@@ -4503,6 +4583,10 @@ satisfying {required_version} but you are using v{gleam_version}.",
                         "You can not set a runtime for Erlang. Did you mean to target JavaScript?"
                             .into(),
                     ),
+                    Target::Native => Some(
+                        "You can not set a runtime for the native target. Did you mean to target JavaScript?"
+                            .into(),
+                    ),
                 };
 
                 vec![Diagnostic {
@@ -4511,6 +4595,48 @@ satisfying {required_version} but you are using v{gleam_version}.",
                     hint,
                     location: None,
                     level: Level::Error,
+                }]
+            }
+
+            Error::NativeUnsupported {
+                path,
+                src,
+                feature,
+                location,
+            } => vec![Diagnostic {
+                title: "Unsupported feature for the native target".into(),
+                text: wrap_format!("The native target does not support {feature} yet."),
+                hint: None,
+                level: Level::Error,
+                location: Some(Location {
+                    label: Label {
+                        text: None,
+                        span: *location,
+                    },
+                    path: path.clone(),
+                    src: src.clone(),
+                    extra_labels: vec![],
+                }),
+            }],
+
+            Error::UnsupportedClangVersion { program, version } => {
+                let minimum = gleam_llvm_ir::compile::MIN_LLVM_MAJOR;
+                let found = match version {
+                    Some(version) => format!("`{program} --version` reports:\n\n    {version}"),
+                    None => format!("The version of `{program}` could not be determined."),
+                };
+                vec![Diagnostic {
+                    title: "Unsupported clang version".into(),
+                    text: format!(
+                        "The native target needs clang from LLVM {minimum} or newer \
+to link programs.\n{found}"
+                    ),
+                    hint: Some(format!(
+                        "Install LLVM {minimum} or newer, or set the `GLEAM_CLANG` \
+environment variable to the path of a newer clang."
+                    )),
+                    level: Level::Error,
+                    location: None,
                 }]
             }
 

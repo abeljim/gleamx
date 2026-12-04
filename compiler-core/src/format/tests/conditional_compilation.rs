@@ -47,3 +47,14 @@ fn wibble() {
 "
     );
 }
+
+#[test]
+fn native() {
+    assert_format!(
+        "@target(native)
+fn wibble() {
+  todo
+}
+"
+    );
+}

@@ -54,6 +54,20 @@ pub fn entry_bitcode(module: &str) -> Vec<u8> {
     llvm::entry(&function_symbol(module, "main"))
 }
 
+/// The name of a module's bitcode file in the package's `_gleam_artefacts`
+/// directory: module `a/b` is `a@b.bc`, like the Erlang target's `a@b.erl`.
+pub fn bitcode_file_name(module: &str) -> String {
+    format!("{}.bc", module.replace('/', "@"))
+}
+
+/// The file the build writes `runtime::GLEAM_RT_C` to, in the target's build
+/// directory (`build/<mode>/native/`).
+pub const RUNTIME_C_FILE_NAME: &str = "gleam_rt.c";
+
+/// The file the build writes `runtime::GLEAM_RT_H` to, next to
+/// [`RUNTIME_C_FILE_NAME`].
+pub const RUNTIME_H_FILE_NAME: &str = "gleam_rt.h";
+
 /// The symbol of the Gleam function `name` in `module`.
 pub fn function_symbol(module: &str, name: &str) -> nir::Symbol {
     ecow::eco_format!("{module}.{name}")

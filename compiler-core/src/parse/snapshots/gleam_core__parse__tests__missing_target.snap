@@ -14,4 +14,4 @@ error: Syntax error
 2 │ @target()
   │        ^ I was expecting a target name after this
 
-Try `erlang`, `javascript`.
+Try `erlang`, `javascript`, `native`.

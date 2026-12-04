@@ -1227,6 +1227,7 @@ dependencies = [
  "base16",
  "camino",
  "clap",
+ "compiler-llvm-ir",
  "ctrlc",
  "debug-ignore",
  "ecow",

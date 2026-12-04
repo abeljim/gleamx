@@ -210,7 +210,7 @@ impl ParseErrorType {
             },
 
             ParseErrorType::ExpectedTargetName => ParseErrorDetails {
-                text: "Try `erlang`, `javascript`.".into(),
+                text: "Try `erlang`, `javascript`, `native`.".into(),
                 hint: None,
                 label_text: "I was expecting a target name after this".into(),
                 extra_labels: vec![],
@@ -503,7 +503,7 @@ utf16_codepoint, utf32_codepoint, signed, unsigned, big, little, native, size, u
             },
 
             ParseErrorType::UnknownTarget => ParseErrorDetails {
-                text: "Try `erlang`, `javascript`.".into(),
+                text: "Try `erlang`, `javascript`, `native`.".into(),
                 hint: None,
                 label_text: "I don't recognise this target".into(),
                 extra_labels: vec![],

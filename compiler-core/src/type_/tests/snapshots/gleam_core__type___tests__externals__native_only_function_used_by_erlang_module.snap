@@ -1,0 +1,24 @@
+---
+source: compiler-core/src/type_/tests/externals.rs
+expression: "@external(native, \"./ffi.c\", \"two\")\nfn native_only() -> Int\n\npub fn main() {\n  native_only()\n}\n"
+---
+----- SOURCE CODE
+@external(native, "./ffi.c", "two")
+fn native_only() -> Int
+
+pub fn main() {
+  native_only()
+}
+
+
+----- ERROR
+error: Unsupported target
+  ┌─ /src/one/two.gleam:5:3
+  │
+5 │   native_only()
+  │   ^^^^^^^^^^^
+
+This value is not available as it is defined using externals, and there is
+no implementation for the Erlang target.
+
+Hint: Did you mean to build for a different target?

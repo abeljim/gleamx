@@ -99,7 +99,7 @@ macro_rules! assert_echo {
                 assert_echo!(&snapshot_name, Some($target), Some(Runtime::Deno), $project_name);
                 assert_echo!(&snapshot_name, Some($target), Some(Runtime::NodeJs), $project_name);
             },
-            Target::Erlang => {
+            Target::Erlang | Target::Native => {
                 assert_echo!(&snapshot_name, Some($target), None, $project_name);
             }
         }

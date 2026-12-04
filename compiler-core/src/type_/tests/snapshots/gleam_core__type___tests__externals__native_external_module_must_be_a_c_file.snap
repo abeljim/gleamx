@@ -1,0 +1,19 @@
+---
+source: compiler-core/src/type_/tests/externals.rs
+expression: "@external(native, \"./ffi.h\", \"two\")\npub fn main() -> Int\n"
+---
+----- SOURCE CODE
+@external(native, "./ffi.h", "two")
+pub fn main() -> Int
+
+
+----- ERROR
+error: Invalid native module
+  ┌─ /src/one/two.gleam:2:1
+  │
+2 │ pub fn main() -> Int
+  │ ^^^^^^^^^^^^^
+
+The function `main` has an external native implementation but the module
+path `./ffi.h` is not valid.
+Hint: The module must be a relative path to a C source file, for example `./ffi.c`.

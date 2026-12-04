@@ -20,7 +20,9 @@ expression: "\npub const float = 1.1\npub const string = \"\"\npub const int = 1
             "uses-erlang-externals": false,
             "uses-javascript-externals": false,
             "can-run-on-erlang": true,
-            "can-run-on-javascript": true
+            "can-run-on-javascript": true,
+            "uses-native-externals": false,
+            "can-run-on-native": true
           },
           "type": {
             "kind": "named",
@@ -38,7 +40,9 @@ expression: "\npub const float = 1.1\npub const string = \"\"\npub const int = 1
             "uses-erlang-externals": false,
             "uses-javascript-externals": false,
             "can-run-on-erlang": true,
-            "can-run-on-javascript": true
+            "can-run-on-javascript": true,
+            "uses-native-externals": false,
+            "can-run-on-native": true
           },
           "type": {
             "kind": "named",
@@ -56,7 +60,9 @@ expression: "\npub const float = 1.1\npub const string = \"\"\npub const int = 1
             "uses-erlang-externals": false,
             "uses-javascript-externals": false,
             "can-run-on-erlang": true,
-            "can-run-on-javascript": true
+            "can-run-on-javascript": true,
+            "uses-native-externals": false,
+            "can-run-on-native": true
           },
           "type": {
             "kind": "named",
@@ -74,7 +80,9 @@ expression: "\npub const float = 1.1\npub const string = \"\"\npub const int = 1
             "uses-erlang-externals": false,
             "uses-javascript-externals": false,
             "can-run-on-erlang": true,
-            "can-run-on-javascript": true
+            "can-run-on-javascript": true,
+            "uses-native-externals": false,
+            "can-run-on-native": true
           },
           "type": {
             "kind": "named",

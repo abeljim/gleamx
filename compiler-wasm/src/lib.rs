@@ -116,8 +116,10 @@ pub fn compile_package(project_id: usize, target: &str) -> Result<(), String> {
     let target = match target.to_lowercase().as_str() {
         "erl" | "erlang" => Target::Erlang,
         "js" | "javascript" => Target::JavaScript,
+        "native" => Target::Native,
         _ => {
-            let msg = format!("Unknown target `{target}`, expected `erlang` or `javascript`");
+            let msg =
+                format!("Unknown target `{target}`, expected `erlang`, `javascript` or `native`");
             return Err(msg);
         }
     };
@@ -148,6 +150,21 @@ pub fn read_compiled_erlang(project_id: usize, module_name: &str) -> Option<Stri
         module_name.replace('/', "@")
     );
     fs.read(&Utf8PathBuf::from(path)).ok()
+}
+
+/// Get the compiled LLVM bitcode for a given module.
+///
+/// You need to call `compile_package` with the `native` target before calling
+/// this function.
+///
+#[wasm_bindgen]
+pub fn read_compiled_native(project_id: usize, module_name: &str) -> Option<Vec<u8>> {
+    let fs = get_filesystem(project_id);
+    let path = format!(
+        "/build/_gleam_artefacts/{}",
+        gleam_core::native::bitcode_file_name(module_name)
+    );
+    fs.read_bytes(&Utf8PathBuf::from(path)).ok()
 }
 
 /// Clear any stored warnings. This is performed automatically when before compilation.
@@ -183,6 +200,7 @@ fn do_compile_package(project: Project, target: Target) -> Result<(), Error> {
             emit_typescript_definitions: false,
             prelude_location: Utf8PathBuf::from("./gleam_prelude.mjs"),
         },
+        Target::Native => TargetCodegenConfiguration::Native,
     };
 
     tracing::info!("Compiling package");

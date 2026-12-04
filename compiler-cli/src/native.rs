@@ -1,0 +1,209 @@
+//! Linking programs for the native target with clang.
+//!
+//! `gleam build --target native` writes one LLVM bitcode file per module, the
+//! packages' C FFI files and the C runtime into the build directory (see
+//! `PackageCompiler::perform_native_codegen`). `gleam run` and `gleam test`
+//! then write an entry module calling the main function, link everything into
+//! an executable with clang, and run it.
+
+use camino::Utf8PathBuf;
+use gleam_core::{
+    build::{Built, Mode, Target},
+    error::{Error, ShellCommandFailureReason},
+    io::{Command, CommandExecutor, Stdio},
+    native,
+    paths::{self, ProjectPaths},
+    type_::PRELUDE_MODULE_NAME,
+};
+use gleam_llvm_ir::compile::{MIN_LLVM_MAJOR, driver::ToolVersion};
+
+use crate::fs::{self, ProjectIO};
+
+/// Environment variables naming the clang to link with, checked in order.
+const CLANG_ENVIRONMENT_VARIABLES: [&str; 2] = ["GLEAM_CLANG", "CLANG"];
+
+/// The programs tried, in order, when no environment variable names one.
+const CLANG_PROGRAMS: [&str; 2] = ["clang", "clang-22"];
+
+/// Links the module `module`, whose `main` function is run, and returns the
+/// command running the executable with `arguments`.
+pub fn link_and_run_command(
+    paths: &ProjectPaths,
+    built: &Built,
+    root_package: &str,
+    module: &str,
+    arguments: Vec<String>,
+) -> Result<Command, Error> {
+    let clang = find_clang()?;
+    let executable = link(paths, built, &clang, root_package, module)?;
+    Ok(Command {
+        program: executable.to_string(),
+        args: arguments,
+        env: vec![],
+        cwd: None,
+        stdio: Stdio::Inherit,
+    })
+}
+
+/// Writes the entry module and links the program running `module.main`,
+/// returning the path of the executable:
+/// `build/dev/native/<root package>/_exe/<module>`, with `/` in the module
+/// name replaced by `@`.
+fn link(
+    paths: &ProjectPaths,
+    built: &Built,
+    clang: &str,
+    root_package: &str,
+    module: &str,
+) -> Result<Utf8PathBuf, Error> {
+    let target_directory = paths.build_directory_for_target(Mode::Dev, Target::Native);
+    let executable_directory = paths
+        .build_directory_for_package(Mode::Dev, Target::Native, root_package)
+        .join("_exe");
+    fs::mkdir(&executable_directory)?;
+
+    let name = module.replace('/', "@");
+    let entry = executable_directory.join(format!("{name}.entry.bc"));
+    fs::write_bytes(&entry, &native::entry_bitcode(module))?;
+    let executable = executable_directory.join(&name);
+
+    let mut args = vec!["-O2".into(), "-Wno-override-module".into()];
+    args.extend(
+        bitcode_files(paths, built)
+            .into_iter()
+            .map(|path| path.to_string()),
+    );
+    args.push(entry.to_string());
+    args.extend(
+        ffi_files(paths, built)
+            .into_iter()
+            .map(|path| path.to_string()),
+    );
+    args.push(
+        target_directory
+            .join(native::RUNTIME_C_FILE_NAME)
+            .to_string(),
+    );
+    args.push(format!("-I{target_directory}"));
+    args.push("-o".into());
+    args.push(executable.to_string());
+    args.push("-lm".into());
+
+    let status = ProjectIO::new().exec(Command {
+        program: clang.into(),
+        args,
+        env: vec![],
+        cwd: None,
+        stdio: Stdio::Inherit,
+    })?;
+    if status != 0 {
+        return Err(Error::ShellCommand {
+            program: clang.into(),
+            reason: ShellCommandFailureReason::Unknown,
+        });
+    }
+    Ok(executable)
+}
+
+/// The bitcode of every module in the build, in a stable order. Only modules
+/// that are part of this build are linked, so stale files left in the build
+/// directory by deleted modules are ignored.
+fn bitcode_files(paths: &ProjectPaths, built: &Built) -> Vec<Utf8PathBuf> {
+    let mut files: Vec<_> = built
+        .module_interfaces
+        .values()
+        .filter(|interface| interface.name != PRELUDE_MODULE_NAME)
+        .map(|interface| {
+            artefact_directory(paths, &interface.package)
+                .join(native::bitcode_file_name(&interface.name))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The C files copied into the build directory of every package in the build.
+fn ffi_files(paths: &ProjectPaths, built: &Built) -> Vec<Utf8PathBuf> {
+    let mut packages: Vec<_> = built
+        .module_interfaces
+        .values()
+        .filter(|interface| interface.name != PRELUDE_MODULE_NAME)
+        .map(|interface| &interface.package)
+        .collect();
+    packages.sort();
+    packages.dedup();
+
+    let mut files: Vec<_> = packages
+        .into_iter()
+        .flat_map(|package| {
+            fs::native_files(&artefact_directory(paths, package))
+                .filter(|path| path.extension() == Some("c"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn artefact_directory(paths: &ProjectPaths, package: &str) -> Utf8PathBuf {
+    paths
+        .build_directory_for_package(Mode::Dev, Target::Native, package)
+        .join(paths::ARTEFACT_DIRECTORY_NAME)
+}
+
+/// Finds a clang that can compile LLVM 22 bitcode: the one named by
+/// `GLEAM_CLANG` or `CLANG`, or else the first of `clang` and `clang-22` on
+/// `PATH`, checking its `--version`.
+fn find_clang() -> Result<String, Error> {
+    let from_environment = CLANG_ENVIRONMENT_VARIABLES.iter().find_map(|variable| {
+        std::env::var(variable)
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+    let candidates: Vec<String> = match from_environment {
+        Some(program) => vec![program],
+        None => CLANG_PROGRAMS
+            .iter()
+            .map(|program| program.to_string())
+            .collect(),
+    };
+
+    let mut too_old = None;
+    for program in candidates {
+        let Some(output) = version_output(&program)? else {
+            continue;
+        };
+        match ToolVersion::parse(&output) {
+            Some(version) if version.major >= MIN_LLVM_MAJOR => return Ok(program),
+            version => {
+                // An older `clang` may sit next to a `clang-22`, so keep
+                // looking and only report it if nothing newer is found.
+                _ = too_old.get_or_insert(Error::UnsupportedClangVersion {
+                    program,
+                    version: version.map(|version| version.line),
+                });
+            }
+        }
+    }
+
+    Err(too_old.unwrap_or_else(|| Error::ShellProgramNotFound {
+        program: "clang".into(),
+        os: fs::get_os(),
+    }))
+}
+
+/// The output of `program --version`, or `None` if there is no such program.
+fn version_output(program: &str) -> Result<Option<String>, Error> {
+    tracing::trace!(program, "checking_clang_version");
+    match std::process::Command::new(program)
+        .arg("--version")
+        .output()
+    {
+        Ok(output) => Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::ShellCommand {
+            program: program.into(),
+            reason: ShellCommandFailureReason::IoError(error.kind()),
+        }),
+    }
+}

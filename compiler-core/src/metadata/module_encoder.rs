@@ -447,6 +447,7 @@ impl<'a> ModuleEncoder<'a> {
                 implementations,
                 external_erlang,
                 external_javascript,
+                external_native,
                 purity,
             } => {
                 let mut builder = builder.init_module_fn();
@@ -467,6 +468,10 @@ impl<'a> ModuleEncoder<'a> {
                 self.build_external(
                     builder.reborrow().init_external_javascript(),
                     external_javascript,
+                );
+                self.build_external(
+                    builder.reborrow().init_external_native(),
+                    &external_native.as_deref().cloned(),
                 );
                 self.build_optional_field_map(builder.reborrow().init_field_map(), field_map);
                 self.build_src_span(builder.reborrow().init_location(), *location);
@@ -733,6 +738,8 @@ impl<'a> ModuleEncoder<'a> {
         builder.set_uses_javascript_externals(implementations.uses_javascript_externals);
         builder.set_can_run_on_erlang(implementations.can_run_on_erlang);
         builder.set_can_run_on_javascript(implementations.can_run_on_javascript);
+        builder.set_uses_native_externals(implementations.uses_native_externals);
+        builder.set_can_run_on_native(implementations.can_run_on_native);
     }
 
     fn build_external(

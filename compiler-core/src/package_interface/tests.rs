@@ -335,3 +335,17 @@ pub type Wibble {
 "#
     );
 }
+
+#[test]
+pub fn native_externals() {
+    assert_package_interface!(
+        r#"
+@external(erlang, "ffi", "erlang_and_native")
+@external(native, "./ffi.c", "erlang_and_native")
+pub fn erlang_and_native() -> Int
+
+@external(native, "./ffi.c", "with_fallback")
+pub fn with_fallback() -> Int { 1 }
+"#
+    );
+}

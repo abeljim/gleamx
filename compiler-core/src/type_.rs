@@ -720,6 +720,9 @@ pub enum ValueConstructorVariant {
         implementations: Implementations,
         external_erlang: Option<(EcoString, EcoString)>,
         external_javascript: Option<(EcoString, EcoString)>,
+        /// Boxed, unlike the others, so that this variant, and with it
+        /// `TypedExpr`, is no larger than before the native target.
+        external_native: Option<Box<(EcoString, EcoString)>>,
         purity: Purity,
     },
 
@@ -862,13 +865,7 @@ impl ValueConstructorVariant {
         match self {
             ValueConstructorVariant::Record { .. }
             | ValueConstructorVariant::LocalConstant { .. }
-            | ValueConstructorVariant::LocalVariable { .. } => Implementations {
-                gleam: true,
-                can_run_on_erlang: true,
-                can_run_on_javascript: true,
-                uses_javascript_externals: false,
-                uses_erlang_externals: false,
-            },
+            | ValueConstructorVariant::LocalVariable { .. } => Implementations::supporting_all(),
 
             ValueConstructorVariant::ModuleFn {
                 implementations, ..
@@ -920,6 +917,10 @@ pub enum ModuleValueConstructor {
         ///     @external(erlang, "other", "whoop")
         ///     pub fn wibble() -> Nil
         ///
+        /// There is no native external here: on the native target the
+        /// defining module emits a Gleam-ABI wrapper for its C external, so a
+        /// call site calls the Gleam function and needs nothing more. Leaving
+        /// it out keeps `TypedExpr` from growing.
         external_erlang: Option<(EcoString, EcoString)>,
         external_javascript: Option<(EcoString, EcoString)>,
         field_map: Option<FieldMap>,

@@ -1,0 +1,61 @@
+---
+source: compiler-core/src/package_interface/tests.rs
+expression: "\n@external(erlang, \"ffi\", \"erlang_and_native\")\n@external(native, \"./ffi.c\", \"erlang_and_native\")\npub fn erlang_and_native() -> Int\n\n@external(native, \"./ffi.c\", \"with_fallback\")\npub fn with_fallback() -> Int { 1 }\n"
+---
+{
+  "name": "my_package",
+  "version": "11.10.9-1.wibble+build",
+  "gleam-version-constraint": "1.0.0",
+  "modules": {
+    "my/module": {
+      "documentation": [],
+      "type-aliases": {},
+      "types": {},
+      "constants": {},
+      "functions": {
+        "erlang_and_native": {
+          "documentation": null,
+          "deprecation": null,
+          "implementations": {
+            "gleam": false,
+            "uses-erlang-externals": true,
+            "uses-javascript-externals": false,
+            "can-run-on-erlang": true,
+            "can-run-on-javascript": false,
+            "uses-native-externals": true,
+            "can-run-on-native": true
+          },
+          "parameters": [],
+          "return": {
+            "kind": "named",
+            "name": "Int",
+            "package": "",
+            "module": "gleam",
+            "parameters": []
+          }
+        },
+        "with_fallback": {
+          "documentation": null,
+          "deprecation": null,
+          "implementations": {
+            "gleam": true,
+            "uses-erlang-externals": false,
+            "uses-javascript-externals": false,
+            "can-run-on-erlang": true,
+            "can-run-on-javascript": true,
+            "uses-native-externals": true,
+            "can-run-on-native": true
+          },
+          "parameters": [],
+          "return": {
+            "kind": "named",
+            "name": "Int",
+            "package": "",
+            "module": "gleam",
+            "parameters": []
+          }
+        }
+      }
+    }
+  }
+}

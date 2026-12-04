@@ -90,3 +90,34 @@ pub fn register(
 "#
     );
 }
+
+#[test]
+fn no_body_native() {
+    assert_format!(
+        r#"@external(native, "./ffi.c", "one")
+fn one(x: Int) -> Int
+"#
+    );
+}
+
+#[test]
+fn native() {
+    assert_format!(
+        r#"@external(native, "./ffi.c", "one")
+fn one(x: Int) -> Int {
+  todo
+}
+"#
+    );
+}
+
+#[test]
+fn all_targets() {
+    assert_format!(
+        r#"@external(erlang, "three", "three")
+@external(javascript, "two", "two")
+@external(native, "./one.c", "one")
+fn one(x: Int) -> Int
+"#
+    );
+}

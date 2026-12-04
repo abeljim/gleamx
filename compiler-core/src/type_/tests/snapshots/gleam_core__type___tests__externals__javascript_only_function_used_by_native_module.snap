@@ -1,0 +1,24 @@
+---
+source: compiler-core/src/type_/tests/externals.rs
+expression: "@external(javascript, \"one\", \"two\")\nfn javascript_only() -> Int\n\npub fn main() {\n  javascript_only()\n}\n"
+---
+----- SOURCE CODE
+@external(javascript, "one", "two")
+fn javascript_only() -> Int
+
+pub fn main() {
+  javascript_only()
+}
+
+
+----- ERROR
+error: Unsupported target
+  ┌─ /src/one/two.gleam:5:3
+  │
+5 │   javascript_only()
+  │   ^^^^^^^^^^^^^^^
+
+This value is not available as it is defined using externals, and there is
+no implementation for the native target.
+
+Hint: Did you mean to build for a different target?
