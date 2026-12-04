@@ -326,10 +326,10 @@ impl Drop for TestDir {
 }
 
 #[derive(Debug)]
-struct Run {
-    status: i32,
-    stdout: String,
-    stderr: String,
+pub(super) struct Run {
+    pub(super) status: i32,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
 }
 
 pub(super) fn command_output(command: &mut Command) -> std::process::Output {
@@ -357,7 +357,7 @@ pub(super) fn verify(bitcode: &Path) {
 /// Compiles `modules` with an entry calling `<main module>.main`, links them
 /// with the runtime and the test externals at `-O0` and `-O2`, and runs them
 /// with leak checking. `None` if clang is missing.
-fn run(name: &str, modules: &[Module]) -> Option<Vec<Run>> {
+pub(super) fn run(name: &str, modules: &[Module]) -> Option<Vec<Run>> {
     let clang = clang()?;
     let dir = TestDir::new(name);
     let mut inputs = Vec::new();

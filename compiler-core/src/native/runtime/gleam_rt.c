@@ -69,6 +69,10 @@ static gleam_value *object_values(gleam_header *header, size_t *count) {
   case GLEAM_KIND_CLOSURE:
     *count = header->count;
     return (gleam_value *)(header + 1) + 1;
+  case GLEAM_KIND_BITS:
+    /* A slice (count 1) holds the bit array owning its bytes. */
+    *count = header->count;
+    return (gleam_value *)(header + 1) + 2;
   default:
     *count = 0;
     return NULL;
@@ -119,27 +123,6 @@ void gleam_rt_drop(gleam_value value) { gleam_drop(value); }
 
 static work_list eq_list;
 
-static int bits_equal(gleam_header *a, gleam_header *b) {
-  uint64_t a_bits, b_bits;
-  memcpy(&a_bits, a + 1, sizeof(uint64_t));
-  memcpy(&b_bits, b + 1, sizeof(uint64_t));
-  if (a_bits != b_bits) {
-    return 0;
-  }
-  const unsigned char *a_bytes = (const unsigned char *)(a + 1) + sizeof(uint64_t);
-  const unsigned char *b_bytes = (const unsigned char *)(b + 1) + sizeof(uint64_t);
-  size_t whole = (size_t)(a_bits / 8);
-  if (memcmp(a_bytes, b_bytes, whole) != 0) {
-    return 0;
-  }
-  unsigned rest = (unsigned)(a_bits % 8);
-  if (rest == 0) {
-    return 1;
-  }
-  unsigned char mask = (unsigned char)(0xFFu << (8 - rest));
-  return (a_bytes[whole] & mask) == (b_bytes[whole] & mask);
-}
-
 static int strings_equal(gleam_value a, gleam_value b) {
   size_t length = gleam_string_length(a);
   return length == gleam_string_length(b) &&
@@ -160,7 +143,7 @@ static int objects_equal(gleam_value a, gleam_value b) {
   case GLEAM_KIND_STRING:
     return strings_equal(a, b);
   case GLEAM_KIND_BITS:
-    return bits_equal(a_header, b_header);
+    return gleam_rt_bits_equal(a, b);
   case GLEAM_KIND_CLOSURE: {
     void *a_code, *b_code;
     memcpy(&a_code, a_header + 1, sizeof(void *));
@@ -663,10 +646,19 @@ static int inspect_scalar(inspector *in, gleam_value value) {
                   gleam_string_length(value), 0);
     return 1;
   case GLEAM_KIND_BITS: {
-    uint64_t bits;
-    memcpy(&bits, header + 1, sizeof(uint64_t));
-    const unsigned char *bytes = (const unsigned char *)(header + 1) + sizeof(uint64_t);
+    /* The bits may start at any bit of the data (a slice): copy them to
+     * whole bytes first. */
+    uint64_t bits = gleam_bits_length(value);
+    size_t byte_count = (size_t)((bits + 7) / 8);
+    unsigned char *bytes = malloc(byte_count == 0 ? 1 : byte_count);
+    if (bytes == NULL) {
+      abort();
+    }
+    for (size_t i = 0; i < byte_count; i++) {
+      bytes[i] = gleam_bits_byte(value, i);
+    }
     inspect_bytes(&in->text, bytes, (size_t)(bits / 8), (unsigned)(bits % 8));
+    free(bytes);
     return 1;
   }
   default:

@@ -63,9 +63,9 @@ Every heap object starts with an 8-byte header:
 ```c
 typedef struct {
   uint32_t rc;      // reference count; 0 = immortal (static data)
-  uint16_t tag;     // constructor tag (FIELDS), 0 otherwise
+  uint16_t tag;     // constructor tag (FIELDS), bit offset (BITS), 0 otherwise
   uint8_t kind;     // GLEAM_KIND_*
-  uint8_t count;    // number of value fields (FIELDS, CLOSURE), 0 otherwise
+  uint8_t count;    // number of value fields (FIELDS, CLOSURE, BITS), 0 otherwise
 } gleam_header;
 ```
 
@@ -75,7 +75,7 @@ typedef struct {
 | `CLOSURE` = 1 | code pointer, then `count` captured value words |
 | `FLOAT` = 2 | `double` |
 | `STRING` = 3 | `uint64_t byte_length`, the bytes, a NUL byte (not counted) |
-| `BITS` = 4 | `uint64_t bit_length`, the bytes |
+| `BITS` = 4 | `uint64_t bit_length`, `const uint8_t *data`, then the bytes, or for a slice (`count` 1) the `BITS` object holding them; see [Bit arrays](#bit-arrays) |
 
 Fields start at offset 8: field `i` of a `FIELDS` object is at `8 + 8 * i`,
 and capture `i` of a closure at `16 + 8 * i`. An object has at most 255 value
@@ -95,8 +95,8 @@ variable used exactly once by inserting `Dup` (rc + 1) and `Drop` (rc - 1,
 freeing at 0), placing a `Drop` as early as possible (right after the last use,
 or at the start of each branch the variable is not used in).
 
-Borrowing operations (`Prim`, `CallExternal`, `Field`, `Inspect`, `Switch`,
-`If`, `Panic`) read their operands without consuming them. A `Field` result is borrowed from
+Borrowing operations (`Prim`, `CallExternal`, `Field`, `Inspect`, `BitArray`,
+`Switch`, `If`, `Panic`) read their operands without consuming them. A `Field` result is borrowed from
 its object, so `rc` dups it.
 
 A variable's `Repr` comes from its type and lets `rc` and codegen skip work:
@@ -112,6 +112,75 @@ so a long list does not overflow the C stack.
 
 Planned (not in the first slice): Perceus reuse of freed cells, borrow
 inference for parameters, unboxed `Int`/`Float` locals.
+
+## Bit arrays
+
+A `BitArray` is a `BITS` object:
+
+```text
+offset 0   header: tag = bit offset (0-7) of the first bit in data[0],
+           count = 0 (the object holds its bytes) or 1 (a slice)
+offset 8   uint64_t bit length
+offset 16  const uint8_t *data
+offset 24  count 0: the bytes, ceil(length / 8) of them
+           count 1: the BITS object holding the bytes (a counted reference)
+```
+
+Bit `i` is bit `7 - (tag + i) % 8` of `data[(tag + i) / 8]`: the first bit is
+the most significant bit of the first byte, as on Erlang. A bit array built by
+the program holds its bytes (tag 0, `data` pointing at offset 24, unused low
+bits of the last byte zero). A static bit array (all of a `<<..>>`'s segments
+known at compile time, or a constant) has the same layout with rc 0.
+
+Pattern matching takes sub-bit-arrays (`rest:bits`, `payload:bytes-size(n)`)
+all the time, so like Erlang's sub-binaries a slice can share the bytes of the
+bit array it is taken from: `gleam_rt_bits_slice` returns the bit array itself
+for the whole of it, a copy for at most 512 bits (64 bytes, Erlang's heap
+binary limit), and otherwise a 32-byte slice object whose `data` points into
+the bytes and whose tag is the bit offset. A slice always refers to the object
+holding the bytes, never to another slice, and holds a counted reference to it
+in the field slot at offset 24, so freeing walks it like a field (`count` is 1)
+and a loop over `<<_, rest:bits>>` allocates a constant amount per step without
+copying. Equality compares the bits, whatever the representation.
+
+NIR has one expression for bit arrays, `BitArray(BitArrayOp)`, which borrows
+its operands and returns an owned value (`nir.rs` documents each operation):
+`Build` (from segments), `Length`, `ReadInt`, `ReadFloat`, `IsFiniteFloat`,
+`Slice` and `Matches`. Offsets and sizes are `Int` variables in bits. Lowering
+(`lower/bit_array.rs`) turns the decision trees' `RuntimeCheck::BitArray`
+tests (sizes, `bytes` alignment, non-negative read sizes, finite floats,
+literal segments) into `Bool` variables and `If`s, and `BoundValue::BitArraySlice`
+into reads; a segment read is reused on its path, including when a later size
+refers to it (`<<len, payload:size(len)>>`). Literal segments are compared bit
+by bit with `Matches` (literal `Int`s with the bits the decision tree computed,
+strings with their encoded bytes); literal floats are read and compared like
+Erlang (so `<<1.1:float-32>>` does not match itself). Segments whose value and
+size are literals are encoded at compile time (`native/bits.rs`). Code
+generation calls `runtime/gleam_rt_bits.c` for most operations, with inline
+fast paths for the length, byte aligned 8/16/32-bit integer reads and 8-bit
+integer writes at known byte positions.
+
+Semantics follow the Erlang target: `Int` segments are truncated to their size
+(two's complement, sign extended beyond 64 bits), a negative size counts as 0,
+`little` puts the least significant byte first and the remaining `size % 8`
+high bits last, `native` is little endian, 16-bit floats round to nearest
+even (overflowing to infinity), float segments only match finite values of 16,
+32 or 64 bits, UTF segments are validated on decoding. Building a float
+segment whose size is not 16, 32 or 64, or a `bits` segment longer than its
+value, panics (Erlang raises `badarg`). Reading an `Int` outside the fixnum
+range panics like any `Int` overflow.
+
+Not supported yet: `utf8_codepoint`, `utf16_codepoint` and `utf32_codepoint`
+segments in patterns (the decision trees cannot express their variable size;
+lowering reports them as unsupported), and `Int`s outside the fixnum
+range (literals in segments with a dynamic size, reads of wider values). A
+`String` variable in a `utf16` or `utf32` segment is encoded in UTF-16 or
+UTF-32, like a literal and like JavaScript; the Erlang target writes its UTF-8
+bytes instead.
+
+C externals read bit arrays with `gleam_bits_length`, `gleam_bits_byte`,
+`gleam_bits_data` and `gleam_bits_offset`, and build them with
+`gleam_bits_new`, or `gleam_bits_alloc` then `gleam_bits_bytes` (`gleam_rt.h`).
 
 ## Functions and calls
 
@@ -272,9 +341,9 @@ error to stderr and exits with status 1.
    lists, records (access, update), closures, pipes, `use`, `case` with
    guards, `let assert`, `assert`, `panic`, `todo`, constants, externals to C,
    reference counting, `gleam run`/`gleam test` on `--target native`.
-2. `BitArray`s and bit array patterns, string prefix patterns (done), `echo`
-   and `string.inspect` (type descriptors, done), the `test/language` suite
-   on native, a `gleam_stdlib` with native externals.
+2. `BitArray`s and bit array patterns (done), string prefix patterns (done),
+   `echo` and `string.inspect` (type descriptors, done), the `test/language`
+   suite on native, a `gleam_stdlib` with native externals.
 3. Performance: Perceus reuse, borrow inference, unboxed Int/Float, inlining,
    bignum promotion.
 4. DWARF debug info, cross-compilation (target triples), wasm.

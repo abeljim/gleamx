@@ -800,10 +800,10 @@ pub fn main(x: String) -> String {
 }
 
 #[test]
-fn bit_array_pattern_unsupported() {
+fn utf_codepoint_bit_array_pattern_unsupported() {
     assert_unsupported(
-        r#"pub fn main(x) { case x { <<a>> -> a  _ -> 0 } }"#,
-        "bit array",
+        r#"pub fn main(x) { case x { <<a:utf8_codepoint>> -> a  _ -> panic } }"#,
+        "UTF codepoint segments",
         "case",
     );
 }
@@ -938,8 +938,12 @@ pub fn main(x: Result(Int, Nil)) -> String {
 }
 
 #[test]
-fn bit_array_unsupported() {
-    assert_unsupported("pub fn main() { <<1, 2>> }", "bit arrays", "<<1, 2>>");
+fn bit_array_big_int_with_dynamic_size_unsupported() {
+    assert_unsupported(
+        "pub fn main(n) { <<100_000_000_000_000_000_000:size(n)>> }",
+        "Int literals outside",
+        "100_000",
+    );
 }
 
 #[test]
@@ -986,8 +990,12 @@ pub fn main() {
 }
 
 #[test]
-fn bit_array_constant_unsupported() {
-    assert_unsupported("pub const x = <<1>>", "bit arrays", "<<1>>");
+fn invalid_bit_array_constant_unsupported() {
+    assert_unsupported(
+        "pub const x = <<<<1>>:bits-size(16)>>",
+        "constant bit arrays with invalid segments",
+        "<<<<1>>",
+    );
 }
 
 // --- Externals -----------------------------------------------------------

@@ -22,7 +22,8 @@ use crate::ast::{
     TypedExpr,
 };
 use crate::exhaustiveness::{
-    Body, BoundValue, CompiledCase, Decision, FallbackCheck, RuntimeCheck, Variable,
+    Body, BoundValue, CompiledCase, Decision, FallbackCheck, ReadAction, ReadType, RuntimeCheck,
+    Variable,
 };
 use crate::native::nir::{
     Expr, JoinId, ObjectLayout, PanicKind, PrimOp, Repr, Stmt, SwitchOn, Var,
@@ -49,7 +50,36 @@ enum PathValue {
     },
 }
 
-type Paths = im::HashMap<usize, PathValue>;
+/// The decision variables on the current path, and the bit array segments
+/// read on it (by bit array decision variable and read), so a segment
+/// is read once.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Paths {
+    values: im::HashMap<usize, PathValue>,
+    segments: im::HashMap<(usize, ReadAction), Var>,
+}
+
+impl Paths {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&self, id: &usize) -> Option<&PathValue> {
+        self.values.get(id)
+    }
+
+    fn insert(&mut self, id: usize, value: PathValue) -> Option<PathValue> {
+        self.values.insert(id, value)
+    }
+
+    pub(super) fn segment(&self, bit_array: usize, read: &ReadAction) -> Option<Var> {
+        self.segments.get(&(bit_array, read.clone())).copied()
+    }
+
+    pub(super) fn insert_segment(&mut self, bit_array: usize, read: ReadAction, var: Var) {
+        let _ = self.segments.insert((bit_array, read), var);
+    }
+}
 
 /// Where a clause body is lowered.
 #[derive(Clone, Debug)]
@@ -117,7 +147,10 @@ fn bound_names(lowerer: &Lowerer<'_>, body: &Body) -> Vec<(EcoString, Repr)> {
             BoundValue::Variable(variable) => lowerer.repr(&variable.type_),
             BoundValue::LiteralInt(_) => Repr::Immediate,
             BoundValue::LiteralString(_) | BoundValue::LiteralFloat(_) => Repr::Boxed,
-            BoundValue::BitArraySlice { .. } => Repr::Any,
+            BoundValue::BitArraySlice { read_action, .. } => match read_action.type_ {
+                ReadType::Int | ReadType::UtfCodepoint => Repr::Immediate,
+                ReadType::Float | ReadType::BitArray | ReadType::String => Repr::Boxed,
+            },
         };
         let _ = names.insert(name.clone(), repr);
     }
@@ -387,10 +420,13 @@ impl<'a> Lowerer<'a> {
                 let value = value.replace("_", "").parse().expect("float literal");
                 Ok(self.let_(Expr::Float(value), Repr::Boxed))
             }
-            BoundValue::BitArraySlice { .. } => Err(Error::Unsupported {
-                feature: "bit array patterns".into(),
-                location,
-            }),
+            BoundValue::BitArraySlice {
+                bit_array,
+                read_action,
+            } => {
+                let bits = self.materialize(paths, bit_array.id);
+                self.read_segment(paths, bits, bit_array.id, read_action, location)
+            }
         }
     }
 
@@ -447,8 +483,8 @@ impl<'a> Lowerer<'a> {
                 let _ = paths.insert(rest.id, value);
                 return Ok(());
             }
-            RuntimeCheck::BitArray { .. } => return Err(unsupported_bit_array(location)),
-            RuntimeCheck::Int { .. }
+            RuntimeCheck::BitArray { .. }
+            | RuntimeCheck::Int { .. }
             | RuntimeCheck::Float { .. }
             | RuntimeCheck::String { .. }
             | RuntimeCheck::EmptyList => vec![],
@@ -492,7 +528,10 @@ impl<'a> Lowerer<'a> {
                 self.record_check(&mut paths, variable, first, location)?;
                 self.decision(tree, paths, first_decision)
             }
-            RuntimeCheck::BitArray { .. } => Err(unsupported_bit_array(location)),
+            RuntimeCheck::BitArray { .. } => {
+                let bits = self.materialize(&mut paths, variable.id);
+                self.bit_array_checks(tree, paths, bits, variable.id, choices, fallback)
+            }
 
             RuntimeCheck::Variant { .. }
             | RuntimeCheck::EmptyList
@@ -621,6 +660,34 @@ impl<'a> Lowerer<'a> {
         let otherwise = self.branch(|this| {
             this.literal_checks(tree, paths.clone(), variable, value, rest, fallback)
         })?;
+        Ok(self.finish(Stmt::If {
+            condition,
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+        }))
+    }
+
+    /// `if test1 { .. } else if test2 { .. } else ..` for the bit array
+    /// tests on `bits` (decision variable `id`).
+    fn bit_array_checks(
+        &mut self,
+        tree: &mut Tree<'_>,
+        mut paths: Paths,
+        bits: Var,
+        id: usize,
+        choices: &[(RuntimeCheck, Decision)],
+        fallback: &Decision,
+    ) -> Result<Stmt> {
+        let Some(((check, decision), rest)) = choices.split_first() else {
+            return self.decision(tree, paths, fallback);
+        };
+        let RuntimeCheck::BitArray { test } = check else {
+            unreachable!("mixed checks in a switch")
+        };
+        let condition = self.bit_array_test(&mut paths, bits, id, test, tree.location)?;
+        let then = self.branch(|this| this.decision(tree, paths.clone(), decision))?;
+        let otherwise = self
+            .branch(|this| this.bit_array_checks(tree, paths.clone(), bits, id, rest, fallback))?;
         Ok(self.finish(Stmt::If {
             condition,
             then: Box::new(then),
@@ -815,11 +882,4 @@ fn guard_operands(guard: &TypedClauseGuard) -> (&TypedClauseGuard, &TypedClauseG
 
 fn clause(clauses: &[TypedClause], index: usize) -> &TypedClause {
     clauses.get(index).expect("clause index")
-}
-
-fn unsupported_bit_array(location: SrcSpan) -> Error {
-    Error::Unsupported {
-        feature: "bit array patterns".into(),
-        location,
-    }
 }

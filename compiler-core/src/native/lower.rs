@@ -5,8 +5,10 @@
 //! - `expr`: expressions, statements, calls and anonymous functions.
 //! - `case`: `case`, `let` and `let assert` decision trees, and guards.
 //! - `constant`: module constants and constant expressions.
+//! - `bit_array`: bit array expressions, constants and patterns.
 //! - `descriptor`: type descriptors, for `echo` and `string.inspect`.
 
+mod bit_array;
 mod builder;
 mod case;
 mod constant;

@@ -435,6 +435,56 @@ fn bit_arrays_compiled() {
     );
 }
 
+/// Bit arrays built and sliced in Gleam, including unaligned slices and a
+/// slice that is a view of a larger bit array. Expected output from
+/// `gleam run --target erlang`.
+const GLEAM_BITS: &str = r#"pub fn main() {
+  echo <<104, 105, 33>>
+  echo <<1:3>>
+  let assert <<_:1, rest:bits>> = <<104, 105, 33>>
+  echo rest
+  let big = <<0:size(800), 104, 105, 255>>
+  let assert <<_:size(800), tail:bits>> = big
+  echo tail
+  let assert <<_:size(795), view:bits>> = big
+  echo view
+  echo [rest, view]
+}
+"#;
+
+const GLEAM_BITS_ECHOES: &[(u32, Option<&str>, &str)] = &[
+    (2, None, "\"hi!\""),
+    (3, None, "<<1:size(3)>>"),
+    (5, None, "<<208, 210, 33:size(7)>>"),
+    (8, None, "<<104, 105, 255>>"),
+    (10, None, "<<3, 67, 79, 31:size(5)>>"),
+    (
+        11,
+        None,
+        "[<<208, 210, 33:size(7)>>, <<3, 67, 79, 31:size(5)>>]",
+    ),
+];
+
+#[test]
+fn gleam_bit_arrays_interpreted() {
+    let modules = compile_modules(&[("my/bits", GLEAM_BITS)]);
+    assert_eq!(
+        interpret(&modules, "my/bits"),
+        Ok(echoes("my/bits", GLEAM_BITS_ECHOES))
+    );
+}
+
+#[test]
+fn gleam_bit_arrays_compiled() {
+    let modules = compile_modules(&[("my/bits", GLEAM_BITS)]);
+    check_compiled(
+        "inspect-gleam-bit-arrays",
+        &modules,
+        "my/bits",
+        &echoes("my/bits", GLEAM_BITS_ECHOES),
+    );
+}
+
 #[test]
 fn floats_like_erlang() {
     // What Erlang's `float_to_list(X, [short])` gives.

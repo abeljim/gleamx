@@ -4,6 +4,7 @@
 //! `rc` inserts reference counting, `llvm` writes bitcode, and `runtime`
 //! holds the C runtime the program is linked with.
 
+pub mod bits;
 pub mod interp;
 pub mod llvm;
 pub mod lower;

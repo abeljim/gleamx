@@ -1,0 +1,22 @@
+---
+source: compiler-core/src/native/tests/bit_array.rs
+expression: "\npub const data = <<1, 2:size(16), \"Gleam\":utf8, 4.2:float, <<<<1, 2, 3>>:bits, 1024>>:bits>>\n\npub fn main() {\n  data\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub const data = <<1, 2:size(16), "Gleam":utf8, 4.2:float, <<<<1, 2, 3>>:bits, 1024>>:bits>>
+
+pub fn main() {
+  data
+}
+
+
+----- NIR
+module my/mod
+const "my/mod.data" = <<1, 0, 2, 71, 108, 101, 97, 109, 64, 16, 204, 204, 204, 204, 204, 205, 1, 2, 3, 0>>
+
+fn "my/mod.main"() {
+  let v0* = bits[<<1, 0, 2, 71, 108, 101, 97, 109, 64, 16, 204, 204, 204, 204, 204, 205, 1, 2, 3, 0>>]
+  return v0*
+}

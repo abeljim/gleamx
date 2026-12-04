@@ -53,6 +53,7 @@ pub(crate) const KIND_FIELDS: u64 = 0;
 pub(crate) const KIND_CLOSURE: u64 = 1;
 pub(crate) const KIND_FLOAT: u64 = 2;
 pub(crate) const KIND_STRING: u64 = 3;
+pub(crate) const KIND_BITS: u64 = 4;
 
 /// The header of an object, as the little-endian `i64` it is stored as.
 pub(crate) fn header_word(rc: u32, tag: u32, kind: u64, count: usize) -> u64 {
@@ -623,6 +624,7 @@ impl<'m> State<'m> {
                 }
                 self.local_constant_word(b, symbol)
             }
+            nir::ConstantValue::BitArray { bytes, size } => self.bits_constant(b, bytes, *size),
         }
     }
 

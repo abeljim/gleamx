@@ -2,6 +2,7 @@
 //! the C runtime (see "Type descriptors" in the design document).
 
 use super::{Data, Heap, HeapError, Word};
+use crate::native::bits::Bits;
 use crate::native::nir::{CustomTypeDesc, Symbol, TypeDesc};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -252,6 +253,10 @@ impl<'a> Inspector<'a> {
         match &object.data {
             Data::Float(x) => self.out.push_str(&format_float(*x)),
             Data::String(string) => self.string(string),
+            Data::Bits(_) => {
+                let bits = heap.read_bits(word)?;
+                self.bit_array(&bits);
+            }
             // A closure does not record its arity.
             Data::Closure { .. } => self.function(None),
             Data::Fields(_) if self.is_list(word)? => self.list(word, &UNKNOWN, &None)?,
@@ -266,6 +271,35 @@ impl<'a> Inspector<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A bit array: a quoted string when it is whole bytes of valid UTF-8,
+    /// like Erlang's `echo`, otherwise `<<1, 2, 3:size(2)>>`.
+    fn bit_array(&mut self, bits: &Bits) {
+        let whole = (bits.len() / 8) as usize;
+        let trailing = (bits.len() % 8) as u32;
+        let bytes = bits.bytes();
+        if trailing == 0
+            && let Ok(string) = std::str::from_utf8(bytes.get(..whole).unwrap_or_default())
+        {
+            self.string(string);
+            return;
+        }
+        self.out.push_str("<<");
+        for (i, byte) in bytes.iter().take(whole).enumerate() {
+            if i > 0 {
+                self.out.push_str(", ");
+            }
+            let _ = write!(self.out, "{byte}");
+        }
+        if trailing != 0 {
+            if whole > 0 {
+                self.out.push_str(", ");
+            }
+            let last = bytes.get(whole).copied().unwrap_or(0);
+            let _ = write!(self.out, "{}:size({trailing})", last >> (8 - trailing));
+        }
+        self.out.push_str(">>");
     }
 
     /// A quoted string with Erlang's `echo` escapes.

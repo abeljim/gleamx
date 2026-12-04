@@ -435,10 +435,7 @@ impl Lowerer<'_> {
                 expression: None, ..
             } => unreachable!("echo without an expression outside of a pipeline"),
 
-            TypedExpr::BitArray { location, .. } => Err(Error::Unsupported {
-                feature: "bit arrays".into(),
-                location: *location,
-            }),
+            TypedExpr::BitArray { segments, .. } => self.bit_array(segments),
 
             TypedExpr::RecordUpdate {
                 location,

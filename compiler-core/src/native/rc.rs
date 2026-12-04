@@ -304,6 +304,7 @@ impl Operands {
             }
             Expr::Field { object, .. } => Operands::Borrowed(vec![*object]),
             Expr::Inspect { value, .. } => Operands::Borrowed(vec![*value]),
+            Expr::BitArray(op) => Operands::Borrowed(op.operands()),
         }
     }
 

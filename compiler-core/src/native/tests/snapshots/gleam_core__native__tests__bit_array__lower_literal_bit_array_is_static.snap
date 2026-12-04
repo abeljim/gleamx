@@ -1,0 +1,19 @@
+---
+source: compiler-core/src/native/tests/bit_array.rs
+expression: "\npub fn main() {\n  <<1, 2:4, \"abc\":utf8, 1.5:float-32, <<3>>:bits, -1:size(12)-little>>\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub fn main() {
+  <<1, 2:4, "abc":utf8, 1.5:float-32, <<3>>:bits, -1:size(12)-little>>
+}
+
+
+----- NIR
+module my/mod
+
+fn "my/mod.main"() {
+  let v0* = bits[<<1, 38, 22, 38, 51, 252, 0, 0, 0, 63, 255>>]
+  return v0*
+}

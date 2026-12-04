@@ -4825,6 +4825,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         pattern: &TypedPattern,
     ) -> (CompileCaseResult, Result<(), Error>) {
         let mut case = exhaustiveness::CaseToCompile::new(&[subject]);
+        case.set_native_endianness(self.native_endianness());
         case.add_pattern(pattern);
         let output = case.compile(self.environment);
 
@@ -4841,6 +4842,17 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         (output, result)
     }
 
+    /// The endianness of `native` bit array segments on the target: the
+    /// native target is little endian. Erlang uses the machine's at runtime
+    /// and JavaScript big endian; for them it only matters to the analysis of
+    /// patterns, which keeps treating it as big endian.
+    fn native_endianness(&self) -> crate::ast::Endianness {
+        match self.environment.target {
+            Target::Native => crate::ast::Endianness::Little,
+            Target::Erlang | Target::JavaScript => crate::ast::Endianness::Big,
+        }
+    }
+
     fn check_case_exhaustiveness(
         &mut self,
         location: SrcSpan,
@@ -4848,6 +4860,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         clauses: &[TypedClause],
     ) -> CompiledCase {
         let mut case = exhaustiveness::CaseToCompile::new(subject_types);
+        case.set_native_endianness(self.native_endianness());
         clauses.iter().for_each(|clause| case.add_clause(clause));
         let result = case.compile(self.environment);
 

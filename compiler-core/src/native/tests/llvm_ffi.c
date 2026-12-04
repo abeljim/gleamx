@@ -72,3 +72,6 @@ gleam_value test_error_times_ten(gleam_value n) {
 
 /* The tag of any value. */
 gleam_value test_tag(gleam_value value) { return gleam_int(gleam_tag(value)); }
+
+/* The argument itself (a new reference): makes a UtfCodepoint of an Int. */
+gleam_value test_identity(gleam_value value) { return gleam_dup(value); }
