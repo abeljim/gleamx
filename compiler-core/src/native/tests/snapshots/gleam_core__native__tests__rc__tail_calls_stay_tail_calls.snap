@@ -1,0 +1,57 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.count\"(v0:n!, v1:keep*, v2:other*) {\n  switch int v0 {\n    0 ->\n      return v1\n    _ ->\n      let v3! = 1\n      let v4! = int_sub(v0, v3)\n      let v5* = #0(v4)\n      let v6! = v5.0 (fields/1)\n      let v7* = call \"t.count\"(v6, v1, v2)\n      return v7\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1000000\n  let v1! = 1\n  let v2* = #0(v1)\n  let v3* = #0(v1, v1)\n  let v4* = call \"t.count\"(v0, v2, v3)\n  return v4\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.count"(v0:n!, v1:keep*, v2:other*) {
+  switch int v0 {
+    0 ->
+      return v1
+    _ ->
+      let v3! = 1
+      let v4! = int_sub(v0, v3)
+      let v5* = #0(v4)
+      let v6! = v5.0 (fields/1)
+      let v7* = call "t.count"(v6, v1, v2)
+      return v7
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1000000
+  let v1! = 1
+  let v2* = #0(v1)
+  let v3* = #0(v1, v1)
+  let v4* = call "t.count"(v0, v2, v3)
+  return v4
+}
+----- AFTER RC
+module t
+
+fn "t.count"(v0:n!, v1:keep*, v2:other*) {
+  switch int v0:n! {
+    0 ->
+      drop v2:other*
+      return v1:keep*
+    _ ->
+      let v3! = 1
+      let v4! = int_sub(v0:n!, v3!)
+      let v5* = #0(v4!)
+      let v6! = v5*.0 (fields/1)
+      drop v5*
+      let v7* = call "t.count"(v6!, v1:keep*, v2:other*)
+      return v7*
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1000000
+  let v1! = 1
+  let v2* = #0(v1!)
+  let v3* = #0(v1!, v1!)
+  let v4* = call "t.count"(v0!, v2*, v3*)
+  return v4*
+}

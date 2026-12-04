@@ -1,0 +1,64 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.sum\"(v0:list) {\n  join j0(v1:xs, v2:acc!) {\n    switch tag v1 {\n      1 ->\n        let v3:head! = v1.0 (fields/2)\n        let v4:tail = v1.1 (fields/2)\n        let v5! = int_add(v2, v3)\n        jump j0(v4, v5)\n      _ ->\n        return v2\n    }\n  }\n  let v6! = 0\n  jump j0(v0, v6)\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2 = #0\n  let v3 = #1(v0, v2)\n  let v4 = #1(v1, v3)\n  let v5! = call \"t.sum\"(v4)\n  return v5\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.sum"(v0:list) {
+  join j0(v1:xs, v2:acc!) {
+    switch tag v1 {
+      1 ->
+        let v3:head! = v1.0 (fields/2)
+        let v4:tail = v1.1 (fields/2)
+        let v5! = int_add(v2, v3)
+        jump j0(v4, v5)
+      _ ->
+        return v2
+    }
+  }
+  let v6! = 0
+  jump j0(v0, v6)
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2 = #0
+  let v3 = #1(v0, v2)
+  let v4 = #1(v1, v3)
+  let v5! = call "t.sum"(v4)
+  return v5
+}
+----- AFTER RC
+module t
+
+fn "t.sum"(v0:list) {
+  join j0(v1:xs, v2:acc!) {
+    switch tag v1:xs {
+      1 ->
+        let v3:head! = v1:xs.0 (fields/2)
+        let v4:tail = v1:xs.1 (fields/2)
+        dup v4:tail
+        drop v1:xs
+        let v5! = int_add(v2:acc!, v3:head!)
+        jump j0(v4:tail, v5!)
+      _ ->
+        drop v1:xs
+        return v2:acc!
+    }
+  }
+  let v6! = 0
+  jump j0(v0:list, v6!)
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2 = #0
+  let v3 = #1(v0!, v2)
+  let v4 = #1(v1!, v3)
+  let v5! = call "t.sum"(v4)
+  return v5!
+}

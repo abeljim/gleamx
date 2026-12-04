@@ -4,11 +4,13 @@
 //! `rc` inserts reference counting, `llvm` writes bitcode, and `runtime`
 //! holds the C runtime the program is linked with.
 
+pub mod interp;
 pub mod llvm;
 pub mod lower;
 pub mod nir;
 pub mod rc;
 pub mod runtime;
+pub mod validate;
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +41,22 @@ pub enum Error {
 /// The NIR of a module, with reference counting.
 pub fn module_nir(config: &ModuleConfig<'_>) -> Result<nir::Module, Error> {
     let module = lower::module(config)?;
-    Ok(rc::module(module))
+    check(&module, validate::Phase::BeforeRc);
+    let module = rc::module(module);
+    check(&module, validate::Phase::AfterRc);
+    Ok(module)
+}
+
+/// In debug builds, panics if `module` is not valid NIR for `phase`.
+fn check(module: &nir::Module, phase: validate::Phase) {
+    if cfg!(debug_assertions)
+        && let Err(errors) = validate::module(module, phase)
+    {
+        panic!(
+            "invalid NIR ({phase:?}):\n{}\n\n{module}",
+            errors.join("\n")
+        );
+    }
 }
 
 /// The bitcode of a module.

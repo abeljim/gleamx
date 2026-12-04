@@ -1,0 +1,71 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.repeat\"(v0:s*, v1:n!) {\n  join j0(v2:i!, v3:acc) {\n    let v4! = 0\n    let v5! = int_gt(v2, v4)\n    if v5 {\n      let v6! = 1\n      let v7! = int_sub(v2, v6)\n      let v8 = #1(v0, v3)\n      jump j0(v7, v8)\n    } else {\n      let v9! = call_external \"string_length\"(v0)\n      let v10* = #0(v9, v3)\n      return v10\n    }\n  }\n  let v11 = #0\n  jump j0(v1, v11)\n}\n\nfn \"t.main\"() {\n  let v0* = \"ab\"\n  let v1* = call_external \"string_copy\"(v0)\n  let v2! = 3\n  let v3* = call \"t.repeat\"(v1, v2)\n  return v3\n}\n\nexternal string_length/1 from \"ffi.c\"\nexternal string_copy/1 from \"ffi.c\"\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.repeat"(v0:s*, v1:n!) {
+  join j0(v2:i!, v3:acc) {
+    let v4! = 0
+    let v5! = int_gt(v2, v4)
+    if v5 {
+      let v6! = 1
+      let v7! = int_sub(v2, v6)
+      let v8 = #1(v0, v3)
+      jump j0(v7, v8)
+    } else {
+      let v9! = call_external "string_length"(v0)
+      let v10* = #0(v9, v3)
+      return v10
+    }
+  }
+  let v11 = #0
+  jump j0(v1, v11)
+}
+
+fn "t.main"() {
+  let v0* = "ab"
+  let v1* = call_external "string_copy"(v0)
+  let v2! = 3
+  let v3* = call "t.repeat"(v1, v2)
+  return v3
+}
+
+external string_length/1 from "ffi.c"
+external string_copy/1 from "ffi.c"
+----- AFTER RC
+module t
+external string_length/1 from "ffi.c"
+external string_copy/1 from "ffi.c"
+
+fn "t.repeat"(v0:s*, v1:n!) {
+  join j0(v2:i!, v3:acc) {
+    let v4! = 0
+    let v5! = int_gt(v2:i!, v4!)
+    if v5! {
+      let v6! = 1
+      let v7! = int_sub(v2:i!, v6!)
+      dup v0:s*
+      let v8 = #1(v0:s*, v3:acc)
+      jump j0(v7!, v8)
+    } else {
+      let v9! = call_external "string_length"(v0:s*)
+      drop v0:s*
+      let v10* = #0(v9!, v3:acc)
+      return v10*
+    }
+  }
+  let v11 = #0
+  jump j0(v1:n!, v11)
+}
+
+fn "t.main"() {
+  let v0* = "ab"
+  let v1* = call_external "string_copy"(v0*)
+  drop v0*
+  let v2! = 3
+  let v3* = call "t.repeat"(v1*, v2!)
+  return v3*
+}

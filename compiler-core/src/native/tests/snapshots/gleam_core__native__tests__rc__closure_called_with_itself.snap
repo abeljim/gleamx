@@ -1,0 +1,39 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.const$1\"(v0:closure*, v1:x) {\n  let v2:captured = v0.0 (closure/1)\n  return v2\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0)\n  let v2* = closure \"t.const$1\"[v1]\n  let v3 = call_closure v2(v2)\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.const$1"(v0:closure*, v1:x) {
+  let v2:captured = v0.0 (closure/1)
+  return v2
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2* = closure "t.const$1"[v1]
+  let v3 = call_closure v2(v2)
+  return v3
+}
+----- AFTER RC
+module t
+
+fn "t.const$1"(v0:closure*, v1:x) {
+  drop v1:x
+  let v2:captured = v0:closure*.0 (closure/1)
+  dup v2:captured
+  drop v0:closure*
+  return v2:captured
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!)
+  let v2* = closure "t.const$1"[v1*]
+  dup v2*
+  let v3 = call_closure v2*(v2*)
+  return v3
+}

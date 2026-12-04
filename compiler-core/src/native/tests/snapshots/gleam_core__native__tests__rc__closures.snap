@@ -1,0 +1,71 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.pair_with$1\"(v0:closure*, v1:x) {\n  let v2:captured = v0.0 (closure/1)\n  let v3* = #0(v1, v2)\n  return v3\n}\n\nfn \"t.apply\"(v0:f*, v1:x) {\n  let v2 = call_closure v0(v1)\n  return v2\n}\n\nfn \"t.id\"(v0:x) {\n  return v0\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0)\n  let v2* = closure \"t.pair_with$1\"[v1]\n  let v3! = 2\n  let v4* = call_closure v2(v3)\n  let v5! = 3\n  let v6* = call \"t.apply\"(v2, v5)\n  let v7* = fn \"t.id\"/1\n  let v8* = call_closure v7(v6)\n  let v9* = #0(v4, v8, v1)\n  return v9\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.pair_with$1"(v0:closure*, v1:x) {
+  let v2:captured = v0.0 (closure/1)
+  let v3* = #0(v1, v2)
+  return v3
+}
+
+fn "t.apply"(v0:f*, v1:x) {
+  let v2 = call_closure v0(v1)
+  return v2
+}
+
+fn "t.id"(v0:x) {
+  return v0
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2* = closure "t.pair_with$1"[v1]
+  let v3! = 2
+  let v4* = call_closure v2(v3)
+  let v5! = 3
+  let v6* = call "t.apply"(v2, v5)
+  let v7* = fn "t.id"/1
+  let v8* = call_closure v7(v6)
+  let v9* = #0(v4, v8, v1)
+  return v9
+}
+----- AFTER RC
+module t
+
+fn "t.pair_with$1"(v0:closure*, v1:x) {
+  let v2:captured = v0:closure*.0 (closure/1)
+  dup v2:captured
+  drop v0:closure*
+  let v3* = #0(v1:x, v2:captured)
+  return v3*
+}
+
+fn "t.apply"(v0:f*, v1:x) {
+  let v2 = call_closure v0:f*(v1:x)
+  return v2
+}
+
+fn "t.id"(v0:x) {
+  return v0:x
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!)
+  dup v1*
+  let v2* = closure "t.pair_with$1"[v1*]
+  let v3! = 2
+  dup v2*
+  let v4* = call_closure v2*(v3!)
+  let v5! = 3
+  let v6* = call "t.apply"(v2*, v5!)
+  let v7* = fn "t.id"/1
+  let v8* = call_closure v7*(v6*)
+  let v9* = #0(v4*, v8*, v1*)
+  return v9*
+}

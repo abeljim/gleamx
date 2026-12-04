@@ -1,0 +1,44 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.f\"(v0:x*) {\n  let v1:y* = v0\n  let v2* = #0(v0, v1)\n  let v3:z* = v2\n  let v4:unused* = v3\n  return v2\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0)\n  let v2* = call \"t.f\"(v1)\n  let v3* = v2\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.f"(v0:x*) {
+  let v1:y* = v0
+  let v2* = #0(v0, v1)
+  let v3:z* = v2
+  let v4:unused* = v3
+  return v2
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2* = call "t.f"(v1)
+  let v3* = v2
+  return v3
+}
+----- AFTER RC
+module t
+
+fn "t.f"(v0:x*) {
+  dup v0:x*
+  let v1:y* = v0:x*
+  let v2* = #0(v0:x*, v1:y*)
+  dup v2*
+  let v3:z* = v2*
+  let v4:unused* = v3:z*
+  drop v4:unused*
+  return v2*
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!)
+  let v2* = call "t.f"(v1*)
+  let v3* = v2*
+  return v3*
+}

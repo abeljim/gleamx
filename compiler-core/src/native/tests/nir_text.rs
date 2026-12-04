@@ -1,0 +1,621 @@
+//! A parser for the NIR printer's output, so tests can write NIR as text.
+//! `parse(&module.to_string()) == module` for modules whose variables all
+//! appear in the code and whose functions are on line 1.
+
+use crate::native::nir::{
+    Constant, ConstantValue, Expr, External, Function, JoinId, Linkage, Module, ObjectLayout,
+    PanicKind, PrimOp, Repr, Stmt, SwitchOn, Var, VarInfo,
+};
+use ecow::EcoString;
+
+const PRIM_OPS: [PrimOp; 25] = [
+    PrimOp::IntAdd,
+    PrimOp::IntSub,
+    PrimOp::IntMul,
+    PrimOp::IntDiv,
+    PrimOp::IntRem,
+    PrimOp::IntNegate,
+    PrimOp::IntLt,
+    PrimOp::IntLtEq,
+    PrimOp::IntGt,
+    PrimOp::IntGtEq,
+    PrimOp::FloatAdd,
+    PrimOp::FloatSub,
+    PrimOp::FloatMul,
+    PrimOp::FloatDiv,
+    PrimOp::FloatNegate,
+    PrimOp::FloatLt,
+    PrimOp::FloatLtEq,
+    PrimOp::FloatGt,
+    PrimOp::FloatGtEq,
+    PrimOp::BoolNot,
+    PrimOp::EqImmediate,
+    PrimOp::EqFloat,
+    PrimOp::EqString,
+    PrimOp::Eq,
+    PrimOp::StringConcat,
+];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Token {
+    Word(String),
+    Var(u32, Option<EcoString>, Repr),
+    Number(String),
+    String(EcoString),
+    Punct(&'static str),
+}
+
+fn tokenize(text: &str) -> Vec<Token> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = vec![];
+    let mut i = 0;
+    let word_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '"' {
+            let mut string = String::new();
+            i += 1;
+            while chars[i] != '"' {
+                if chars[i] == '\\' {
+                    i += 1;
+                    string.push(match chars[i] {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        '0' => '\0',
+                        other => other,
+                    });
+                } else {
+                    string.push(chars[i]);
+                }
+                i += 1;
+            }
+            i += 1;
+            tokens.push(Token::String(string.into()));
+        } else if c == '-' && chars.get(i + 1) == Some(&'>') {
+            tokens.push(Token::Punct("->"));
+            i += 2;
+        } else if c.is_ascii_digit() || (c == '-' && chars[i + 1].is_ascii_alphanumeric()) {
+            let start = i;
+            i += 1;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric()
+                    || (chars[i] == '.' && chars[i + 1].is_ascii_digit())
+                    || ((chars[i] == '-' || chars[i] == '+') && chars[i - 1] == 'e'))
+            {
+                i += 1;
+            }
+            tokens.push(Token::Number(chars[start..i].iter().collect()));
+        } else if word_char(c) {
+            let start = i;
+            while i < chars.len() && word_char(chars[i]) {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let is_var = word.len() > 1
+                && word.starts_with('v')
+                && word[1..].chars().all(|c| c.is_ascii_digit());
+            if !is_var {
+                tokens.push(Token::Word(word));
+                continue;
+            }
+            let index = word[1..].parse().expect("variable index");
+            let mut name = None;
+            if chars.get(i) == Some(&':') {
+                let start = i + 1;
+                i += 1;
+                while i < chars.len() && word_char(chars[i]) {
+                    i += 1;
+                }
+                name = Some(chars[start..i].iter().collect::<String>().into());
+            }
+            let repr = match chars.get(i) {
+                Some('!') => Repr::Immediate,
+                Some('*') => Repr::Boxed,
+                _ => Repr::Any,
+            };
+            if repr != Repr::Any {
+                i += 1;
+            }
+            tokens.push(Token::Var(index, name, repr));
+        } else {
+            let punct = match c {
+                '(' => "(",
+                ')' => ")",
+                '[' => "[",
+                ']' => "]",
+                '{' => "{",
+                '}' => "}",
+                ',' => ",",
+                '=' => "=",
+                '/' => "/",
+                '.' => ".",
+                '#' => "#",
+                _ => panic!("unexpected character {c:?}"),
+            };
+            tokens.push(Token::Punct(punct));
+            i += 1;
+        }
+    }
+    tokens
+}
+
+pub fn parse(text: &str) -> Module {
+    let mut parser = Parser {
+        tokens: tokenize(text),
+        position: 0,
+        vars: vec![],
+    };
+    parser.module()
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    position: usize,
+    /// The variables of the function being parsed.
+    vars: Vec<Option<VarInfo>>,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.position)
+    }
+
+    fn next(&mut self) -> Token {
+        let token = self.tokens.get(self.position).cloned();
+        self.position += 1;
+        token.unwrap_or_else(|| panic!("unexpected end of input"))
+    }
+
+    fn fail(&self, expected: &str) -> ! {
+        let context: Vec<_> = self.tokens[self.position.saturating_sub(3)..]
+            .iter()
+            .take(8)
+            .collect();
+        panic!(
+            "expected {expected} at token {}: {context:?}",
+            self.position
+        )
+    }
+
+    fn at_word(&self, word: &str) -> bool {
+        matches!(self.peek(), Some(Token::Word(w)) if w == word)
+    }
+
+    fn at_punct(&self, punct: &str) -> bool {
+        matches!(self.peek(), Some(Token::Punct(p)) if *p == punct)
+    }
+
+    fn word(&mut self) -> String {
+        match self.next() {
+            Token::Word(word) => word,
+            _ => {
+                self.position -= 1;
+                self.fail("a word")
+            }
+        }
+    }
+
+    fn expect_word(&mut self, word: &str) {
+        if !self.at_word(word) {
+            self.fail(word);
+        }
+        self.position += 1;
+    }
+
+    fn expect(&mut self, punct: &str) {
+        if !self.at_punct(punct) {
+            self.fail(punct);
+        }
+        self.position += 1;
+    }
+
+    fn string(&mut self) -> EcoString {
+        match self.next() {
+            Token::String(string) => string,
+            _ => {
+                self.position -= 1;
+                self.fail("a string")
+            }
+        }
+    }
+
+    fn number(&mut self) -> String {
+        match self.next() {
+            Token::Number(number) => number,
+            _ => {
+                self.position -= 1;
+                self.fail("a number")
+            }
+        }
+    }
+
+    fn int<T: std::str::FromStr>(&mut self) -> T {
+        let number = self.number();
+        number
+            .parse()
+            .unwrap_or_else(|_| panic!("bad integer {number}"))
+    }
+
+    fn module(&mut self) -> Module {
+        self.expect_word("module");
+        let mut name = self.word();
+        while self.at_punct("/") {
+            self.position += 1;
+            name.push('/');
+            name.push_str(&self.word());
+        }
+        let mut module = Module {
+            name: name.into(),
+            functions: vec![],
+            constants: vec![],
+            externals: vec![],
+        };
+        while self.peek().is_some() {
+            if self.at_word("external") {
+                self.position += 1;
+                let symbol = self.word().into();
+                self.expect("/");
+                let arity = self.int();
+                self.expect_word("from");
+                let file = self.string();
+                module.externals.push(External {
+                    symbol,
+                    arity,
+                    file,
+                });
+                continue;
+            }
+            let linkage = if self.at_word("private") {
+                self.position += 1;
+                Linkage::Private
+            } else {
+                Linkage::Public
+            };
+            if self.at_word("const") {
+                self.position += 1;
+                let symbol = self.string();
+                self.expect("=");
+                let value = self.constant_value();
+                module.constants.push(Constant {
+                    symbol,
+                    linkage,
+                    value,
+                });
+            } else {
+                module.functions.push(self.function(linkage));
+            }
+        }
+        module
+    }
+
+    fn constant_value(&mut self) -> ConstantValue {
+        match self.next() {
+            Token::Number(number) => match number.parse() {
+                Ok(int) => ConstantValue::Int(int),
+                Err(_) => ConstantValue::Float(number.parse().expect("float")),
+            },
+            Token::String(string) => ConstantValue::String(string),
+            Token::Punct("#") => {
+                let tag = self.int();
+                if !self.at_punct("(") {
+                    return ConstantValue::Nullary { tag };
+                }
+                self.position += 1;
+                let mut fields = vec![];
+                while !self.at_punct(")") {
+                    if !fields.is_empty() {
+                        self.expect(",");
+                    }
+                    fields.push(self.constant_value());
+                }
+                self.position += 1;
+                ConstantValue::Object { tag, fields }
+            }
+            Token::Word(word) if word == "fn" => {
+                let symbol = self.string();
+                self.expect("/");
+                let arity = self.int();
+                ConstantValue::FunctionRef { symbol, arity }
+            }
+            Token::Word(word) if word == "const" => ConstantValue::ConstantRef(self.string()),
+            _ => {
+                self.position -= 1;
+                self.fail("a constant")
+            }
+        }
+    }
+
+    fn function(&mut self, linkage: Linkage) -> Function {
+        self.vars = vec![];
+        self.expect_word("fn");
+        let symbol = self.string();
+        self.expect("(");
+        let params = self.vars_until(")");
+        self.expect("{");
+        let body = self.stmt();
+        self.expect("}");
+        let vars = std::mem::take(&mut self.vars)
+            .into_iter()
+            .map(|info| {
+                info.unwrap_or(VarInfo {
+                    name: None,
+                    repr: Repr::Any,
+                })
+            })
+            .collect();
+        Function {
+            symbol,
+            linkage,
+            params,
+            vars,
+            body,
+            line: 1,
+        }
+    }
+
+    fn var(&mut self) -> Var {
+        match self.next() {
+            Token::Var(index, name, repr) => {
+                let slot = index as usize;
+                if self.vars.len() <= slot {
+                    self.vars.resize(slot + 1, None);
+                }
+                // Hand-written NIR may give the name and repr only once.
+                let info = self.vars[slot].get_or_insert(VarInfo {
+                    name: None,
+                    repr: Repr::Any,
+                });
+                if info.name.is_none() {
+                    info.name = name;
+                }
+                if info.repr == Repr::Any {
+                    info.repr = repr;
+                }
+                Var(index)
+            }
+            _ => {
+                self.position -= 1;
+                self.fail("a variable")
+            }
+        }
+    }
+
+    /// Comma separated variables, then `close`.
+    fn vars_until(&mut self, close: &str) -> Vec<Var> {
+        let mut vars = vec![];
+        while !self.at_punct(close) {
+            if !vars.is_empty() {
+                self.expect(",");
+            }
+            vars.push(self.var());
+        }
+        self.position += 1;
+        vars
+    }
+
+    fn join_id(&mut self) -> JoinId {
+        let word = self.word();
+        match word.strip_prefix('j').and_then(|n| n.parse().ok()) {
+            Some(n) => JoinId(n),
+            None => panic!("bad join point {word}"),
+        }
+    }
+
+    fn stmt(&mut self) -> Stmt {
+        let keyword = self.word();
+        match keyword.as_str() {
+            "let" => {
+                let var = self.var();
+                self.expect("=");
+                let expr = self.expr();
+                let body = Box::new(self.stmt());
+                Stmt::Let { var, expr, body }
+            }
+            "return" => Stmt::Return(self.var()),
+            "switch" => {
+                let on = match self.word().as_str() {
+                    "tag" => SwitchOn::Tag,
+                    "int" => SwitchOn::Int,
+                    other => panic!("bad switch kind {other}"),
+                };
+                let value = self.var();
+                self.expect("{");
+                let mut cases = vec![];
+                while !self.at_word("_") {
+                    let key = self.int();
+                    self.expect("->");
+                    cases.push((key, self.stmt()));
+                }
+                self.position += 1;
+                self.expect("->");
+                let default = Box::new(self.stmt());
+                self.expect("}");
+                Stmt::Switch {
+                    value,
+                    on,
+                    cases,
+                    default,
+                }
+            }
+            "if" => {
+                let condition = self.var();
+                self.expect("{");
+                let then = Box::new(self.stmt());
+                self.expect("}");
+                self.expect_word("else");
+                self.expect("{");
+                let otherwise = Box::new(self.stmt());
+                self.expect("}");
+                Stmt::If {
+                    condition,
+                    then,
+                    otherwise,
+                }
+            }
+            "join" => {
+                let id = self.join_id();
+                self.expect("(");
+                let params = self.vars_until(")");
+                self.expect("{");
+                let body = Box::new(self.stmt());
+                self.expect("}");
+                let rest = Box::new(self.stmt());
+                Stmt::Join {
+                    id,
+                    params,
+                    body,
+                    rest,
+                }
+            }
+            "jump" => {
+                let id = self.join_id();
+                self.expect("(");
+                let args = self.vars_until(")");
+                Stmt::Jump { id, args }
+            }
+            "dup" => {
+                let var = self.var();
+                let body = Box::new(self.stmt());
+                Stmt::Dup { var, body }
+            }
+            "drop" => {
+                let var = self.var();
+                let body = Box::new(self.stmt());
+                Stmt::Drop { var, body }
+            }
+            "panic" | "todo" | "let_assert" | "assert" => {
+                let kind = match keyword.as_str() {
+                    "panic" => PanicKind::Panic,
+                    "todo" => PanicKind::Todo,
+                    "let_assert" => PanicKind::LetAssert,
+                    _ => PanicKind::Assert,
+                };
+                self.expect_word("in");
+                let function = self.word().into();
+                self.expect_word("line");
+                let line = self.int();
+                let message = if self.at_word("message") {
+                    self.position += 1;
+                    Some(self.var())
+                } else {
+                    None
+                };
+                Stmt::Panic {
+                    kind,
+                    message,
+                    function,
+                    line,
+                }
+            }
+            _ => {
+                self.position -= 1;
+                self.fail("a statement")
+            }
+        }
+    }
+
+    fn expr(&mut self) -> Expr {
+        if let Some(Token::Var(..)) = self.peek() {
+            let var = self.var();
+            if !self.at_punct(".") {
+                return Expr::Var(var);
+            }
+            self.position += 1;
+            let index = self.int();
+            self.expect("(");
+            let kind = self.word();
+            self.expect("/");
+            let count = self.int();
+            self.expect(")");
+            let layout = match kind.as_str() {
+                "fields" => ObjectLayout::Fields(count),
+                "closure" => ObjectLayout::Closure(count),
+                _ => panic!("bad layout {kind}"),
+            };
+            return Expr::Field {
+                object: var,
+                index,
+                layout,
+            };
+        }
+        match self.next() {
+            Token::Number(number) => match number.parse() {
+                Ok(int) => Expr::Int(int),
+                Err(_) => Expr::Float(number.parse().expect("float")),
+            },
+            Token::String(string) => Expr::String(string),
+            Token::Punct("#") => {
+                let tag = self.int();
+                if self.at_punct("(") {
+                    self.position += 1;
+                    Expr::Construct {
+                        tag,
+                        fields: self.vars_until(")"),
+                    }
+                } else {
+                    Expr::Nullary { tag }
+                }
+            }
+            Token::Word(word) => match word.as_str() {
+                "const" => Expr::Constant(self.string()),
+                "fn" => {
+                    let symbol = self.string();
+                    self.expect("/");
+                    let arity = self.int();
+                    Expr::FunctionRef { symbol, arity }
+                }
+                "call" => {
+                    let symbol = self.string();
+                    self.expect("(");
+                    Expr::Call {
+                        symbol,
+                        args: self.vars_until(")"),
+                    }
+                }
+                "call_closure" => {
+                    let closure = self.var();
+                    self.expect("(");
+                    Expr::CallClosure {
+                        closure,
+                        args: self.vars_until(")"),
+                    }
+                }
+                "call_external" => {
+                    let symbol = self.string();
+                    self.expect("(");
+                    Expr::CallExternal {
+                        symbol,
+                        args: self.vars_until(")"),
+                    }
+                }
+                "closure" => {
+                    let code = self.string();
+                    self.expect("[");
+                    Expr::MakeClosure {
+                        code,
+                        captures: self.vars_until("]"),
+                    }
+                }
+                name => {
+                    let op = PRIM_OPS
+                        .iter()
+                        .copied()
+                        .find(|op| op.name() == name)
+                        .unwrap_or_else(|| panic!("unknown expression {name}"));
+                    self.expect("(");
+                    Expr::Prim {
+                        op,
+                        args: self.vars_until(")"),
+                    }
+                }
+            },
+            _ => {
+                self.position -= 1;
+                self.fail("an expression")
+            }
+        }
+    }
+}

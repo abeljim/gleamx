@@ -1,0 +1,60 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+expression: "\nmodule t\n\nfn \"t.f\"(v0:x*, v1:c!) {\n  join j0(v2:unused, v3:n!) {\n    let v4* = #0(v3, v0)\n    return v4\n  }\n  join j1(v5:s*) {\n    jump j0(v5, v1)\n  }\n  if v1 {\n    let v6* = #0(v1)\n    jump j1(v6)\n  } else {\n    let v7! = 0\n    jump j0(v7, v7)\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0)\n  let v2! = #1\n  let v3* = call \"t.f\"(v1, v2)\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.f"(v0:x*, v1:c!) {
+  join j0(v2:unused, v3:n!) {
+    let v4* = #0(v3, v0)
+    return v4
+  }
+  join j1(v5:s*) {
+    jump j0(v5, v1)
+  }
+  if v1 {
+    let v6* = #0(v1)
+    jump j1(v6)
+  } else {
+    let v7! = 0
+    jump j0(v7, v7)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2! = #1
+  let v3* = call "t.f"(v1, v2)
+  return v3
+}
+----- AFTER RC
+module t
+
+fn "t.f"(v0:x*, v1:c!) {
+  join j0(v2:unused, v3:n!) {
+    drop v2:unused
+    let v4* = #0(v3:n!, v0:x*)
+    return v4*
+  }
+  join j1(v5:s*) {
+    jump j0(v5:s*, v1:c!)
+  }
+  if v1:c! {
+    let v6* = #0(v1:c!)
+    jump j1(v6*)
+  } else {
+    let v7! = 0
+    jump j0(v7!, v7!)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!)
+  let v2! = #1
+  let v3* = call "t.f"(v1*, v2!)
+  return v3*
+}
