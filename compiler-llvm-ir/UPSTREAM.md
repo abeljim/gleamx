@@ -323,8 +323,20 @@ reads and verifies, and both disassemble identically).
 
 ## Known reference bugs
 
-None open: every bug `oracle/llvm_check.sh` (LLVM 22.1.8) found is fixed in
-the reference and the Rust port (see "gleamx fixes"). `oracle/known_failures.txt`
+Every bug `oracle/llvm_check.sh` (LLVM 22.1.8) found is fixed in the
+reference and the Rust port (see "gleamx fixes"). Two bugs found by
+`tests/proptest_builder.rs` are still open; the port reproduces them and the
+property-test generator avoids them:
+
+- The TYPE block is written in interning order, so a named struct whose field
+  types are interned after it (`opaqueType`, then the field types, then
+  `namedTypeSetBody`) forward-references non-struct types: LLVM rejects the
+  bitcode with "Only named structs can be forward referenced". The text is
+  fine.
+- `Type.isSized` never removes a struct from its `visited` set, so a struct
+  that contains the same struct type twice (`{ {i8}, {i8} }`) is reported as
+  unsized, and `phi`/`openPhi` assert on that valid type. The port pins the
+  behaviour in `is_sized_visited_reports_revisits_as_unsized`. `oracle/known_failures.txt`
 lists only the two cases that are invalid IR by construction, kept to pin
 printing and encoding: `types_x86_amx` (only allowed in AMX intrinsics, which
 the builder does not define) and `constants_none` (a token-typed global).

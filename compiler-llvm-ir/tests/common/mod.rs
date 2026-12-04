@@ -79,14 +79,14 @@ pub fn text(b: &mut Builder) -> String {
     text
 }
 
-fn function(b: &mut Builder, name: &str, ret: Type, params: &[Type]) -> FunctionIndex {
+pub fn function(b: &mut Builder, name: &str, ret: Type, params: &[Type]) -> FunctionIndex {
     let ty = b.fn_type(ret, params, TypeFunctionKind::Normal);
     let name = b.strtab_string(name.as_bytes());
     b.add_function(ty, name, AddrSpace::DEFAULT)
 }
 
 /// Starts the body of `f` at a fresh `entry` block.
-fn body<'b>(b: &'b mut Builder, f: FunctionIndex) -> WipFunction<'b> {
+pub fn body<'b>(b: &'b mut Builder, f: FunctionIndex) -> WipFunction<'b> {
     let mut wip = WipFunction::init(
         b,
         WipFunctionInitOptions {
@@ -102,12 +102,12 @@ fn body<'b>(b: &'b mut Builder, f: FunctionIndex) -> WipFunction<'b> {
     wip
 }
 
-fn finish(mut wip: WipFunction<'_>) {
+pub fn finish(mut wip: WipFunction<'_>) {
     wip.finish();
     wip.deinit();
 }
 
-fn call(wip: &mut WipFunction<'_>, ty: Type, callee: Value, args: &[Value]) -> Value {
+pub fn call(wip: &mut WipFunction<'_>, ty: Type, callee: Value, args: &[Value]) -> Value {
     wip.call(
         FunctionInstructionCallKind::Normal,
         CallConv::DEFAULT,
@@ -120,7 +120,7 @@ fn call(wip: &mut WipFunction<'_>, ty: Type, callee: Value, args: &[Value]) -> V
 }
 
 /// A private constant nul-terminated string.
-fn c_string(b: &mut Builder, name: &str, text: &str) -> Value {
+pub fn c_string(b: &mut Builder, name: &str, text: &str) -> Value {
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(0);
     let string = b.string(&bytes);

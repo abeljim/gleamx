@@ -1878,8 +1878,8 @@ impl<'a> WipFunction<'a> {
 
         {
             let mut final_instruction_index = FunctionInstructionIndex(0);
-            for param_index in 0..params_len {
-                instructions.items[param_index] = final_instruction_index;
+            for param in instructions.items.iter_mut().take(params_len) {
+                *param = final_instruction_index;
                 final_instruction_index = FunctionInstructionIndex(final_instruction_index.0 + 1);
             }
             for (final_block, current_block) in blocks.iter_mut().zip(&self.blocks) {

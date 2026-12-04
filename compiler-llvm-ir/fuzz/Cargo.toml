@@ -1,0 +1,24 @@
+[package]
+name = "compiler-llvm-ir-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+num-bigint = "0.4"
+compiler-llvm-ir = { path = ".." }
+
+[[bin]]
+name = "builder"
+path = "fuzz_targets/builder.rs"
+test = false
+doc = false
+bench = false
+
+# Kept out of the repository's workspace: cargo-fuzz needs nightly and
+# sanitizer flags that the rest of the workspace doesn't build with.
+[workspace]

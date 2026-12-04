@@ -687,12 +687,12 @@ impl Builder {
                         }
                         TypeTag::Array | TypeTag::SmallArray => {
                             type_block.write_abbrev(&ModuleBlockTypeBlockArray {
-                                len: ty.aggregate_len(self) as u64,
+                                len: ty.aggregate_len_u64(self),
                                 child: ty.child_type(self),
                             })
                         }
                         TypeTag::Vector => type_block.write_abbrev(&ModuleBlockTypeBlockVector {
-                            len: ty.aggregate_len(self) as u64,
+                            len: ty.aggregate_len_u64(self),
                             child: ty.child_type(self),
                         }),
                         // gleamx fix: a scalable vector is VECTOR: [numelts, eltty, 1];
@@ -700,7 +700,7 @@ impl Builder {
                         TypeTag::ScalableVector => type_block.write_unabbrev(
                             ModuleBlockTypeBlockCode::Vector as u32,
                             &[
-                                ty.aggregate_len(self) as u64,
+                                ty.aggregate_len_u64(self),
                                 ty.child_type(self).0 as u64,
                                 1,
                             ],

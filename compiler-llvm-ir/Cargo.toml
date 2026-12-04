@@ -30,3 +30,13 @@ llvm-compile = ["dep:cc"]
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+# Random builder call sequences (tests/proptest_builder.rs). Without the
+# default `fork`/`timeout` features, which need processes (wasm32-wasip1).
+proptest = { version = "1", default-features = false, features = ["std"] }
+# Throughput of building, printing and writing bitcode for a large module
+# (benches/large_module.rs; BENCHMARKS.md).
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "large_module"
+harness = false
