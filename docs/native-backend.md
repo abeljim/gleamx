@@ -95,7 +95,7 @@ variable used exactly once by inserting `Dup` (rc + 1) and `Drop` (rc - 1,
 freeing at 0), placing a `Drop` as early as possible (right after the last use,
 or at the start of each branch the variable is not used in).
 
-Borrowing operations (`Prim`, `CallRuntime`, `CallExternal`, `Field`, `Switch`)
+Borrowing operations (`Prim`, `CallExternal`, `Field`, `Switch`, `If`, `Panic`)
 read their operands without consuming them. A `Field` result is borrowed from
 its object, so `rc` dups it.
 
