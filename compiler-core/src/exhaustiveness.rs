@@ -542,7 +542,8 @@ impl Pattern {
                         BitArrayTest::Size(_)
                         | BitArrayTest::CatchAllIsBytes { .. }
                         | BitArrayTest::ReadSizeIsNotNegative { .. }
-                        | BitArrayTest::SegmentIsFiniteFloat { .. } => None,
+                        | BitArrayTest::SegmentIsFiniteFloat { .. }
+                        | BitArrayTest::SegmentIsUtfCodepoint { .. } => None,
 
                         BitArrayTest::Match(MatchTest { value, read_action }) => {
                             value.is_impossible_segment(read_action)
@@ -931,6 +932,21 @@ pub enum BitArrayTest {
     SegmentIsFiniteFloat {
         read_action: ReadAction,
     },
+
+    /// This test checks that a valid encoded codepoint starts at the offset
+    /// of the given `UtfCodepoint` read action, like Erlang's `utf8`, `utf16`
+    /// and `utf32` segments: it fails if there are not enough bits left or
+    /// the bits are not a codepoint in that encoding (overlong UTF-8, a
+    /// surrogate, a value above `0x10FFFF`, an unpaired UTF-16 surrogate).
+    ///
+    /// For `utf8_codepoint` and `utf16_codepoint` segments the length of the
+    /// segment is only known once this test has decoded it: the read
+    /// action's size is a [`VariableUsage::CodepointLength`], which only
+    /// tests coming after this one use.
+    ///
+    SegmentIsUtfCodepoint {
+        read_action: ReadAction,
+    },
 }
 
 impl BitArrayTest {
@@ -958,6 +974,9 @@ impl BitArrayTest {
             }
 
             BitArrayTest::SegmentIsFiniteFloat {
+                read_action: ReadAction { from, size, .. },
+            }
+            | BitArrayTest::SegmentIsUtfCodepoint {
                 read_action: ReadAction { from, size, .. },
             }
             | BitArrayTest::Match(MatchTest {
@@ -1354,7 +1373,7 @@ impl BitArrayMatchedValue {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum StringEncoding {
     Utf8,
     Utf16,
@@ -1409,6 +1428,12 @@ impl BitArrayTest {
                 BitArrayTest::SegmentIsFiniteFloat { read_action: other },
             ) => one == other,
             (BitArrayTest::SegmentIsFiniteFloat { .. }, _) => false,
+
+            (
+                BitArrayTest::SegmentIsUtfCodepoint { read_action: one },
+                BitArrayTest::SegmentIsUtfCodepoint { read_action: other },
+            ) => one == other,
+            (BitArrayTest::SegmentIsUtfCodepoint { .. }, _) => false,
         }
     }
 
@@ -1576,14 +1601,16 @@ pub enum ReadType {
     Int,
     String,
     BitArray,
-    UtfCodepoint,
+    /// A codepoint in the given encoding, checked by a
+    /// [`BitArrayTest::SegmentIsUtfCodepoint`] before it is read.
+    UtfCodepoint(StringEncoding),
 }
 
 impl ReadType {
     pub(crate) fn is_int(&self) -> bool {
         match self {
             ReadType::Int => true,
-            ReadType::Float | ReadType::String | ReadType::BitArray | ReadType::UtfCodepoint => {
+            ReadType::Float | ReadType::String | ReadType::BitArray | ReadType::UtfCodepoint(_) => {
                 false
             }
         }
@@ -1592,7 +1619,9 @@ impl ReadType {
     pub(crate) fn is_float(&self) -> bool {
         match self {
             ReadType::Float => true,
-            ReadType::Int | ReadType::String | ReadType::BitArray | ReadType::UtfCodepoint => false,
+            ReadType::Int | ReadType::String | ReadType::BitArray | ReadType::UtfCodepoint(_) => {
+                false
+            }
         }
     }
 }
@@ -1781,6 +1810,9 @@ impl Offset {
                 VariableUsage::PatternSegment(segment_name, read_action) => {
                     references.push((segment_name, read_action));
                 }
+                VariableUsage::CodepointLength { from, .. } => {
+                    references.extend(from.referenced_segment_patterns());
+                }
                 VariableUsage::OutsideVariable(..) => {}
             }
         }
@@ -1879,6 +1911,9 @@ impl ReadSize {
                 VariableUsage::PatternSegment(segment_value, read_action) => {
                     references.push((segment_value, read_action));
                 }
+                VariableUsage::CodepointLength { from, .. } => {
+                    references.extend(from.referenced_segment_patterns());
+                }
                 VariableUsage::OutsideVariable(..) => (),
             },
 
@@ -1896,6 +1931,7 @@ impl ReadSize {
             ReadSize::ConstantBits(value) => *value < BigInt::ZERO,
             ReadSize::VariableBits { variable, .. } => match variable.as_ref() {
                 VariableUsage::PatternSegment(_, read_action) => read_action.signed,
+                VariableUsage::CodepointLength { .. } => false,
                 VariableUsage::OutsideVariable(_) => true,
             },
             ReadSize::BinaryOperator {
@@ -1919,12 +1955,33 @@ pub enum VariableUsage {
     PatternSegment(EcoString, ReadAction),
     /// A variable defined somewhere else
     OutsideVariable(EcoString),
+    /// The number of bits taken by the `utf8_codepoint` or `utf16_codepoint`
+    /// segment starting at `from`, known only once a
+    /// [`BitArrayTest::SegmentIsUtfCodepoint`] has decoded it at runtime: 8 to
+    /// 32 bits for UTF-8, 16 or 32 for UTF-16.
+    ///
+    /// ```txt
+    /// <<char:utf8_codepoint, rest:bits>>
+    ///                        ─┬───────
+    ///                         ╰─ This segment starts at the length of `char`
+    /// ```
+    ///
+    CodepointLength {
+        from: Offset,
+        encoding: StringEncoding,
+        endianness: Endianness,
+    },
 }
 
 impl VariableUsage {
-    pub fn name(&self) -> &EcoString {
+    /// The name of the variable, `None` for the length of a codepoint
+    /// segment.
+    pub fn name(&self) -> Option<&EcoString> {
         match self {
-            VariableUsage::PatternSegment(name, _) | VariableUsage::OutsideVariable(name) => name,
+            VariableUsage::PatternSegment(name, _) | VariableUsage::OutsideVariable(name) => {
+                Some(name)
+            }
+            VariableUsage::CodepointLength { .. } => None,
         }
     }
 }
@@ -3443,13 +3500,72 @@ impl CaseToCompile {
 
         let segments_count = segments.len();
         for (i, segment) in segments.iter().enumerate() {
-            let segment_size = segment_size(segment, &pattern_variables, None);
+            let type_ = match &segment.type_ {
+                type_ if type_.is_int() => ReadType::Int,
+                type_ if type_.is_float() => ReadType::Float,
+                type_ if type_.is_string() => ReadType::String,
+                type_ if type_.is_bit_array() => ReadType::BitArray,
+                type_ if type_.is_utf_codepoint() => {
+                    ReadType::UtfCodepoint(if segment.has_utf16_codepoint_option() {
+                        StringEncoding::Utf16
+                    } else if segment.has_utf32_codepoint_option() {
+                        StringEncoding::Utf32
+                    } else {
+                        StringEncoding::Utf8
+                    })
+                }
+                x => panic!("invalid segment type in exhaustiveness {x:?}"),
+            };
+
+            let endianness = match type_ {
+                // The endianness of a UTF-8 codepoint makes no difference.
+                ReadType::UtfCodepoint(StringEncoding::Utf8) => Endianness::Big,
+                _ if segment.has_native_option() => self.native_endianness,
+                _ => segment.endianness(),
+            };
+
+            // A UTF-32 codepoint is always 32 bits, while the length of a
+            // UTF-8 or UTF-16 one is only known once it has been decoded.
+            let (segment_size, length_is_decoded) = match type_ {
+                ReadType::UtfCodepoint(StringEncoding::Utf32) => {
+                    (ReadSize::ConstantBits(32.into()), false)
+                }
+                ReadType::UtfCodepoint(encoding) => {
+                    let length = VariableUsage::CodepointLength {
+                        from: previous_end.clone(),
+                        encoding,
+                        endianness,
+                    };
+                    let size = ReadSize::VariableBits {
+                        variable: Box::new(length),
+                        unit: 1,
+                    };
+                    (size, true)
+                }
+                _ => (segment_size(segment, &pattern_variables, None), false),
+            };
+
+            let read_action = ReadAction {
+                size: segment_size.clone(),
+                from: previous_end.clone(),
+                type_,
+                endianness,
+                signed: segment.signed(),
+            };
 
             // If we're reading a variable number of bits we need to make sure
             // that that variable is not negative!
             if segment_size.can_be_negative() {
                 tests.push_back(BitArrayTest::ReadSizeIsNotNegative {
                     size: segment_size.clone(),
+                });
+            }
+
+            // The length of a UTF-8 or UTF-16 codepoint is only known once it
+            // has been decoded, so it is checked before any size test.
+            if length_is_decoded {
+                tests.push_back(BitArrayTest::SegmentIsUtfCodepoint {
+                    read_action: read_action.clone(),
                 });
             }
 
@@ -3463,6 +3579,8 @@ impl CaseToCompile {
                 ReadSize::RemainingBytes => tests.push_back(BitArrayTest::CatchAllIsBytes {
                     size_so_far: previous_end.clone(),
                 }),
+                // A decoded codepoint fits in the bit array.
+                _ if length_is_decoded && !is_last_segment => (),
                 segment_size => {
                     let size = previous_end.clone().add_size(segment_size);
                     let operator = if is_last_segment {
@@ -3474,26 +3592,13 @@ impl CaseToCompile {
                 }
             };
 
-            let type_ = match &segment.type_ {
-                type_ if type_.is_int() => ReadType::Int,
-                type_ if type_.is_float() => ReadType::Float,
-                type_ if type_.is_string() => ReadType::String,
-                type_ if type_.is_bit_array() => ReadType::BitArray,
-                type_ if type_.is_utf_codepoint() => ReadType::UtfCodepoint,
-                x => panic!("invalid segment type in exhaustiveness {x:?}"),
-            };
-
-            let read_action = ReadAction {
-                size: segment_size.clone(),
-                from: previous_end.clone(),
-                type_,
-                endianness: if segment.has_native_option() {
-                    self.native_endianness
-                } else {
-                    segment.endianness()
-                },
-                signed: segment.signed(),
-            };
+            // A UTF-32 codepoint is checked once its 32 bits are known to be
+            // there.
+            if type_ == ReadType::UtfCodepoint(StringEncoding::Utf32) {
+                tests.push_back(BitArrayTest::SegmentIsUtfCodepoint {
+                    read_action: read_action.clone(),
+                });
+            }
 
             // Each segment is also turned into a match test, checking the
             // selected bits match with the pattern's value.

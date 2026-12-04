@@ -1071,6 +1071,10 @@ impl<'generator, 'module, 'a> Variables<'generator, 'module, 'a> {
                     docvec!["Number.isFinite(", check, ")"]
                 }
 
+                BitArrayTest::SegmentIsUtfCodepoint { .. } => {
+                    unreachable!("UTF codepoint patterns are rejected on the JavaScript target")
+                }
+
                 // Here we need to make sure that the bit array has a specific
                 // size.
                 BitArrayTest::Size(SizeTest { operator, size }) => {
@@ -1238,13 +1242,16 @@ impl<'generator, 'module, 'a> Variables<'generator, 'module, 'a> {
         for (variable, times) in offset
             .variables
             .iter()
-            .sorted_by(|(one, _), (other, _)| one.name().cmp(other.name()))
+            .sorted_by(|(one, _), (other, _)| one.name().cmp(&other.name()))
         {
             let mut variable = match variable {
                 VariableUsage::PatternSegment(segment_name, _) => self
                     .get_segment_value(segment_name)
                     .expect("segment referenced in a check before being created"),
                 VariableUsage::OutsideVariable(name) => self.local_var(name).to_doc(),
+                VariableUsage::CodepointLength { .. } => {
+                    unreachable!("UTF codepoint patterns are rejected on the JavaScript target")
+                }
             };
             if *times != 1 {
                 variable = variable.append(" * ").append(*times)
@@ -1284,7 +1291,10 @@ impl<'generator, 'module, 'a> Variables<'generator, 'module, 'a> {
         match size {
             ReadSize::ConstantBits(value) => Some(value.clone().to_doc()),
             ReadSize::VariableBits { variable, unit } => {
-                let variable = self.local_var(variable.name());
+                let name = variable
+                    .name()
+                    .expect("UTF codepoint patterns are rejected on the JavaScript target");
+                let variable = self.local_var(name);
                 Some(if *unit == 1 {
                     variable.to_doc()
                 } else {

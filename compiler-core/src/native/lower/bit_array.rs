@@ -16,7 +16,7 @@ use crate::ast::{
 };
 use crate::exhaustiveness::{
     BitArrayMatchedValue, BitArrayTest, IntToBitsError, MatchTest, Offset, ReadAction, ReadSize,
-    ReadType, SizeOperator, SizeTest, VariableUsage,
+    ReadType, SizeOperator, SizeTest, StringEncoding, VariableUsage,
 };
 use crate::native::bits::Bits;
 use crate::native::nir::{
@@ -91,6 +91,14 @@ pub(super) fn from_ast_endianness(endianness: ast::Endianness) -> Endianness {
     match endianness {
         ast::Endianness::Big => Endianness::Big,
         ast::Endianness::Little => Endianness::Little,
+    }
+}
+
+fn from_string_encoding(encoding: StringEncoding) -> Encoding {
+    match encoding {
+        StringEncoding::Utf8 => Encoding::Utf8,
+        StringEncoding::Utf16 => Encoding::Utf16,
+        StringEncoding::Utf32 => Encoding::Utf32,
     }
 }
 
@@ -450,10 +458,56 @@ impl Lowerer<'_> {
                     endianness: from_ast_endianness(read_action.endianness),
                 }))
             }
+            BitArrayTest::SegmentIsUtfCodepoint { read_action } => {
+                let ReadType::UtfCodepoint(encoding) = read_action.type_ else {
+                    unreachable!("a codepoint test of a {:?} segment", read_action.type_)
+                };
+                let length = VariableUsage::CodepointLength {
+                    from: read_action.from.clone(),
+                    encoding,
+                    endianness: read_action.endianness,
+                };
+                let length = self.codepoint_length(paths, bits, id, &length, location)?;
+                let zero = self.int(0);
+                Ok(self.prim(PrimOp::IntGt, vec![length, zero]))
+            }
             BitArrayTest::Match(MatchTest { value, read_action }) => {
                 self.segment_matches(paths, bits, id, value, read_action, location)
             }
         }
+    }
+
+    /// The number of bits of the codepoint `length` (a
+    /// `VariableUsage::CodepointLength`) of `bits`, 0 if it is invalid,
+    /// decoded once per path.
+    fn codepoint_length(
+        &mut self,
+        paths: &mut Paths,
+        bits: Var,
+        id: usize,
+        length: &VariableUsage,
+        location: SrcSpan,
+    ) -> Result<Var> {
+        if let Some(var) = paths.codepoint_length(id, length) {
+            return Ok(var);
+        }
+        let VariableUsage::CodepointLength {
+            from,
+            encoding,
+            endianness,
+        } = length
+        else {
+            unreachable!("not a codepoint length: {length:?}")
+        };
+        let offset = self.offset(paths, bits, id, from, location)?;
+        let var = self.bits_op(BitArrayOp::CodepointLength {
+            bits,
+            offset,
+            encoding: from_string_encoding(*encoding),
+            endianness: from_ast_endianness(*endianness),
+        });
+        paths.insert_codepoint_length(id, length.clone(), var);
+        Ok(var)
     }
 
     /// Whether the segment read by `read_action` is the literal `value`.
@@ -556,8 +610,20 @@ impl Lowerer<'_> {
         if let Some(var) = paths.segment(id, read_action) {
             return Ok(var);
         }
-        let (offset, size) = self.read_position(paths, bits, id, read_action, location)?;
         let endianness = from_ast_endianness(read_action.endianness);
+        if let ReadType::UtfCodepoint(encoding) = read_action.type_ {
+            // The size of a codepoint is only known once decoded.
+            let offset = self.offset(paths, bits, id, &read_action.from, location)?;
+            let var = self.bits_op(BitArrayOp::ReadCodepoint {
+                bits,
+                offset,
+                encoding: from_string_encoding(encoding),
+                endianness,
+            });
+            paths.insert_segment(id, read_action.clone(), var);
+            return Ok(var);
+        }
+        let (offset, size) = self.read_position(paths, bits, id, read_action, location)?;
         let op = match read_action.type_ {
             ReadType::Int => BitArrayOp::ReadInt {
                 bits,
@@ -573,12 +639,13 @@ impl Lowerer<'_> {
                 endianness,
             },
             ReadType::BitArray => BitArrayOp::Slice { bits, offset, size },
-            ReadType::String | ReadType::UtfCodepoint => {
+            ReadType::String => {
                 return Err(Error::Unsupported {
-                    feature: "UTF codepoint segments in bit array patterns".into(),
+                    feature: "string variables in bit array patterns".into(),
                     location,
                 });
             }
+            ReadType::UtfCodepoint(_) => unreachable!("codepoints are read above"),
         };
         let var = self.bits_op(op);
         paths.insert_segment(id, read_action.clone(), var);
@@ -614,8 +681,17 @@ impl Lowerer<'_> {
             let constant = int_value(&offset.constant, location)?;
             pieces.push(self.int(constant));
         }
+        // Sorted so the output does not depend on the hash map's order:
+        // codepoint lengths in pattern order (a later codepoint starts after
+        // an earlier one's length, so its offset has more variables), then
+        // named variables by name.
         let mut variables: Vec<_> = offset.variables.iter().collect();
-        variables.sort_by(|(a, _), (b, _)| a.name().cmp(b.name()));
+        variables.sort_by_key(|(variable, _)| match variable {
+            VariableUsage::CodepointLength { from, .. } => (None, from.variables.len()),
+            VariableUsage::PatternSegment(name, _) | VariableUsage::OutsideVariable(name) => {
+                (Some(name), 0)
+            }
+        });
         for (variable, times) in variables {
             let value = self.variable_usage(paths, bits, id, variable, location)?;
             let value = if *times == 1 {
@@ -693,6 +769,9 @@ impl Lowerer<'_> {
                 self.read_segment(paths, bits, id, read_action, location)
             }
             VariableUsage::OutsideVariable(name) => Ok(self.lookup(name)),
+            VariableUsage::CodepointLength { .. } => {
+                self.codepoint_length(paths, bits, id, variable, location)
+            }
         }
     }
 }

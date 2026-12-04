@@ -212,6 +212,50 @@ impl Bits {
         }
     }
 
+    /// The codepoint in `encoding` starting at `offset` and its number of
+    /// bits, `None` when no valid one does: Erlang's `utf8`, `utf16` and
+    /// `utf32` segments (see `BitArrayOp::CodepointLength`). `offset` must be
+    /// in range.
+    pub fn read_codepoint(
+        &self,
+        offset: u64,
+        encoding: Encoding,
+        endianness: Endianness,
+    ) -> Option<(u32, u64)> {
+        let remaining = self.len() - offset;
+        // Code unit `index` of `size` bits, if it is in the bit array.
+        let unit = |index: u64, size: u64| {
+            if (index + 1) * size > remaining {
+                return None;
+            }
+            let value = self.read_int(offset + index * size, size, endianness, false);
+            Some(value.to_u32().expect("a code unit of at most 32 bits"))
+        };
+        match encoding {
+            Encoding::Utf8 => {
+                let bytes = (0..4)
+                    .map_while(|index| unit(index, 8).map(|byte| byte as u8))
+                    .collect::<Vec<_>>();
+                let (codepoint, length) = decode_utf8(&bytes)?;
+                Some((codepoint, length as u64 * 8))
+            }
+            Encoding::Utf16 => match unit(0, 16)? {
+                high @ 0xD800..=0xDBFF => match unit(1, 16)? {
+                    low @ 0xDC00..=0xDFFF => {
+                        Some(((((high & 0x3FF) << 10) | (low & 0x3FF)) + 0x10000, 32))
+                    }
+                    _ => None,
+                },
+                0xDC00..=0xDFFF => None,
+                codepoint => Some((codepoint, 16)),
+            },
+            Encoding::Utf32 => {
+                let codepoint = unit(0, 32)?;
+                char::from_u32(codepoint).map(|_| (codepoint, 32))
+            }
+        }
+    }
+
     /// Whether the `size` bits at `offset` are the first `size` bits of
     /// `expected`.
     pub fn matches(&self, offset: u64, expected: &[u8], size: u64) -> bool {
@@ -327,6 +371,67 @@ mod tests {
         assert_eq!(f16_bits_to_f64(0x0001), 5.960464477539063e-8);
         assert_eq!(f16_bits_to_f64(0x3CF0), 1.234375);
         assert!(f16_bits_to_f64(0x7C00).is_infinite());
+    }
+
+    /// Checked against `erl`. The C runtime's `decode_codepoint` was checked
+    /// against Erlang on all 1 to 4 byte inputs made of edge case bytes,
+    /// byte aligned and not.
+    #[test]
+    fn codepoints() {
+        use Encoding::{Utf8, Utf16, Utf32};
+        use Endianness::{Big, Little};
+        let cases: &[(Encoding, Endianness, &[u8], Option<(u32, u64)>)] = &[
+            (Utf8, Big, &[0x41, 0x00], Some((0x41, 8))),
+            (Utf8, Big, &[0xC2, 0x80], Some((0x80, 16))),
+            (Utf8, Big, &[0xC0, 0x80], None),
+            (Utf8, Big, &[0xC1, 0xBF], None),
+            (Utf8, Big, &[0xE0, 0x80, 0x80], None),
+            (Utf8, Big, &[0xE0, 0xA0, 0x80], Some((0x800, 24))),
+            (Utf8, Big, &[0xED, 0x9F, 0xBF], Some((0xD7FF, 24))),
+            (Utf8, Big, &[0xED, 0xA0, 0x80], None),
+            (Utf8, Big, &[0xF0, 0x80, 0x80, 0x80], None),
+            (Utf8, Big, &[0xF0, 0x90, 0x80, 0x80], Some((0x10000, 32))),
+            (Utf8, Big, &[0xF4, 0x8F, 0xBF, 0xBF], Some((0x10FFFF, 32))),
+            (Utf8, Big, &[0xF4, 0x90, 0x80, 0x80], None),
+            (Utf8, Big, &[0xF5, 0x80, 0x80, 0x80], None),
+            (Utf8, Big, &[0xE2, 0x82], None),
+            (Utf8, Big, &[0x80], None),
+            (
+                Utf16,
+                Little,
+                &[0x3C, 0xD8, 0x0D, 0xDF],
+                Some((127_757, 32)),
+            ),
+            (Utf16, Big, &[0xD8, 0x3C, 0xDF, 0x0D], Some((127_757, 32))),
+            (Utf16, Little, &[0x3C, 0xD8], None),
+            (Utf16, Little, &[0x0D, 0xDF], None),
+            (Utf16, Little, &[0x3C, 0xD8, 0x41, 0x00], None),
+            (Utf16, Little, &[0x41, 0x00], Some((0x41, 16))),
+            (Utf16, Big, &[0xFF, 0xFF], Some((0xFFFF, 16))),
+            (Utf32, Big, &[0x00, 0x10, 0xFF, 0xFF], Some((0x10FFFF, 32))),
+            (Utf32, Big, &[0x00, 0x11, 0x00, 0x00], None),
+            (Utf32, Big, &[0x00, 0x00, 0xD8, 0x00], None),
+            (Utf32, Little, &[0x00, 0xE0, 0x00, 0x00], Some((0xE000, 32))),
+            (Utf32, Big, &[0x00, 0x00, 0x01], None),
+        ];
+        for (encoding, endianness, bytes, expected) in cases {
+            let bits = Bits::from_bytes(bytes, bytes.len() as u64 * 8);
+            assert_eq!(
+                bits.read_codepoint(0, *encoding, *endianness),
+                *expected,
+                "{encoding:?} {endianness:?} {bytes:x?}"
+            );
+            // Unaligned, followed by a few bits.
+            let mut shifted = Bits::new();
+            shifted.push_int(&BigInt::from(5), 3, Big);
+            shifted.push_bits(&bits);
+            shifted.push_int(&BigInt::from(0), 5, Big);
+            assert_eq!(
+                shifted.read_codepoint(3, *encoding, *endianness),
+                *expected,
+                "{encoding:?} {endianness:?} {bytes:x?} at 3"
+            );
+        }
     }
 
     #[test]

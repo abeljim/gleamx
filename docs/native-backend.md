@@ -146,12 +146,21 @@ copying. Equality compares the bits, whatever the representation.
 NIR has one expression for bit arrays, `BitArray(BitArrayOp)`, which borrows
 its operands and returns an owned value (`nir.rs` documents each operation):
 `Build` (from segments), `Length`, `ReadInt`, `ReadFloat`, `IsFiniteFloat`,
-`Slice` and `Matches`. Offsets and sizes are `Int` variables in bits. Lowering
-(`lower/bit_array.rs`) turns the decision trees' `RuntimeCheck::BitArray`
-tests (sizes, `bytes` alignment, non-negative read sizes, finite floats,
-literal segments) into `Bool` variables and `If`s, and `BoundValue::BitArraySlice`
-into reads; a segment read is reused on its path, including when a later size
-refers to it (`<<len, payload:size(len)>>`). Literal segments are compared bit
+`Slice`, `Matches`, `CodepointLength` and `ReadCodepoint`. Offsets and sizes
+are `Int` variables in bits. Lowering (`lower/bit_array.rs`) turns the
+decision trees' `RuntimeCheck::BitArray` tests (sizes, `bytes` alignment,
+non-negative read sizes, finite floats, valid codepoints, literal segments)
+into `Bool` variables and `If`s, and `BoundValue::BitArraySlice` into reads;
+a segment read is reused on its path, including when a later size refers to
+it (`<<len, payload:size(len)>>`).
+
+A `utf8_codepoint` or `utf16_codepoint` segment has no size known before
+decoding it: the decision tree's `SegmentIsUtfCodepoint` test comes first,
+and the following offsets and sizes add a `VariableUsage::CodepointLength`,
+the codepoint's length in bits. Lowering computes it once per path with
+`CodepointLength` (0 when no valid codepoint starts there, so the test is
+`length > 0`), then reads the codepoint with `ReadCodepoint`. A
+`utf32_codepoint` is 32 bits, checked after its size test. Literal segments are compared bit
 by bit with `Matches` (literal `Int`s with the bits the decision tree computed,
 strings with their encoded bytes); literal floats are read and compared like
 Erlang (so `<<1.1:float-32>>` does not match itself). Segments whose value and
@@ -165,16 +174,16 @@ Semantics follow the Erlang target: `Int` segments are truncated to their size
 `little` puts the least significant byte first and the remaining `size % 8`
 high bits last, `native` is little endian, 16-bit floats round to nearest
 even (overflowing to infinity), float segments only match finite values of 16,
-32 or 64 bits, UTF segments are validated on decoding. Building a float
+32 or 64 bits, UTF segments are validated on decoding. Codepoint segments
+match like Erlang's `utf8`, `utf16` and `utf32`, at any bit offset: not
+overlong UTF-8, surrogates, values above U+10FFFF or unpaired UTF-16
+surrogates. Building a float
 segment whose size is not 16, 32 or 64, or a `bits` segment longer than its
 value, panics (Erlang raises `badarg`). Reading an `Int` outside the fixnum
 range panics like any `Int` overflow.
 
-Not supported yet: `utf8_codepoint`, `utf16_codepoint` and `utf32_codepoint`
-segments in patterns (the decision trees cannot express their variable size;
-lowering reports them as unsupported), and `Int`s outside the fixnum
-range (literals in segments with a dynamic size, reads of wider values). A
-`String` variable in a `utf16` or `utf32` segment is encoded in UTF-16 or
+Not supported yet: `Int`s outside the fixnum range (literals in segments
+with a dynamic size, reads of wider values). A `String` variable in a `utf16` or `utf32` segment is encoded in UTF-16 or
 UTF-32, like a literal and like JavaScript; the Erlang target writes its UTF-8
 bytes instead.
 

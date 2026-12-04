@@ -383,6 +383,25 @@ pub enum BitArrayOp {
         expected: Vec<u8>,
         size: u64,
     },
+    /// The number of bits (an `Int`) of the codepoint in `encoding` starting
+    /// at `offset`: 8 to 32. 0 when no valid one does, like Erlang's `utf8`,
+    /// `utf16` and `utf32` segments: too few bits left, an overlong UTF-8
+    /// sequence, a surrogate, a value above U+10FFFF, or an unpaired UTF-16
+    /// surrogate. `endianness` is ignored for UTF-8.
+    CodepointLength {
+        bits: Var,
+        offset: Var,
+        encoding: Encoding,
+        endianness: Endianness,
+    },
+    /// The codepoint (a `UtfCodepoint`) in `encoding` at `offset`. Only read
+    /// once [`BitArrayOp::CodepointLength`] is not 0.
+    ReadCodepoint {
+        bits: Var,
+        offset: Var,
+        encoding: Encoding,
+        endianness: Endianness,
+    },
 }
 
 /// A segment of [`BitArrayOp::Build`]. Sizes are in bits; a negative size
@@ -466,7 +485,9 @@ impl BitArrayOp {
             BitArrayOp::Slice { bits, offset, size } => {
                 [*bits, *offset].into_iter().chain(*size).collect()
             }
-            BitArrayOp::Matches { bits, offset, .. } => vec![*bits, *offset],
+            BitArrayOp::Matches { bits, offset, .. }
+            | BitArrayOp::CodepointLength { bits, offset, .. }
+            | BitArrayOp::ReadCodepoint { bits, offset, .. } => vec![*bits, *offset],
         }
     }
 
@@ -489,7 +510,9 @@ impl BitArrayOp {
             BitArrayOp::Length { .. }
             | BitArrayOp::ReadInt { .. }
             | BitArrayOp::IsFiniteFloat { .. }
-            | BitArrayOp::Matches { .. } => Repr::Immediate,
+            | BitArrayOp::Matches { .. }
+            | BitArrayOp::CodepointLength { .. }
+            | BitArrayOp::ReadCodepoint { .. } => Repr::Immediate,
         }
     }
 }
@@ -1058,5 +1081,31 @@ fn print_bit_array_op(function: &Function, op: &BitArrayOp, out: &mut String) ->
             out.push(')');
             Ok(())
         }
+        BitArrayOp::CodepointLength {
+            bits,
+            offset,
+            encoding,
+            endianness,
+        } => write!(
+            out,
+            "bits_codepoint_length({}, {}) {} {}",
+            v(*bits),
+            v(*offset),
+            encoding_name(*encoding),
+            endianness_name(*endianness)
+        ),
+        BitArrayOp::ReadCodepoint {
+            bits,
+            offset,
+            encoding,
+            endianness,
+        } => write!(
+            out,
+            "bits_read_codepoint({}, {}) {} {}",
+            v(*bits),
+            v(*offset),
+            encoding_name(*encoding),
+            endianness_name(*endianness)
+        ),
     }
 }

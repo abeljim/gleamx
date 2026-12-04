@@ -1116,8 +1116,7 @@ fn bit_array_target_tests() -> List(Test) {
   []
 }
 
-// The Erlang tests, except the UTF-16/32 codepoint patterns, which the native
-// target does not support yet.
+// The same as the Erlang tests.
 @target(native)
 fn bit_array_target_tests() -> List(Test) {
   [
@@ -1142,6 +1141,20 @@ fn bit_array_target_tests() -> List(Test) {
         assert_equal("Hello", {
           let assert <<"Hello" as h:utf8, ", world!">> = <<"Hello, world!">>
           h
+        })
+      }),
+    "pattern-match UTF-16 codepoint little-endian"
+      |> example(fn() {
+        assert_equal(ffi.utf_codepoint(127_757), {
+          let assert <<codepoint:utf16_codepoint-little>> = <<"🌍":utf16-little>>
+          codepoint
+        })
+      }),
+    "pattern-match UTF-32 codepoint little-endian"
+      |> example(fn() {
+        assert_equal(ffi.utf_codepoint(127_757), {
+          let assert <<codepoint:utf32_codepoint-little>> = <<"🌍":utf32-little>>
+          codepoint
         })
       }),
   ]
