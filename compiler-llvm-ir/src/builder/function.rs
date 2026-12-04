@@ -954,11 +954,13 @@ impl FunctionInstructionIndex {
         }
         if data.flags.percent {
             let ty = data.instruction.type_of(data.function, builder);
-            write!(w, "{} ", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+            Type::format(ty.fmt(builder, TypeFormatDataMode::Percent), w)?;
+            w.write_char(' ')?;
         }
         assert!(data.instruction != FunctionInstructionIndex::NONE);
         let name = data.instruction.name(data.function.ptr_const(builder));
-        write!(w, "%{}", name.fmt(builder))
+        w.write_char('%')?;
+        String::format(name.fmt(builder), w)
     }
 
     // zig: Builder.zig:6141 fmt

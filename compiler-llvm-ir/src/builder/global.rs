@@ -34,7 +34,7 @@ impl Linkage {
     // zig: Builder.zig:2835 format
     pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
         if self != Linkage::External {
-            write!(w, " {}", self.name())?;
+            put!(w; " ", self.name())?;
         }
         Ok(())
     }
@@ -42,7 +42,7 @@ impl Linkage {
     // zig: Builder.zig:2839 formatOptional
     pub(crate) fn format_optional(data: Option<Linkage>, w: &mut dyn fmt::Write) -> fmt::Result {
         if let Some(linkage) = data {
-            write!(w, " {}", linkage.name())?;
+            put!(w; " ", linkage.name())?;
         }
         Ok(())
     }
@@ -84,7 +84,7 @@ impl Preemption {
     // zig: Builder.zig:2852 format
     pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
         if self == Preemption::DsoLocal {
-            write!(w, " {}", self.name())?;
+            put!(w; " ", self.name())?;
         }
         Ok(())
     }
@@ -153,7 +153,7 @@ impl DllStorageClass {
     // zig: Builder.zig:2880 format
     pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
         if self != DllStorageClass::Default {
-            write!(w, " {}", self.name())?;
+            put!(w; " ", self.name())?;
         }
         Ok(())
     }
@@ -254,7 +254,7 @@ impl UnnamedAddr {
     // zig: Builder.zig:2927 format
     pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
         if self != UnnamedAddr::Default {
-            write!(w, " {}", self.name())?;
+            put!(w; " ", self.name())?;
         }
         Ok(())
     }
@@ -424,7 +424,7 @@ impl AddrSpacePrefixed<'_> {
             AddrSpace::DEFAULT => Ok(()),
             _ => {
                 write_bytes(w, self.prefix)?;
-                write!(w, "addrspace({})", self.addr_space.0)
+                put!(w; "addrspace(", self.addr_space.0, ")")
             }
         }
     }
@@ -448,7 +448,7 @@ impl ExternallyInitialized {
     // zig: Builder.zig:3046 format
     pub fn format(self, w: &mut dyn fmt::Write) -> fmt::Result {
         if self != ExternallyInitialized::Default {
-            write!(w, " {}", self.name())?;
+            put!(w; " ", self.name())?;
         }
         Ok(())
     }
@@ -594,7 +594,7 @@ impl AlignmentPrefixed<'_> {
             return Ok(());
         };
         write_bytes(w, self.prefix)?;
-        write!(w, "align {byte_units}")
+        put!(w; "align ", byte_units)
     }
 }
 
@@ -758,10 +758,10 @@ impl CallConv {
             | CallConv::AVR_BUILTINCC
             | CallConv::MSP430_BUILTINCC
             | CallConv::M68K_INTRCC
-            | CallConv::RISCV_VECTORCALLCC => write!(w, " cc{}", self.0),
+            | CallConv::RISCV_VECTORCALLCC => put!(w; " cc", self.0),
             _ => match self.name() {
-                Some(name) => write!(w, " {name}"),
-                None => write!(w, " cc{}", self.0),
+                Some(name) => put!(w; " ", name),
+                None => put!(w; " cc", self.0),
             },
         }
     }
@@ -940,15 +940,16 @@ impl GlobalIndex {
         if let Some(&slot) = data.builder.print_global_slots.get(global.0 as usize)
             && slot != u32::MAX
         {
-            return write!(w, "@{slot}");
+            w.write_char('@')?;
+            return write_int(w, slot);
         }
-        write!(
-            w,
-            "@{}",
+        w.write_char('@')?;
+        StrtabString::format(
             global.name(data.builder).fmt(
                 data.builder,
-                Some(QuoteBehavior::QuoteUnlessValidIdentifier)
-            )
+                Some(QuoteBehavior::QuoteUnlessValidIdentifier),
+            ),
+            w,
         )
     }
 

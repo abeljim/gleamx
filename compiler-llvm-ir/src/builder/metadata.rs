@@ -529,7 +529,7 @@ fn metadata_format_flags(
                     } else {
                         need_pipe = true;
                     }
-                    write!(w, "{prefix}{name}")?;
+                    put!(w; prefix, name)?;
                 }
             }
             MetadataFlagsFormatField::Int(value) => assert!(value == 0),
@@ -1151,11 +1151,7 @@ impl MetadataFormatter {
                     if let Some(flags) = specialized
                         && flags.only_percent()
                     {
-                        write!(
-                            w,
-                            "{} ",
-                            Type::METADATA.fmt(builder, TypeFormatDataMode::Percent)
-                        )?;
+                        put!(w; Type::METADATA.fmt(builder, TypeFormatDataMode::Percent), " ")?;
                     }
                     MetadataFormatter::format_node(
                         formatter,
@@ -1178,13 +1174,13 @@ impl MetadataFormatter {
                     if is_specialized {
                         w.write_char('!')?;
                     }
-                    write!(w, "{}", s.fmt(builder))
+                    put!(w; s.fmt(builder))
                 }
                 Node::Bool(node) => w.write_str(if node { "true" } else { "false" }),
                 Node::U32(node) => write_int(w, node),
                 Node::U64(node) => write_int(w, node),
-                Node::DiFlags(node) => write!(w, "{node}"),
-                Node::SpFlags(node) => write!(w, "{node}"),
+                Node::DiFlags(node) => put!(w; node),
+                Node::SpFlags(node) => put!(w; node),
                 Node::Raw(node) => w.write_str(&std::string::String::from_utf8_lossy(node)),
             }
         })();

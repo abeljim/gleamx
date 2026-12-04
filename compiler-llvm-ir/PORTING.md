@@ -415,6 +415,23 @@ Phase 2, textual IR output (`print.rs` and the `format` fns):
   Metadata nodes are still numbered (`refUnwrapped`) in upstream's order, so
   the text is identical. The body of the loop over the formatter's map is the
   private helper `print_metadata_map_entry`.
+- `w.print("lit{f}lit{d}", .{ a, b })` in `print` and the `format` fns is
+  `put!(w; "lit", a, "lit", b)` (`print.rs`): the format string split at its
+  placeholders, each piece written in order through the crate-private
+  `FormatTo` trait, which every formatter implements with the body of its
+  `Display` impl and integers implement with `itoa` (`write_int`). This skips
+  `core::fmt`'s runtime argument handling (Zig's format strings are comptime).
+  `write!` remains where a placeholder has a format spec (`{x:02X}`) and in
+  cold code. A formatter argument is now built just before it is written
+  instead of before the whole call; building one never writes, and the
+  metadata formatters still number nodes in upstream's order.
+- `Metadata.Formatter.specialized` resolves its fields into a stack array
+  (`MAX_SPECIALIZED_FIELDS`, upstream's comptime argument struct) and writes
+  each `name ++ ": "` prefix as the name and `": "` (`MetadataFormatterPrefix`).
+- `printEscapedString` writes each run of bytes it prints as is with one
+  `write_str`; `Type.format` finds the names of the predefined types by index
+  (`Type::NAMED` is in index order, checked by a test); integer constants
+  whose magnitude fits in one limb print without a `BigInt`.
 - `print` clones each `Function` before printing it (upstream copies the
   struct, whose slices still point into the builder); value formatting needs
   `&mut Builder` while the instructions are read. Printing never changes a

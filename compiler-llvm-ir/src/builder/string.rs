@@ -71,7 +71,7 @@ impl String {
     ) -> std::fmt::Result {
         assert!(data.string != String::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {
-            return write!(w, "{}", data.string.0);
+            return write_int(w, data.string.0);
         };
         let Some(quote_behavior) = data.quote_behavior else {
             return w.write_str(&std::string::String::from_utf8_lossy(string_slice));
@@ -181,7 +181,7 @@ impl StrtabString {
     ) -> std::fmt::Result {
         assert!(data.string != StrtabString::NONE);
         let Some(string_slice) = data.string.slice(data.builder) else {
-            return write!(w, "{}", data.string.0);
+            return write_int(w, data.string.0);
         };
         let Some(quote_behavior) = data.quote_behavior else {
             return w.write_str(&std::string::String::from_utf8_lossy(string_slice));

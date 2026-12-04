@@ -727,13 +727,9 @@ impl Type {
                 kind @ (TypeTag::Function | TypeTag::VarargFunction) => {
                     let mut extra = builder.type_extra_data_trail::<TypeFunction>(item.data);
                     let params: Vec<Type> = extra.trail.next(extra.data.params_len, builder);
-                    write!(
-                        w,
-                        "f_{}",
-                        extra.data.ret.fmt(builder, TypeFormatDataMode::M)
-                    )?;
+                    put!(w; "f_", extra.data.ret.fmt(builder, TypeFormatDataMode::M))?;
                     for param in params {
-                        write!(w, "{}", param.fmt(builder, TypeFormatDataMode::M))?;
+                        put!(w; param.fmt(builder, TypeFormatDataMode::M))?;
                     }
                     match kind {
                         TypeTag::Function => {}
@@ -742,65 +738,55 @@ impl Type {
                     }
                     w.write_char('f')?;
                 }
-                TypeTag::Integer => write!(w, "i{}", item.data)?,
-                TypeTag::Pointer => write!(w, "p{}", item.data)?,
+                TypeTag::Integer => put!(w; "i", item.data)?,
+                TypeTag::Pointer => put!(w; "p", item.data)?,
                 TypeTag::Target => {
                     let mut extra = builder.type_extra_data_trail::<TypeTarget>(item.data);
                     let types: Vec<Type> = extra.trail.next(extra.data.types_len, builder);
                     let ints: Vec<u32> = extra.trail.next(extra.data.ints_len, builder);
-                    write!(
-                        w,
-                        "t{}",
+                    put!(
+                        w;
+                        "t",
                         std::string::String::from_utf8_lossy(
                             extra.data.name.slice(builder).unwrap()
-                        )
+                        ),
                     )?;
                     for ty in types {
-                        write!(w, "_{}", ty.fmt(builder, TypeFormatDataMode::M))?;
+                        put!(w; "_", ty.fmt(builder, TypeFormatDataMode::M))?;
                     }
                     for int in ints {
-                        write!(w, "_{int}")?;
+                        put!(w; "_", int)?;
                     }
                     w.write_char('t')?;
                 }
                 kind @ (TypeTag::Vector | TypeTag::ScalableVector) => {
                     let extra = builder.type_extra_data::<TypeVector>(item.data);
-                    write!(
-                        w,
-                        "{}v{}{}",
+                    put!(
+                        w;
                         match kind {
                             TypeTag::Vector => "",
                             TypeTag::ScalableVector => "nx",
                             _ => unreachable!(),
                         },
+                        "v",
                         extra.len,
                         extra.child.fmt(builder, TypeFormatDataMode::M),
                     )?;
                 }
                 TypeTag::SmallArray => {
                     let extra = builder.type_extra_data::<TypeVector>(item.data);
-                    write!(
-                        w,
-                        "a{}{}",
-                        extra.length(),
-                        extra.child.fmt(builder, TypeFormatDataMode::M)
-                    )?;
+                    put!(w; "a", extra.length(), extra.child.fmt(builder, TypeFormatDataMode::M))?;
                 }
                 TypeTag::Array => {
                     let extra = builder.type_extra_data::<TypeArray>(item.data);
-                    write!(
-                        w,
-                        "a{}{}",
-                        extra.length(),
-                        extra.child.fmt(builder, TypeFormatDataMode::M)
-                    )?;
+                    put!(w; "a", extra.length(), extra.child.fmt(builder, TypeFormatDataMode::M))?;
                 }
                 TypeTag::Structure | TypeTag::PackedStructure => {
                     let mut extra = builder.type_extra_data_trail::<TypeStructure>(item.data);
                     let fields: Vec<Type> = extra.trail.next(extra.data.fields_len, builder);
                     w.write_str("sl_")?;
                     for field in fields {
-                        write!(w, "{}", field.fmt(builder, TypeFormatDataMode::M))?;
+                        put!(w; field.fmt(builder, TypeFormatDataMode::M))?;
                     }
                     w.write_char('s')?;
                 }
@@ -820,8 +806,9 @@ impl Type {
         if data.type_ == Type::X86_MMX {
             return w.write_str("<1 x i64>");
         }
-        // `std.enums.tagName(Type, data.type)`.
-        if let Some(&(_, name)) = Type::NAMED.iter().find(|&&(ty, _)| ty == data.type_) {
+        // `std.enums.tagName(Type, data.type)`. The named types are the first
+        // `NAMED.len()` indices, in order (checked by a test).
+        if let Some(&(_, name)) = Type::NAMED.get(data.type_.0 as usize) {
             return w.write_str(name);
         }
         let item = builder.type_items[data.type_.0 as usize];
@@ -831,11 +818,7 @@ impl Type {
                 let mut extra = builder.type_extra_data_trail::<TypeFunction>(item.data);
                 let params: Vec<Type> = extra.trail.next(extra.data.params_len, builder);
                 if data.mode != TypeFormatDataMode::Gt {
-                    write!(
-                        w,
-                        "{} ",
-                        extra.data.ret.fmt(builder, TypeFormatDataMode::Percent)
-                    )?;
+                    put!(w; extra.data.ret.fmt(builder, TypeFormatDataMode::Percent), " ")?;
                 }
                 if data.mode != TypeFormatDataMode::Lt {
                     w.write_char('(')?;
@@ -843,7 +826,7 @@ impl Type {
                         if index > 0 {
                             w.write_str(", ")?;
                         }
-                        write!(w, "{}", param.fmt(builder, TypeFormatDataMode::Percent))?;
+                        put!(w; param.fmt(builder, TypeFormatDataMode::Percent))?;
                     }
                     match kind {
                         TypeTag::Function => {}
@@ -858,51 +841,57 @@ impl Type {
                     w.write_char(')')?;
                 }
             }
-            TypeTag::Integer => write!(w, "i{}", item.data)?,
-            TypeTag::Pointer => write!(w, "ptr{}", AddrSpace(item.data).fmt(b" "))?,
+            TypeTag::Integer => put!(w; "i", item.data)?,
+            TypeTag::Pointer => put!(w; "ptr", AddrSpace(item.data).fmt(b" "))?,
             TypeTag::Target => {
                 let mut extra = builder.type_extra_data_trail::<TypeTarget>(item.data);
                 let types: Vec<Type> = extra.trail.next(extra.data.types_len, builder);
                 let ints: Vec<u32> = extra.trail.next(extra.data.ints_len, builder);
-                write!(w, "target({}", extra.data.name.fmt_q(builder))?;
+                put!(w; "target(", extra.data.name.fmt_q(builder))?;
                 for ty in types {
-                    write!(w, ", {}", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+                    put!(w; ", ", ty.fmt(builder, TypeFormatDataMode::Percent))?;
                 }
                 for int in ints {
-                    write!(w, ", {int}")?;
+                    put!(w; ", ", int)?;
                 }
                 w.write_char(')')?;
             }
             kind @ (TypeTag::Vector | TypeTag::ScalableVector) => {
                 let extra = builder.type_extra_data::<TypeVector>(item.data);
-                write!(
-                    w,
-                    "<{}{} x {}>",
+                put!(
+                    w;
+                    "<",
                     match kind {
                         TypeTag::Vector => "",
                         TypeTag::ScalableVector => "vscale x ",
                         _ => unreachable!(),
                     },
                     extra.len,
+                    " x ",
                     extra.child.fmt(builder, TypeFormatDataMode::Percent),
+                    ">",
                 )?;
             }
             TypeTag::SmallArray => {
                 let extra = builder.type_extra_data::<TypeVector>(item.data);
-                write!(
-                    w,
-                    "[{} x {}]",
+                put!(
+                    w;
+                    "[",
                     extra.length(),
-                    extra.child.fmt(builder, TypeFormatDataMode::Percent)
+                    " x ",
+                    extra.child.fmt(builder, TypeFormatDataMode::Percent),
+                    "]",
                 )?;
             }
             TypeTag::Array => {
                 let extra = builder.type_extra_data::<TypeArray>(item.data);
-                write!(
-                    w,
-                    "[{} x {}]",
+                put!(
+                    w;
+                    "[",
                     extra.length(),
-                    extra.child.fmt(builder, TypeFormatDataMode::Percent)
+                    " x ",
+                    extra.child.fmt(builder, TypeFormatDataMode::Percent),
+                    "]",
                 )?;
             }
             kind @ (TypeTag::Structure | TypeTag::PackedStructure) => {
@@ -918,7 +907,7 @@ impl Type {
                     if index > 0 {
                         w.write_str(", ")?;
                     }
-                    write!(w, "{}", field.fmt(builder, TypeFormatDataMode::Percent))?;
+                    put!(w; field.fmt(builder, TypeFormatDataMode::Percent))?;
                 }
                 w.write_str(" }")?;
                 match kind {
@@ -930,7 +919,7 @@ impl Type {
             TypeTag::NamedStructure => {
                 let extra = builder.type_extra_data::<TypeNamedStructure>(item.data);
                 if data.mode == TypeFormatDataMode::Percent {
-                    write!(w, "%{}", extra.id.fmt(builder))?;
+                    put!(w; "%", extra.id.fmt(builder))?;
                 } else {
                     match extra.body {
                         Type::NONE => w.write_str("opaque")?,
@@ -1639,6 +1628,10 @@ mod tests {
         }
         assert_eq!(TypeStructureKind::Packed.name(), "packed");
         assert_eq!(Type::PTR_AMDGPU_CONSTANT, Type(22));
+        // `Type::format` looks named types up by index.
+        for (index, &(ty, _)) in Type::NAMED.iter().enumerate() {
+            assert_eq!(ty, Type(index as u32));
+        }
     }
 
     #[test]

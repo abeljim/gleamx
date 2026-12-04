@@ -631,7 +631,8 @@ impl Constant {
         }
         if data.flags.percent {
             let ty = data.constant.type_of(builder);
-            write!(w, "{} ", ty.fmt(builder, TypeFormatDataMode::Percent))?;
+            Type::format(ty.fmt(builder, TypeFormatDataMode::Percent), w)?;
+            w.write_char(' ')?;
         }
         assert!(data.constant != Constant::NO_INIT);
         if let Some(name) = data.constant.tag_name() {
@@ -655,7 +656,7 @@ impl Constant {
                             ConstantTag::NegativeInteger => false,
                             _ => unreachable!(),
                         };
-                        w.write_str(&format_big_int_decimal(limbs, positive))?;
+                        write_big_int_decimal(limbs, positive, w)?;
                     }
                     tag @ (ConstantTag::Half | ConstantTag::Bfloat) => write!(
                         w,
@@ -727,7 +728,7 @@ impl Constant {
                             if index > 0 {
                                 w.write_str(", ")?;
                             }
-                            write!(w, "{}", val.fmt(builder, percent))?;
+                            put!(w; val.fmt(builder, percent))?;
                         }
                         w.write_str(match tag {
                             ConstantTag::Structure => " }",
@@ -745,33 +746,24 @@ impl Constant {
                             if index > 0 {
                                 w.write_str(", ")?;
                             }
-                            write!(w, "{}", extra.value.fmt(builder, percent))?;
+                            put!(w; extra.value.fmt(builder, percent))?;
                         }
                         w.write_char('>')?;
                     }
                     ConstantTag::String => {
-                        write!(w, "c{}", String(item.data).fmt_q(builder))?;
+                        put!(w; "c", String(item.data).fmt_q(builder))?;
                     }
                     tag @ ConstantTag::Blockaddress => {
                         let extra = builder.constant_extra_data::<ConstantBlockAddress>(item.data);
                         let function = extra.function.ptr_const(builder);
                         let global = function.global;
                         let block = extra.block.to_inst(function);
-                        write!(w, "{}({}, ", tag.name(), global.fmt(builder))?;
-                        write!(
-                            w,
-                            "{})",
-                            block.fmt(extra.function, builder, FormatFlags::default())
-                        )?;
+                        put!(w; tag.name(), "(", global.fmt(builder), ", ")?;
+                        put!(w; block.fmt(extra.function, builder, FormatFlags::default()), ")")?;
                     }
                     tag @ (ConstantTag::DsoLocalEquivalent | ConstantTag::NoCfi) => {
                         let function = FunctionIndex(item.data);
-                        write!(
-                            w,
-                            "{} {}",
-                            tag.name(),
-                            function.ptr_const(builder).global.fmt(builder)
-                        )?;
+                        put!(w; tag.name(), " ", function.ptr_const(builder).global.fmt(builder))?;
                     }
                     tag @ (ConstantTag::Trunc
                     | ConstantTag::Ptrtoint
@@ -779,11 +771,12 @@ impl Constant {
                     | ConstantTag::Bitcast
                     | ConstantTag::Addrspacecast) => {
                         let extra = builder.constant_extra_data::<ConstantCast>(item.data);
-                        write!(w, "{} ({}", tag.name(), extra.val.fmt(builder, percent))?;
-                        write!(
-                            w,
-                            " to {})",
-                            extra.type_.fmt(builder, TypeFormatDataMode::Percent)
+                        put!(w; tag.name(), " (", extra.val.fmt(builder, percent))?;
+                        put!(
+                            w;
+                            " to ",
+                            extra.type_.fmt(builder, TypeFormatDataMode::Percent),
+                            ")",
                         )?;
                     }
                     tag @ (ConstantTag::Getelementptr | ConstantTag::GetelementptrInbounds) => {
@@ -795,16 +788,17 @@ impl Constant {
                         w.write_str(tag.name())?;
                         // gleamx fix: LLVM 22 prints `inrange(start, end)` after the flags.
                         if let Some(range) = ConstantGetElementPtr::in_range(item.data, builder) {
-                            write!(w, " inrange({}, {})", range.start, range.end)?;
+                            put!(w; " inrange(", range.start, ", ", range.end, ")")?;
                         }
-                        write!(
-                            w,
-                            " ({}, ",
-                            extra.data.type_.fmt(builder, TypeFormatDataMode::Percent)
+                        put!(
+                            w;
+                            " (",
+                            extra.data.type_.fmt(builder, TypeFormatDataMode::Percent),
+                            ", ",
                         )?;
-                        write!(w, "{}", extra.data.base.fmt(builder, percent))?;
+                        put!(w; extra.data.base.fmt(builder, percent))?;
                         for index in indices {
-                            write!(w, ", {}", index.fmt(builder, percent))?;
+                            put!(w; ", ", index.fmt(builder, percent))?;
                         }
                         w.write_char(')')?;
                     }
@@ -817,8 +811,8 @@ impl Constant {
                     // gleamx fix: no `shl` constant tag (see `ConstantTag`).
                     | ConstantTag::Xor) => {
                         let extra = builder.constant_extra_data::<ConstantBinary>(item.data);
-                        write!(w, "{} ({}, ", tag.name(), extra.lhs.fmt(builder, percent))?;
-                        write!(w, "{})", extra.rhs.fmt(builder, percent))?;
+                        put!(w; tag.name(), " (", extra.lhs.fmt(builder, percent), ", ")?;
+                        put!(w; extra.rhs.fmt(builder, percent), ")")?;
                     }
                     tag @ (ConstantTag::Asm
                     | ConstantTag::AsmSideeffect
@@ -837,17 +831,18 @@ impl Constant {
                     | ConstantTag::AsmAlignstackInteldialectUnwind
                     | ConstantTag::AsmSideeffectAlignstackInteldialectUnwind) => {
                         let extra = builder.constant_extra_data::<ConstantAssembly>(item.data);
-                        write!(
-                            w,
-                            "{} {}, {}",
+                        put!(
+                            w;
                             tag.name(),
+                            " ",
                             extra.assembly.fmt_q(builder),
+                            ", ",
                             extra.constraints.fmt_q(builder),
                         )?;
                     }
                 }
             }
-            ConstantUnwrapResult::Global(global) => write!(w, "{}", global.fmt(builder))?,
+            ConstantUnwrapResult::Global(global) => put!(w; global.fmt(builder))?,
         }
         Ok(())
     }
@@ -1034,6 +1029,25 @@ impl ConstantExtraDataTrail {
         let items = trail.next(len, &builder.constant_extra);
         self.index = trail.index;
         items
+    }
+}
+
+/// Writes `std.math.big.int.Const{ .limbs = limbs, .positive = positive }`
+/// in decimal, like [`format_big_int_decimal`] but without allocating when
+/// the magnitude fits in 64 bits.
+pub(crate) fn write_big_int_decimal(
+    limbs: &[u64],
+    positive: bool,
+    w: &mut dyn fmt::Write,
+) -> fmt::Result {
+    match *limbs {
+        [limb] => {
+            if !positive && limb != 0 {
+                w.write_char('-')?;
+            }
+            write_int(w, limb)
+        }
+        _ => w.write_str(&format_big_int_decimal(limbs, positive)),
     }
 }
 
