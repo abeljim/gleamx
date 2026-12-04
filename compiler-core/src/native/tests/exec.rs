@@ -69,6 +69,7 @@ macro_rules! cases {
 cases!(
     assert_fails,
     assert_message,
+    assignment_values,
     captures_and_pipes,
     case_guards,
     closures,
