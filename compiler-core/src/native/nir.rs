@@ -91,6 +91,10 @@ pub struct Function {
     pub body: Stmt,
     /// The 1-based source line of the definition, for panics and debug info.
     pub line: u32,
+    /// The parameters the function borrows (inferred by `borrow`): its
+    /// callers keep their references, and it neither consumes nor drops
+    /// them. The others are owned, as by default.
+    pub borrowed: Vec<Var>,
 }
 
 impl Function {
@@ -826,6 +830,9 @@ impl fmt::Display for Function {
         for (i, param) in self.params.iter().enumerate() {
             if i > 0 {
                 f.write_str(", ")?;
+            }
+            if self.borrowed.contains(param) {
+                f.write_str("&")?;
             }
             write!(f, "{}", DisplayVar(self, *param))?;
         }

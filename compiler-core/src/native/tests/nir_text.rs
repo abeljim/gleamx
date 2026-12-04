@@ -147,6 +147,7 @@ fn tokenize(text: &str) -> Vec<Token> {
                 '.' => ".",
                 '#' => "#",
                 '@' => "@",
+                '&' => "&",
                 '|' => "|",
                 ':' => ":",
                 _ => panic!("unexpected character {c:?}"),
@@ -458,7 +459,23 @@ impl Parser {
         self.expect_word("fn");
         let symbol = self.string();
         self.expect("(");
-        let params = self.vars_until(")");
+        let mut params = vec![];
+        let mut borrowed = vec![];
+        while !self.at_punct(")") {
+            let is_borrowed = self.at_punct("&");
+            if is_borrowed {
+                self.position += 1;
+            }
+            let param = self.var();
+            if is_borrowed {
+                borrowed.push(param);
+            }
+            params.push(param);
+            if self.at_punct(",") {
+                self.position += 1;
+            }
+        }
+        self.position += 1;
         self.expect("{");
         let body = self.stmt();
         self.expect("}");
@@ -478,6 +495,7 @@ impl Parser {
             vars,
             body,
             line: 1,
+            borrowed,
         }
     }
 

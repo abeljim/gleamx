@@ -1489,6 +1489,7 @@ fn "t.pair_via_closure"(v0:captured, v1:x) {
             vars: generator.vars,
             body,
             line: 1,
+            borrowed: vec![],
         });
         module
     }

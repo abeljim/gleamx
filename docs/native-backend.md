@@ -112,8 +112,45 @@ A variable's `Repr` comes from its type and lets `rc` and codegen skip work:
 Freeing an object drops its fields iteratively, with an explicit work list,
 so a long list does not overflow the C stack.
 
-Planned (not in the first slice): Perceus reuse of freed cells, borrow
-inference for parameters, unboxed `Int`/`Float` locals.
+### Reuse
+
+`native::reuse` (before `rc`) implements Perceus reuse: when an object read
+with `Field` (so a `FIELDS` object) dies on a path that then constructs an
+object with as many fields, `let w = reset x` goes right after `x`'s last use
+(a use that only reads it) and the first such construct on each path
+becomes `Reuse { token: w, .. }`. `reset` (`gleam_rt_reset`) drops a unique
+object's fields, overwriting them with `Nil`, and hands over its memory as
+the token; a shared object loses a reference and the token is `Nil`. `Reuse`
+writes the new object over the token's when it has as many fields (checked
+at run time: a `Field` layout is a lower bound for other modules' records),
+else frees it and allocates. Tokens are counted like any value, so an unused
+one is dropped, freeing the memory. `list.map`, `list.reverse` or a tree
+insert on unique data thus rewrite cells in place.
+
+After `rc`, fields read from the object and dupped right away, then unused
+until the reset, are not dupped: the reset keeps them (`Reset { kept }`),
+handing them the field's reference when unique and dupping them when shared
+(Lean's `ExpandResetReuse`), so a unique reset changes no other counts.
+
+### Borrowed parameters
+
+`native::borrow` (after `reuse`, before `rc`) infers which parameters of the
+functions called directly in the module can be borrowed (Lean's borrow
+inference): all start borrowed; one becomes owned when the function returns
+it, stores it, passes it to a closure, a join point or an owned parameter,
+or resets it or a field of it; and a parameter becomes owned when a tail
+call passes it an owned variable, which would otherwise have to be dropped
+after the call. A borrowed parameter, and the fields read from it, are never
+dropped and are dupped only where consumed, so read-only traversals
+(`list.fold`, `list.contains`, `list.length`) touch no counts.
+
+Other modules, closures and function values keep the owned convention: a
+function `f` borrowing any parameter becomes a private worker `f$borrow`,
+and `f` a wrapper calling it then dropping the borrowed arguments. Direct
+calls in the module call the worker; `Function::borrowed` lists its borrowed
+parameters, which `rc` and the validator use at call sites.
+
+Planned: unboxed `Int`/`Float` locals.
 
 ## Ints
 

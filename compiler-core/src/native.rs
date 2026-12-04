@@ -1,11 +1,12 @@
 //! The native target: Gleam to LLVM bitcode, linked by clang.
 //!
 //! See `docs/native-backend.md`. `lower` turns a typed module into NIR,
-//! `reuse` lets dying objects' memory be reused, `rc` inserts reference
-//! counting, `llvm` writes bitcode, and `runtime`
+//! `reuse` lets dying objects' memory be reused, `borrow` infers borrowed
+//! parameters, `rc` inserts reference counting, `llvm` writes bitcode, and `runtime`
 //! holds the C runtime the program is linked with.
 
 pub mod bits;
+pub mod borrow;
 pub mod interp;
 pub mod llvm;
 pub mod lower;
@@ -52,6 +53,8 @@ pub fn module_nir(config: &ModuleConfig<'_>) -> Result<nir::Module, Error> {
     let module = lower::module(config)?;
     check(&module, validate::Phase::BeforeRc);
     let module = reuse::module(module);
+    check(&module, validate::Phase::BeforeRc);
+    let module = borrow::module(module);
     check(&module, validate::Phase::BeforeRc);
     let module = rc::module(module);
     check(&module, validate::Phase::AfterRc);

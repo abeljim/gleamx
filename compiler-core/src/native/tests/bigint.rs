@@ -208,6 +208,7 @@ impl Builder {
             vars: self.vars,
             body,
             line: 1,
+            borrowed: vec![],
         }
     }
 }

@@ -28,25 +28,118 @@
 //! `let x = call f(..); return x` nothing comes between the call and the
 //! return and tail calls stay tail calls.
 
-use super::nir::{Expr, Function, JoinId, Module, ObjectLayout, Stmt, Var, with_stack};
+use super::nir::{Expr, Function, JoinId, Module, ObjectLayout, Stmt, Symbol, Var, with_stack};
 use std::collections::{BTreeSet, HashMap};
 
 /// A set of counted variables, ordered so the output is deterministic.
 pub type VarSet = BTreeSet<Var>;
 
 pub fn module(mut module: Module) -> Module {
+    let signatures = signatures(&module);
     for function in &mut module.functions {
-        function_rc(function);
+        function_rc(function, &signatures);
     }
     module
 }
 
-fn function_rc(function: &mut Function) {
+/// Which parameters each function of `module` borrows, for those that
+/// borrow any (see [`Function::borrowed`]); other callees own them all.
+pub fn signatures(module: &Module) -> HashMap<Symbol, Vec<bool>> {
+    module
+        .functions
+        .iter()
+        .filter(|function| !function.borrowed.is_empty())
+        .map(|function| {
+            let borrowed = function
+                .params
+                .iter()
+                .map(|param| function.borrowed.contains(param))
+                .collect();
+            (function.symbol.clone(), borrowed)
+        })
+        .collect()
+}
+
+/// The variables `function` does not own: its borrowed parameters and the
+/// results of reading fields of them (transitively). They stay valid for the
+/// whole call, are never dropped, and are dupped where they are consumed.
+pub fn borrowed_vars(function: &Function) -> VarSet {
+    fn collect(function: &Function, stmt: &Stmt, borrowed: &mut VarSet) {
+        with_stack(|| collect_unguarded(function, stmt, borrowed))
+    }
+    fn collect_unguarded(function: &Function, mut stmt: &Stmt, borrowed: &mut VarSet) {
+        loop {
+            match stmt {
+                Stmt::Let { var, expr, body } => {
+                    if let Expr::Field { object, .. } = expr
+                        && borrowed.contains(object)
+                        && function.repr(*var).is_counted()
+                    {
+                        let _ = borrowed.insert(*var);
+                    }
+                    stmt = body;
+                }
+                Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => stmt = body,
+                Stmt::Switch { cases, default, .. } => {
+                    for (_, case) in cases {
+                        collect(function, case, borrowed);
+                    }
+                    stmt = default;
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    collect(function, then, borrowed);
+                    stmt = otherwise;
+                }
+                Stmt::Join { body, rest, .. } => {
+                    collect(function, body, borrowed);
+                    stmt = rest;
+                }
+                Stmt::Return(_) | Stmt::Jump { .. } | Stmt::Panic { .. } => return,
+            }
+        }
+    }
+    let mut borrowed: VarSet = function.borrowed.iter().copied().collect();
+    if !borrowed.is_empty() {
+        collect(function, &function.body, &mut borrowed);
+    }
+    borrowed
+}
+
+/// The consumed and the borrowed operands of `let x = expr` (`x` counted or
+/// not), given the borrowing functions' `signatures`: a call passes the
+/// arguments of borrowed parameters without consuming them.
+pub fn let_operands(
+    expr: &Expr,
+    result_counted: bool,
+    signatures: &HashMap<Symbol, Vec<bool>>,
+) -> (Vec<Var>, Vec<Var>) {
+    if let Expr::Call { symbol, args } = expr
+        && let Some(signature) = signatures.get(symbol)
+    {
+        let (borrowed, consumed): (Vec<_>, Vec<_>) = args
+            .iter()
+            .enumerate()
+            .partition(|(index, _)| signature.get(*index) == Some(&true));
+        let vars = |args: Vec<(usize, &Var)>| args.into_iter().map(|(_, var)| *var).collect();
+        return (vars(consumed), vars(borrowed));
+    }
+    match Operands::of_let(expr, result_counted) {
+        Operands::Consumed(vars) => (vars, vec![]),
+        Operands::Borrowed(vars) => (vec![], vars),
+    }
+}
+
+fn function_rc(function: &mut Function, signatures: &HashMap<Symbol, Vec<bool>>) {
     let joins = join_free_vars(function);
+    let borrowed = borrowed_vars(function);
     let body = std::mem::replace(&mut function.body, Stmt::Return(Var(0)));
     let rc = Rc {
         function: &*function,
         joins,
+        borrowed,
+        signatures,
     };
     let params: VarSet = function
         .params
@@ -266,11 +359,30 @@ struct Rc<'a> {
     /// The counted free variables of each join point's body, minus its
     /// parameters: what a jump to it hands over.
     joins: HashMap<JoinId, VarSet>,
+    /// See [`borrowed_vars`].
+    borrowed: VarSet,
+    signatures: &'a HashMap<Symbol, Vec<bool>>,
 }
 
 impl Rc<'_> {
+    /// Whether `var` is counted and owned: borrowed variables are not.
     fn counted(&self, var: Var) -> bool {
-        self.function.repr(var).is_counted()
+        self.function.repr(var).is_counted() && !self.borrowed.contains(&var)
+    }
+
+    /// `stmt` with a dup before it of each borrowed variable in `consumed`,
+    /// once per occurrence: a borrowed variable that is consumed needs a
+    /// reference of its own.
+    fn dup_borrowed(&self, consumed: &[Var], mut stmt: Stmt) -> Stmt {
+        for var in consumed.iter().rev() {
+            if self.borrowed.contains(var) {
+                stmt = Stmt::Dup {
+                    var: *var,
+                    body: Box::new(stmt),
+                };
+            }
+        }
+        stmt
     }
 
     /// The rewritten statement, its counted free variables (which the
@@ -286,7 +398,7 @@ impl Rc<'_> {
 
             Stmt::Return(var) => {
                 let free = self.counted_set([var]);
-                (Stmt::Return(var), free, false)
+                (self.dup_borrowed(&[var], Stmt::Return(var)), free, false)
             }
 
             Stmt::Switch {
@@ -369,7 +481,14 @@ impl Rc<'_> {
                 let consumed = self.counted_vec(&args);
                 let mut free = handed_over.clone();
                 free.extend(consumed.iter().copied());
-                let stmt = self.dup_consumed(&consumed, &handed_over, Stmt::Jump { id, args });
+                let jump = self.dup_borrowed(
+                    &args,
+                    Stmt::Jump {
+                        id,
+                        args: args.clone(),
+                    },
+                );
+                let stmt = self.dup_consumed(&consumed, &handed_over, jump);
                 (stmt, free, false)
             }
 
@@ -400,10 +519,9 @@ impl Rc<'_> {
         let (body, body_used, panics) = self.stmt(body);
         let field = matches!(expr, Expr::Field { .. });
         let var_counted = self.counted(var);
-        let (consumed, borrowed) = match Operands::of_let(&expr, var_counted) {
-            Operands::Consumed(vars) => (self.counted_vec(&vars), vec![]),
-            Operands::Borrowed(vars) => (vec![], self.counted_vec(&vars)),
-        };
+        let (all_consumed, borrowed) = let_operands(&expr, var_counted, self.signatures);
+        let consumed = self.counted_vec(&all_consumed);
+        let borrowed = self.counted_vec(&borrowed);
 
         let mut free = body_used.clone();
         let _ = free.remove(&var);
@@ -434,6 +552,7 @@ impl Rc<'_> {
             expr,
             body: Box::new(body),
         };
+        let stmt = self.dup_borrowed(&all_consumed, stmt);
         (self.dup_consumed(&consumed, &body_used, stmt), free, panics)
     }
 
@@ -552,10 +671,17 @@ impl Operands {
 ///
 /// `Dup` and `Drop` count as uses, so this works before and after `rc`.
 pub fn join_free_vars(function: &Function) -> HashMap<JoinId, VarSet> {
+    let borrowed = borrowed_vars(function);
     let mut joins = HashMap::new();
     loop {
         let mut changed = false;
-        let _ = free_vars(function, &function.body, &mut joins, &mut changed);
+        let _ = free_vars(
+            function,
+            &borrowed,
+            &function.body,
+            &mut joins,
+            &mut changed,
+        );
         if !changed {
             return joins;
         }
@@ -564,28 +690,32 @@ pub fn join_free_vars(function: &Function) -> HashMap<JoinId, VarSet> {
 
 fn free_vars(
     function: &Function,
+    borrowed: &VarSet,
     stmt: &Stmt,
     joins: &mut HashMap<JoinId, VarSet>,
     changed: &mut bool,
 ) -> VarSet {
-    with_stack(|| free_vars_unguarded(function, stmt, joins, changed))
+    with_stack(|| free_vars_unguarded(function, borrowed, stmt, joins, changed))
 }
 
 fn free_vars_unguarded(
     function: &Function,
+    borrowed: &VarSet,
     stmt: &Stmt,
     joins: &mut HashMap<JoinId, VarSet>,
     changed: &mut bool,
 ) -> VarSet {
+    // Borrowed variables are not handed over: they are valid everywhere.
     let counted = |var: &Var| {
-        function
-            .vars
-            .get(var.0 as usize)
-            .is_some_and(|info| info.repr.is_counted())
+        !borrowed.contains(var)
+            && function
+                .vars
+                .get(var.0 as usize)
+                .is_some_and(|info| info.repr.is_counted())
     };
     match stmt {
         Stmt::Let { var, expr, body } => {
-            let mut free = free_vars(function, body, joins, changed);
+            let mut free = free_vars(function, borrowed, body, joins, changed);
             let _ = free.remove(var);
             free.extend(Operands::of(expr).vars().iter().filter(|v| counted(v)));
             free
@@ -597,9 +727,9 @@ fn free_vars_unguarded(
             default,
             ..
         } => {
-            let mut free = free_vars(function, default, joins, changed);
+            let mut free = free_vars(function, borrowed, default, joins, changed);
             for (_, case) in cases {
-                free.extend(free_vars(function, case, joins, changed));
+                free.extend(free_vars(function, borrowed, case, joins, changed));
             }
             free.extend(std::iter::once(*value).filter(counted));
             free
@@ -609,8 +739,8 @@ fn free_vars_unguarded(
             then,
             otherwise,
         } => {
-            let mut free = free_vars(function, then, joins, changed);
-            free.extend(free_vars(function, otherwise, joins, changed));
+            let mut free = free_vars(function, borrowed, then, joins, changed);
+            free.extend(free_vars(function, borrowed, otherwise, joins, changed));
             free.extend(std::iter::once(*condition).filter(counted));
             free
         }
@@ -620,7 +750,7 @@ fn free_vars_unguarded(
             body,
             rest,
         } => {
-            let mut body_free = free_vars(function, body, joins, changed);
+            let mut body_free = free_vars(function, borrowed, body, joins, changed);
             for param in params {
                 let _ = body_free.remove(param);
             }
@@ -629,7 +759,7 @@ fn free_vars_unguarded(
                 *known = body_free;
                 *changed = true;
             }
-            free_vars(function, rest, joins, changed)
+            free_vars(function, borrowed, rest, joins, changed)
         }
         Stmt::Jump { id, args } => {
             let mut free = joins.get(id).cloned().unwrap_or_default();
@@ -637,7 +767,7 @@ fn free_vars_unguarded(
             free
         }
         Stmt::Dup { var, body } | Stmt::Drop { var, body } => {
-            let mut free = free_vars(function, body, joins, changed);
+            let mut free = free_vars(function, borrowed, body, joins, changed);
             free.extend(std::iter::once(*var).filter(counted));
             free
         }

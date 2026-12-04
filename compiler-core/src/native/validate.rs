@@ -27,10 +27,10 @@
 
 use super::nir::{
     BitArrayOp, Expr, Function, JoinId, Module, ObjectLayout, Repr, Segment, Stmt, SwitchOn,
-    TypeDesc, Var, with_stack,
+    Symbol, TypeDesc, Var, with_stack,
 };
 use super::nir::{MAX_FIXNUM, MIN_FIXNUM, fixnum_value};
-use super::rc::{Operands, VarSet, join_free_vars};
+use super::rc::{Operands, VarSet, borrowed_vars, join_free_vars, let_operands, signatures};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +116,8 @@ pub fn function(module: &Module, function: &Function, phase: Phase) -> Vec<Strin
         joins_defined: HashSet::new(),
         joins_in_scope: HashMap::new(),
         join_free: join_free_vars(function),
+        borrowed: borrowed_vars(function),
+        signatures: signatures(module),
     };
     for param in &function.params {
         checker.define(*param);
@@ -124,7 +126,7 @@ pub fn function(module: &Module, function: &Function, phase: Phase) -> Vec<Strin
     if checker.errors.is_empty() && phase == Phase::AfterRc {
         let mut state = State::default();
         for param in &function.params {
-            if checker.counted(*param) {
+            if checker.counted(*param) && !function.borrowed.contains(param) {
                 state.add(*param);
             }
         }
@@ -148,6 +150,9 @@ struct Checker<'a> {
     /// Join points in scope, with their arity.
     joins_in_scope: HashMap<JoinId, usize>,
     join_free: HashMap<JoinId, VarSet>,
+    /// Borrowed parameters and fields read from them: alive throughout.
+    borrowed: VarSet,
+    signatures: HashMap<Symbol, Vec<bool>>,
 }
 
 impl Checker<'_> {
@@ -494,17 +499,12 @@ impl Checker<'_> {
         match stmt {
             Stmt::Let { var, expr, body } => {
                 let var_counted = self.counted(*var);
-                match Operands::of_let(expr, var_counted) {
-                    Operands::Consumed(vars) => {
-                        for operand in vars {
-                            self.consume(&mut state, operand, "consumed");
-                        }
-                    }
-                    Operands::Borrowed(vars) => {
-                        for operand in vars {
-                            self.borrow(&state, operand);
-                        }
-                    }
+                let (consumed, borrowed) = let_operands(expr, var_counted, &self.signatures);
+                for operand in consumed {
+                    self.consume(&mut state, operand, "consumed");
+                }
+                for operand in borrowed {
+                    self.borrow(&state, operand);
                 }
                 if let Expr::Reset { object, kept } = expr {
                     // The kept fields take over the object's references.
@@ -604,7 +604,7 @@ impl Checker<'_> {
     fn alive(&self, state: &State, var: Var) -> bool {
         let mut var = var;
         loop {
-            if state.owned(var) > 0 {
+            if state.owned(var) > 0 || self.borrowed.contains(&var) {
                 return true;
             }
             match state.borrowed_from.get(&var) {

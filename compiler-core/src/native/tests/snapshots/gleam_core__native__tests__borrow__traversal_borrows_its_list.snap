@@ -1,0 +1,62 @@
+---
+source: compiler-core/src/native/tests/borrow.rs
+assertion_line: 45
+expression: "\nmodule t\n\nfn \"t.count\"(v0:list, v1:acc) {\n  switch tag v0:list {\n    1 ->\n      let v2:rest = v0.1 (fields/2)\n      let v3* = #0(v1)\n      let v4 = call \"t.count\"(v2, v3)\n      return v4\n    _ ->\n      return v1\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1 = #0\n  let v2 = #1(v0, v1)\n  let v3 = #1(v0, v2)\n  let v4 = #0\n  let v5 = call \"t.count\"(v3, v4)\n  let v6* = #0(v5, v3)\n  return v6\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.count"(v0:list, v1:acc) {
+  switch tag v0:list {
+    1 ->
+      let v2:rest = v0.1 (fields/2)
+      let v3* = #0(v1)
+      let v4 = call "t.count"(v2, v3)
+      return v4
+    _ ->
+      return v1
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1 = #0
+  let v2 = #1(v0, v1)
+  let v3 = #1(v0, v2)
+  let v4 = #0
+  let v5 = call "t.count"(v3, v4)
+  let v6* = #0(v5, v3)
+  return v6
+}
+----- AFTER BORROW AND RC
+module t
+
+fn "t.count"(v0:list, v1:acc) {
+  let v2 = call "t.count$borrow"(v0:list, v1:acc)
+  drop v0:list
+  return v2
+}
+
+private fn "t.count$borrow"(&v0:list, v1:acc) {
+  switch tag v0:list {
+    1 ->
+      let v2:rest = v0:list.1 (fields/2)
+      let v3* = #0(v1:acc)
+      let v4 = call "t.count$borrow"(v2:rest, v3*)
+      return v4
+    _ ->
+      return v1:acc
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1 = #0
+  let v2 = #1(v0!, v1)
+  let v3 = #1(v0!, v2)
+  let v4 = #0
+  let v5 = call "t.count$borrow"(v3, v4)
+  let v6* = #0(v5, v3)
+  return v6*
+}

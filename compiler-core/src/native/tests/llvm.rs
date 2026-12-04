@@ -130,6 +130,7 @@ impl F {
             vars: self.vars,
             body,
             line: self.line,
+            borrowed: vec![],
         }
     }
 

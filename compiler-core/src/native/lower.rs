@@ -172,6 +172,7 @@ impl Lowerer<'_> {
             vars: ctx.vars,
             body,
             line,
+            borrowed: vec![],
         });
         Ok(())
     }
@@ -415,6 +416,7 @@ impl Lowerer<'_> {
                 vars: ctx.vars,
                 body,
                 line,
+                borrowed: vec![],
             });
         }
         Ok(symbol)
@@ -452,6 +454,7 @@ pub(crate) fn external_wrapper_function(
         vars: ctx.vars,
         body,
         line,
+        borrowed: vec![],
     }
 }
 

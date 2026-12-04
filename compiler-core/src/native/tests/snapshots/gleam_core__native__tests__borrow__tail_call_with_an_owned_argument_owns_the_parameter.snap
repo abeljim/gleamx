@@ -1,0 +1,60 @@
+---
+source: compiler-core/src/native/tests/borrow.rs
+assertion_line: 80
+expression: "\nmodule t\n\nexternal string_length/1 from \"ffi.c\"\n\nfn \"t.length\"(v0:s*) {\n  let v1 = call_external \"string_length\"(v0)\n  return v1\n}\n\nfn \"t.f\"(v0:a*, v1:b*) {\n  let v2* = string_concat(v0, v1)\n  let v3 = call \"t.length\"(v2)\n  return v3\n}\n\nfn \"t.main\"() {\n  let v0* = \"ab\"\n  let v1* = \"c\"\n  let v2 = call \"t.f\"(v0, v1)\n  let v3* = #0(v2, v0)\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+external string_length/1 from "ffi.c"
+
+fn "t.length"(v0:s*) {
+  let v1 = call_external "string_length"(v0)
+  return v1
+}
+
+fn "t.f"(v0:a*, v1:b*) {
+  let v2* = string_concat(v0, v1)
+  let v3 = call "t.length"(v2)
+  return v3
+}
+
+fn "t.main"() {
+  let v0* = "ab"
+  let v1* = "c"
+  let v2 = call "t.f"(v0, v1)
+  let v3* = #0(v2, v0)
+  return v3
+}
+----- AFTER BORROW AND RC
+module t
+external string_length/1 from "ffi.c"
+
+fn "t.length"(v0:s*) {
+  let v1 = call_external "string_length"(v0:s*)
+  drop v0:s*
+  return v1
+}
+
+fn "t.f"(v0:a*, v1:b*) {
+  let v2 = call "t.f$borrow"(v0:a*, v1:b*)
+  drop v0:a*
+  drop v1:b*
+  return v2
+}
+
+private fn "t.f$borrow"(&v0:a*, &v1:b*) {
+  let v2* = string_concat(v0:a*, v1:b*)
+  let v3 = call "t.length"(v2*)
+  return v3
+}
+
+fn "t.main"() {
+  let v0* = "ab"
+  let v1* = "c"
+  let v2 = call "t.f$borrow"(v0*, v1*)
+  drop v1*
+  let v3* = #0(v2, v0*)
+  return v3*
+}

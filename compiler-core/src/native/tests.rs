@@ -2,6 +2,7 @@
 
 mod bigint;
 mod bit_array;
+mod borrow;
 mod exec;
 mod inspect;
 mod interp;

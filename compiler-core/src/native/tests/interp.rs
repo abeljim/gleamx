@@ -112,6 +112,7 @@ fn bigint_in_fixnum_range_is_malformed() {
                     body: Box::new(nir::Stmt::Return(nir::Var(0))),
                 },
                 line: 1,
+                borrowed: vec![],
             }],
             constants: vec![],
             externals: vec![],
