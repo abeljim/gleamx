@@ -28,6 +28,7 @@ const MAX_INT: i64 = (1 << 62) - 1;
 const MIN_INT: i64 = -(1 << 62);
 
 const FFI_C: &str = include_str!("llvm_ffi.c");
+const RUNTIME_STRESS_C: &str = include_str!("runtime_stress.c");
 
 // --- Building NIR --------------------------------------------------------
 
@@ -495,18 +496,77 @@ fn runtime_compiles_without_warnings() {
     let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
     let c = dir.write("gleam_rt.c", runtime::GLEAM_RT_C);
     let ffi = dir.write("ffi.c", FFI_C);
-    for source in [c, ffi] {
+    let stress = dir.write("runtime_stress.c", RUNTIME_STRESS_C);
+    // The runtime also has a mode allocating every object with malloc.
+    for (source, define) in [
+        (&c, None),
+        (&c, Some("-DGLEAM_RT_SYSTEM_MALLOC")),
+        (&ffi, None),
+        (&stress, None),
+    ] {
         let output = command_output(
             Command::new(&clang)
                 .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-c"])
-                .arg(&source)
+                .args(define)
+                .arg("-I")
+                .arg(dir.path(""))
+                .arg(source)
                 .arg("-o")
                 .arg(dir.path("out.o")),
         );
         assert!(
             output.status.success(),
-            "{} has warnings:\n{}",
+            "{} {define:?} has warnings:\n{}",
             source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// `runtime_stress.c` exercises the allocator with objects of every kind
+/// and size, checking that live objects never change and nothing leaks, with
+/// the runtime's own allocator and with malloc (which also checks the size
+/// each object's header implies), and with weak hashes (dict collision
+/// nodes). To run it under AddressSanitizer, see its header comment.
+#[test]
+fn runtime_allocator_stress() {
+    let Some(clang) = clang() else { return };
+    let dir = TestDir::new("runtime-stress");
+    let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
+    let c = dir.write("gleam_rt.c", runtime::GLEAM_RT_C);
+    let stress = dir.write("runtime_stress.c", RUNTIME_STRESS_C);
+    for defines in [
+        &[][..],
+        &["-DGLEAM_RT_SYSTEM_MALLOC"],
+        &["-DGLEAM_RT_WEAK_HASH=0x3FF"],
+    ] {
+        let exe = dir.path("stress");
+        let output = command_output(
+            Command::new(&clang)
+                .args(["-O2", "-w"])
+                .args(defines)
+                .arg("-I")
+                .arg(dir.path(""))
+                .arg(&c)
+                .arg(&stress)
+                .arg("-lm")
+                .arg("-o")
+                .arg(&exe),
+        );
+        assert!(
+            output.status.success(),
+            "clang {defines:?} failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let output = command_output(
+            Command::new(&exe)
+                .arg("20000")
+                .env("GLEAM_RT_CHECK_LEAKS", "1"),
+        );
+        assert!(
+            output.status.success() && output.stdout == b"ok\n",
+            "stress test {defines:?} failed ({}):\n{}",
+            output.status,
             String::from_utf8_lossy(&output.stderr)
         );
     }

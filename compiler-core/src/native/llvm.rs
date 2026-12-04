@@ -325,6 +325,24 @@ fn set_function_attributes(b: &mut Builder, function: FunctionIndex, attributes:
     function.set_attributes(attributes, b);
 }
 
+/// The largest small object, in words: objects of up to 8 * SMALL_WORDS
+/// bytes have a size class in the runtime's allocator (`SMALL_WORDS` in
+/// `runtime/gleam_rt.c`).
+pub(crate) const SMALL_WORDS: u64 = 32;
+
+/// The runtime's global variables generated code uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RuntimeVariable {
+    /// `gleam_rt_size_class gleam_rt_size_classes[SMALL_WORDS + 1]`: for
+    /// the size class n (blocks of 8 * n bytes), at offset 16 * n,
+    /// `free_block *recent`, the last blocks of the class freed (each linked
+    /// to the next by its first word), and at 16 * n + 8 `uint64_t
+    /// recent_count`, their number.
+    SizeClasses,
+    /// `int64_t gleam_rt_live_objects`: objects allocated and not freed.
+    LiveObjects,
+}
+
 /// The runtime functions generated code calls (`runtime/gleam_rt.c`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RuntimeFunction {
@@ -478,6 +496,7 @@ pub(crate) struct State<'m> {
     constants_in_progress: Vec<nir::Symbol>,
     /// Other modules' constant globals.
     external_constants: HashMap<nir::Symbol, VariableIndex>,
+    runtime_variables: HashMap<RuntimeVariable, VariableIndex>,
     /// Pointers to type descriptors.
     type_descs: HashMap<nir::TypeDesc, Constant>,
     /// Custom type descriptor globals, defined here or declared.
@@ -512,6 +531,7 @@ impl<'m> State<'m> {
             constant_words: HashMap::new(),
             constants_in_progress: Vec::new(),
             external_constants: HashMap::new(),
+            runtime_variables: HashMap::new(),
             type_descs: HashMap::new(),
             custom_type_descs: HashMap::new(),
             next_private: 0,
@@ -829,6 +849,25 @@ impl<'m> State<'m> {
             }
             nir::ConstantValue::BitArray { bytes, size } => self.bits_constant(b, bytes, *size),
         }
+    }
+
+    /// The runtime's global variable `which`, declared.
+    pub fn runtime_variable(&mut self, b: &mut Builder, which: RuntimeVariable) -> Constant {
+        if let Some(variable) = self.runtime_variables.get(&which) {
+            return variable.to_const(b);
+        }
+        let (name, ty) = match which {
+            RuntimeVariable::SizeClasses => (
+                "gleam_rt_size_classes",
+                b.array_type(2 * (SMALL_WORDS + 1), Type::I64),
+            ),
+            RuntimeVariable::LiveObjects => ("gleam_rt_live_objects", Type::I64),
+        };
+        let name = b.strtab_string(name.as_bytes());
+        let variable = b.add_variable(name, ty, AddrSpace::DEFAULT);
+        variable.set_alignment(Alignment::from_byte_units(8), b);
+        let _ = self.runtime_variables.insert(which, variable);
+        variable.to_const(b)
     }
 
     /// The global of another module's constant `symbol`.

@@ -22,8 +22,8 @@ use gleam_llvm_ir::builder::{
 };
 
 use super::{
-    Callee, FALSE, KIND_CLOSURE, KIND_FIELDS, KIND_FLOAT, RuntimeFunction, State, TRUE, fixnum,
-    header_word, immediate, start_body,
+    Callee, FALSE, KIND_CLOSURE, KIND_FIELDS, KIND_FLOAT, RuntimeFunction, RuntimeVariable,
+    SMALL_WORDS, State, TRUE, fixnum, header_word, immediate, start_body,
 };
 use crate::native::nir::{self, Expr, ObjectLayout, PrimOp, Repr, Stmt, SwitchOn, Var};
 
@@ -248,8 +248,12 @@ impl Body<'_, '_, '_> {
     /// Allocates an object of `size` bytes with `header`, returning its
     /// pointer.
     fn alloc(&mut self, size: u64, header: u64) -> Value {
-        let size = self.int(size);
-        let pointer = self.call_runtime(RuntimeFunction::Alloc, &[size]);
+        let pointer = if size.div_ceil(8) <= SMALL_WORDS {
+            self.alloc_small(size)
+        } else {
+            let size = self.int(size);
+            self.call_runtime(RuntimeFunction::Alloc, &[size])
+        };
         let header = self.int(header);
         self.store_at(pointer, 0, header);
         pointer
@@ -284,8 +288,14 @@ impl Body<'_, '_, '_> {
         let _ = self.wip.br(alloc);
 
         self.switch_to(alloc);
-        let size = self.int(8 + 8 * count as u64);
-        let allocated = self.call_runtime(RuntimeFunction::Alloc, &[size]);
+        let size = 8 + 8 * count as u64;
+        let allocated = if size.div_ceil(8) <= SMALL_WORDS {
+            self.alloc_small(size)
+        } else {
+            let size = self.int(size);
+            self.call_runtime(RuntimeFunction::Alloc, &[size])
+        };
+        let alloc_end = self.wip.cursor.block;
         let _ = self.wip.br(done);
 
         self.switch_to(reuse);
@@ -294,8 +304,70 @@ impl Body<'_, '_, '_> {
 
         self.switch_to(done);
         let phi = self.wip.open_phi(Type::PTR, b"");
-        phi.finish_open(&[allocated, reused], &[alloc, reuse], &mut self.wip);
+        phi.finish_open(&[allocated, reused], &[alloc_end, reuse], &mut self.wip);
         phi.to_value()
+    }
+
+    /// `gleam_rt_alloc(size)` for a small object, with its fast path inline:
+    /// pop the last block freed of the object's size class, when there is
+    /// one (see `gleam_rt_size_classes` in `runtime/gleam_rt.c`).
+    fn alloc_small(&mut self, size: u64) -> Value {
+        let classes = self
+            .state
+            .runtime_variable(self.wip.builder, RuntimeVariable::SizeClasses)
+            .to_value();
+        let class = self.offset(classes, 16 * size.div_ceil(8));
+        let block = self.load(Type::PTR, class, 8);
+        let null = self.wip.builder.null_value(Type::PTR);
+        let empty = self.icmp(IntegerCondition::Eq, block, null);
+        let fast = self.block();
+        let slow = self.block();
+        let done = self.block();
+        let _ = self
+            .wip
+            .br_cond(empty, slow, fast, WipFunctionBrCondWeights::ElseLikely);
+
+        self.switch_to(fast);
+        let next = self.load(Type::PTR, block, 8);
+        self.store(next, class, 8);
+        let count_pointer = self.offset(class, 8);
+        self.add_to(count_pointer, -1);
+        let live = self
+            .state
+            .runtime_variable(self.wip.builder, RuntimeVariable::LiveObjects)
+            .to_value();
+        self.add_to(live, 1);
+        let _ = self.wip.br(done);
+
+        self.switch_to(slow);
+        let size = self.int(size);
+        let allocated = self.call_runtime(RuntimeFunction::Alloc, &[size]);
+        let _ = self.wip.br(done);
+
+        self.switch_to(done);
+        let phi = self.wip.open_phi(Type::PTR, b"");
+        phi.finish_open(&[block, allocated], &[fast, slow], &mut self.wip);
+        phi.to_value()
+    }
+
+    /// `pointer + offset` (bytes).
+    fn offset(&mut self, pointer: Value, offset: u64) -> Value {
+        let offset = self.int(offset);
+        self.wip.gep(
+            FunctionInstructionGetElementPtrKind::Inbounds,
+            Type::I8,
+            pointer,
+            &[offset],
+            b"",
+        )
+    }
+
+    /// Adds `n` to the `i64` `pointer` points to.
+    fn add_to(&mut self, pointer: Value, n: i64) {
+        let value = self.load(Type::I64, pointer, 8);
+        let n = self.int(n);
+        let sum = self.bin(FunctionInstructionTag::Add, value, n);
+        self.store(sum, pointer, 8);
     }
 
     fn word_of(&mut self, pointer: Value) -> Value {

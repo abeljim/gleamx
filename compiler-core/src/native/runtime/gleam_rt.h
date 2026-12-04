@@ -70,9 +70,14 @@ enum {
 
 /* --- The runtime's functions (gleam_rt.c) ------------------------------ */
 
-/* Allocates `size` bytes (8-aligned) for an object. The caller writes the
- * header (with rc 1) and the contents. Never returns NULL: running out of
- * memory exits. */
+/* Allocates `size` bytes (8-aligned, `size` at least 8) for an object. The
+ * caller writes the header (with rc 1) and the contents. Never returns NULL:
+ * running out of memory exits. Freeing finds an object's size from its
+ * header and length fields, so `size` must be exactly the size they imply
+ * (the helpers below, such as `gleam_string_new` and `gleam_bits_alloc`,
+ * take care of it): 8 + 8 * count for FIELDS, 16 + 8 * count for CLOSURE,
+ * 16 for FLOAT, 16 + length + 1 for STRING, 24 + ceil(bits / 8) for BITS
+ * holding its bytes and 32 for a slice, 16 + 8 * limbs for INT. */
 void *gleam_rt_alloc(size_t size);
 
 /* Frees the object `value` points to, whose reference count is 1 (the last
