@@ -1,0 +1,66 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Point {\n  Point(x: Float, y: Float)\n}\n\nfn identity(x: a) -> a { x }\n\npub fn main(p: Point, f: Float) -> Float {\n  let sum = p.x +. f\n  let q = Point(sum, 2.0)\n  let list = [sum, f]\n  let back = identity(sum)\n  let assert [first, ..] = list\n  echo back\n  first +. q.y +. back\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Point {
+  Point(x: Float, y: Float)
+}
+
+fn identity(x: a) -> a { x }
+
+pub fn main(p: Point, f: Float) -> Float {
+  let sum = p.x +. f
+  let q = Point(sum, 2.0)
+  let list = [sum, f]
+  let back = identity(sum)
+  let assert [first, ..] = list
+  echo back
+  first +. q.y +. back
+}
+
+
+----- NIR
+module my/mod
+type "my/mod.Point$type"/0 = Point(Float, Float)
+
+private fn "my/mod.identity"(v0:x) {
+  return v0:x
+}
+
+fn "my/mod.main"(v0:p*, v1:f%) {
+  let v2% = v0:p*.0 (fields/2)
+  let v3:sum% = float_add(v2%, v1:f%)
+  let v4% = 2.0
+  let v5* = float_box(v3:sum%)
+  let v6* = 2.0
+  let v7:q* = #0(v5*, v6*)
+  let v8! = #0
+  let v9* = float_box(v1:f%)
+  let v10* = #1(v9*, v8!)
+  let v11:list* = #1(v5*, v10*)
+  let v12* = call "my/mod.identity"(v5*)
+  let v13:back% = float_unbox(v12*)
+  switch tag v11:list* {
+    0 ->
+      let_assert in main line 13
+    _ ->
+      let v14:first% = v11:list*.0 (fields/2)
+      let v15* = inspect(v12*) as Float
+      let v16* = "\u{1b}[90msrc/my/mod.gleam:14\u{1b}[39m"
+      let v17! = echo(v16*, v15*)
+      let v18% = v7:q*.1 (fields/2)
+      let v19% = float_add(v14:first%, v18%)
+      let v20% = float_add(v19%, v13:back%)
+      return v20%
+  }
+}
+
+fn "my/mod.main$boxed"(v0*, v1*) {
+  let v2% = float_unbox(v1*)
+  let v3% = call "my/mod.main"(v0*, v2%)
+  let v4* = float_box(v3%)
+  return v4*
+}

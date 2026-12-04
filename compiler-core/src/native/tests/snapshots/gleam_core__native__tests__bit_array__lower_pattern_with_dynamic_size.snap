@@ -97,9 +97,9 @@ fn "my/mod.main"(v0:bits*) {
               }
             }
             if v33! {
-              let v35* = bits_read_float(v0:bits*, v31!, v32!) big
-              let v36* = 1.5
-              let v37! = eq_float(v35*, v36*)
+              let v35% = bits_read_float(v0:bits*, v31!, v32!) big
+              let v36% = 1.5
+              let v37! = eq_float(v35%, v36%)
               jump j1(v37!)
             } else {
               let v38! = #0

@@ -1,0 +1,6 @@
+1.0000000000000001e-01 2.500000 0.099976 7
+starts with 1.5, then -0.750000 1.500000 7
+round trip: 3.250000
+endianness: 3.250000 6.500000
+sum: 3.250000
+infinity does not match

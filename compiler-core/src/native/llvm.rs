@@ -115,9 +115,10 @@ pub const MAX_C_CLOSURE_CALL_ARITY: usize = 8;
 /// The entry module: `gleam_main` (called by the runtime's C `main`) calls the
 /// Gleam function `main`; `gleam_rt_call0` .. `gleam_rt_call8` let C call
 /// closures (the code of a closure uses `tailcc`, which C cannot call); and
-/// `gleam_rt_tests` lists the functions `tests` (a module's symbol prefix and
-/// a function name, each taking no arguments) for test runners.
-pub fn entry(main: &nir::Symbol, tests: &[(EcoString, EcoString)]) -> Vec<u8> {
+/// `gleam_rt_tests` lists the functions `tests` (a module's symbol prefix, a
+/// function name, and the symbol of the Gleam function to call, taking no
+/// arguments and returning a word) for test runners.
+pub fn entry(main: &nir::Symbol, tests: &[(EcoString, EcoString, nir::Symbol)]) -> Vec<u8> {
     let main_symbol = main;
     let mut b = new_builder("gleam_entry");
     let main_type = b.fn_type(Type::I64, &[], TypeFunctionKind::Normal);
@@ -211,7 +212,7 @@ fn define_c_closure_call(b: &mut Builder, arity: usize) {
 /// C-callable wrapper of the `tailcc` Gleam function.
 fn define_tests(
     b: &mut Builder,
-    tests: &[(EcoString, EcoString)],
+    tests: &[(EcoString, EcoString, nir::Symbol)],
     main_symbol: &nir::Symbol,
     main: FunctionIndex,
 ) {
@@ -221,12 +222,11 @@ fn define_tests(
     );
     let gleam_type = b.fn_type(Type::I64, &[], TypeFunctionKind::Normal);
     let mut entries = Vec::with_capacity(tests.len() + 1);
-    for (index, (module, function)) in tests.iter().enumerate() {
-        let symbol = crate::native::function_symbol(module, function);
-        let target = if symbol == *main_symbol {
+    for (index, (module, function, symbol)) in tests.iter().enumerate() {
+        let target = if symbol == main_symbol {
             main
         } else {
-            let target = add_function(b, &symbol, gleam_type);
+            let target = add_function(b, symbol, gleam_type);
             target.set_call_conv(CallConv::TAILCC, b);
             target
         };

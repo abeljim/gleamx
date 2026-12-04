@@ -19,7 +19,7 @@ pub fn main(a: Int, b: Int, x: Float, y: Float) {
 ----- NIR
 module my/mod
 
-fn "my/mod.main"(v0:a, v1:b, v2:x*, v3:y*) {
+fn "my/mod.main"(v0:a, v1:b, v2:x%, v3:y%) {
   let v4 = int_add(v0:a, v1:b)
   let v5 = int_sub(v0:a, v1:b)
   let v6 = int_mul(v0:a, v1:b)
@@ -29,17 +29,28 @@ fn "my/mod.main"(v0:a, v1:b, v2:x*, v3:y*) {
   let v10! = int_lt_eq(v0:a, v1:b)
   let v11! = int_gt(v0:a, v1:b)
   let v12! = int_gt_eq(v0:a, v1:b)
-  let v13* = float_add(v2:x*, v3:y*)
-  let v14* = float_sub(v2:x*, v3:y*)
-  let v15* = float_mul(v2:x*, v3:y*)
-  let v16* = float_div(v2:x*, v3:y*)
-  let v17! = float_lt(v2:x*, v3:y*)
-  let v18! = float_lt_eq(v2:x*, v3:y*)
-  let v19! = float_gt(v2:x*, v3:y*)
-  let v20! = float_gt_eq(v2:x*, v3:y*)
+  let v13% = float_add(v2:x%, v3:y%)
+  let v14% = float_sub(v2:x%, v3:y%)
+  let v15% = float_mul(v2:x%, v3:y%)
+  let v16% = float_div(v2:x%, v3:y%)
+  let v17! = float_lt(v2:x%, v3:y%)
+  let v18! = float_lt_eq(v2:x%, v3:y%)
+  let v19! = float_gt(v2:x%, v3:y%)
+  let v20! = float_gt_eq(v2:x%, v3:y%)
   let v21 = int_negate(v0:a)
   let v22! = int_lt(v0:a, v1:b)
   let v23! = bool_not(v22!)
-  let v24* = #0(v4, v5, v6, v7, v8, v9!, v10!, v11!, v12!, v13*, v14*, v15*, v16*, v17!, v18!, v19!, v20!, v21, v23!)
-  return v24*
+  let v24* = float_box(v13%)
+  let v25* = float_box(v14%)
+  let v26* = float_box(v15%)
+  let v27* = float_box(v16%)
+  let v28* = #0(v4, v5, v6, v7, v8, v9!, v10!, v11!, v12!, v24*, v25*, v26*, v27*, v17!, v18!, v19!, v20!, v21, v23!)
+  return v28*
+}
+
+fn "my/mod.main$boxed"(v0, v1, v2*, v3*) {
+  let v4% = float_unbox(v2*)
+  let v5% = float_unbox(v3*)
+  let v6* = call "my/mod.main"(v0, v1, v4%, v5%)
+  return v6*
 }

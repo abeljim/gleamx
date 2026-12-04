@@ -13,17 +13,23 @@ pub fn main(i: Int, f: Float, s: String, b: BitArray, n: Int) {
 ----- NIR
 module my/mod
 
-fn "my/mod.main"(v0:i, v1:f*, v2:s*, v3:b*, v4:n) {
+fn "my/mod.main"(v0:i, v1:f%, v2:s*, v3:b*, v4:n) {
   let v5! = 2
   let v6 = int_mul(v4:n, v5!)
   let v7! = 32
   let v8! = bits_length(v3:b*)
   let v9! = int_lt_eq(v4:n, v8!)
   if v9! {
-    let v11* = bits[<<1>>, int(v0:i, v6) big, float(v1:f*, v7!) little, string(v2:s*) utf16 little, bits(v3:b*, v4:n), bits(v3:b*)]
+    let v11* = bits[<<1>>, int(v0:i, v6) big, float(v1:f%, v7!) little, string(v2:s*) utf16 little, bits(v3:b*, v4:n), bits(v3:b*)]
     return v11*
   } else {
     let v10* = "Bit array segment is shorter than its size"
     panic in main line 3 message v10*
   }
+}
+
+fn "my/mod.main$boxed"(v0, v1*, v2*, v3*, v4) {
+  let v5% = float_unbox(v1*)
+  let v6* = call "my/mod.main"(v0, v5%, v2*, v3*, v4)
+  return v6*
 }

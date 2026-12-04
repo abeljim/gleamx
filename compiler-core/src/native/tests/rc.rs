@@ -1037,6 +1037,36 @@ fn "t.main"() {
     );
 }
 
+#[test]
+fn unboxed_floats_are_not_counted() {
+    // Unboxed Floats get no dup or drop; a box made by `float_box` is owned
+    // and dropped after the `float_unbox` borrowing it; reading a field into
+    // an unboxed Float does not dup the field (the double is copied out).
+    let _ = assert_rc!(
+        r#"
+module t
+
+fn "t.scale"(v0:x%, v1:by%) {
+  let v2% = float_mul(v0, v1)
+  return v2
+}
+
+fn "t.main"() {
+  let v0% = 1.5
+  let v1* = float_box(v0)
+  let v2* = #0(v1, v1)
+  let v3% = v2.0 (fields/2)
+  let v4% = float_unbox(v1)
+  let v5% = call "t.scale"(v3, v4)
+  let v6% = float_add(v5, v0)
+  let v7* = float_box(v6)
+  return v7
+}
+"#,
+        "3.75",
+    );
+}
+
 // --- Random programs --------------------------------------------------------
 
 mod random {

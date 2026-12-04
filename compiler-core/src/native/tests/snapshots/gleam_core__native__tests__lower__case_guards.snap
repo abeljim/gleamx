@@ -83,9 +83,9 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
       let v14! = 1
       return v14!
     } else {
-      let v15:f* = v0:x*.1 (fields/2)
-      let v16* = 1.0
-      let v17! = float_gt(v15:f*, v16*)
+      let v15:f% = v0:x*.1 (fields/2)
+      let v16% = 1.0
+      let v17! = float_gt(v15:f%, v16%)
       join j11(v18!) {
         if v18! {
           let v22! = 2
@@ -112,9 +112,9 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
                   if v32! {
                     jump j1(v1:p*)
                   } else {
-                    let v33* = v0:x*.1 (fields/2)
-                    let v34* = 2.0
-                    let v35! = eq_float(v33*, v34*)
+                    let v33% = v0:x*.1 (fields/2)
+                    let v34% = 2.0
+                    let v35! = eq_float(v33%, v34%)
                     if v35! {
                       jump j2(v0:x*)
                     } else {
@@ -138,17 +138,17 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
                         if v49! {
                           jump j4()
                         } else {
-                          let v50* = 1.0
-                          let v51* = 2.0
-                          let v52* = float_add(v50*, v51*)
-                          let v53* = 3.0
-                          let v54* = 4.0
-                          let v55* = float_mul(v53*, v54*)
-                          let v56* = 5.0
-                          let v57* = float_div(v55*, v56*)
-                          let v58* = float_sub(v52*, v57*)
-                          let v59* = 6.0
-                          let v60! = float_lt(v58*, v59*)
+                          let v50% = 1.0
+                          let v51% = 2.0
+                          let v52% = float_add(v50%, v51%)
+                          let v53% = 3.0
+                          let v54% = 4.0
+                          let v55% = float_mul(v53%, v54%)
+                          let v56% = 5.0
+                          let v57% = float_div(v55%, v56%)
+                          let v58% = float_sub(v52%, v57%)
+                          let v59% = 6.0
+                          let v60! = float_lt(v58%, v59%)
                           if v60! {
                             jump j5()
                           } else {
@@ -162,9 +162,9 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
                               if v64! {
                                 jump j7()
                               } else {
-                                let v65* = 1.0
-                                let v66* = 0.5
-                                let v67! = float_gt_eq(v65*, v66*)
+                                let v65% = 1.0
+                                let v66% = 0.5
+                                let v67! = float_gt_eq(v65%, v66%)
                                 if v67! {
                                   jump j8()
                                 } else {
@@ -202,9 +202,9 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
                     if v81! {
                       jump j1(v1:p*)
                     } else {
-                      let v82* = v0:x*.1 (fields/2)
-                      let v83* = 2.0
-                      let v84! = eq_float(v82*, v83*)
+                      let v82% = v0:x*.1 (fields/2)
+                      let v83% = 2.0
+                      let v84! = eq_float(v82%, v83%)
                       if v84! {
                         jump j2(v0:x*)
                       } else {
@@ -228,17 +228,17 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
                           if v98! {
                             jump j4()
                           } else {
-                            let v99* = 1.0
-                            let v100* = 2.0
-                            let v101* = float_add(v99*, v100*)
-                            let v102* = 3.0
-                            let v103* = 4.0
-                            let v104* = float_mul(v102*, v103*)
-                            let v105* = 5.0
-                            let v106* = float_div(v104*, v105*)
-                            let v107* = float_sub(v101*, v106*)
-                            let v108* = 6.0
-                            let v109! = float_lt(v107*, v108*)
+                            let v99% = 1.0
+                            let v100% = 2.0
+                            let v101% = float_add(v99%, v100%)
+                            let v102% = 3.0
+                            let v103% = 4.0
+                            let v104% = float_mul(v102%, v103%)
+                            let v105% = 5.0
+                            let v106% = float_div(v104%, v105%)
+                            let v107% = float_sub(v101%, v106%)
+                            let v108% = 6.0
+                            let v109! = float_lt(v107%, v108%)
                             if v109! {
                               jump j5()
                             } else {
@@ -252,9 +252,9 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
                                 if v113! {
                                   jump j7()
                                 } else {
-                                  let v114* = 1.0
-                                  let v115* = 0.5
-                                  let v116! = float_gt_eq(v114*, v115*)
+                                  let v114% = 1.0
+                                  let v115% = 0.5
+                                  let v116! = float_gt_eq(v114%, v115%)
                                   if v116! {
                                     jump j8()
                                   } else {
@@ -277,8 +277,8 @@ fn "my/mod.main"(v0:x*, v1:p*, v2:l, v3:outer) {
         let v21! = #1
         jump j11(v21!)
       } else {
-        let v19* = 0.0
-        let v20! = float_lt_eq(v15:f*, v19*)
+        let v19% = 0.0
+        let v20! = float_lt_eq(v15:f%, v19%)
         jump j11(v20!)
       }
     }

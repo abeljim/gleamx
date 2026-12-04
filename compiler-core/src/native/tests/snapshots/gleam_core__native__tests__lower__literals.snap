@@ -23,7 +23,7 @@ module my/mod
 fn "my/mod.main"() {
   let v0! = 1
   let v1! = -4611686018427387904
-  let v2* = 2.5
+  let v2% = 2.5
   let v3* = "hello\n"
   let v4! = #0
   let v5! = #1

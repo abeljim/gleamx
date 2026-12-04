@@ -26,7 +26,7 @@ pub fn main(i: Int, f: Float, s: String) {
 ----- NIR
 module my/mod
 
-fn "my/mod.main"(v0:i, v1:f*, v2:s*) {
+fn "my/mod.main"(v0:i, v1:f%, v2:s*) {
   join j0(v3:a) {
     join j2(v7:b) {
       let v12* = "a"
@@ -44,8 +44,8 @@ fn "my/mod.main"(v0:i, v1:f*, v2:s*) {
         }
       }
     }
-    let v8* = 1.5
-    let v9! = eq_float(v1:f*, v8*)
+    let v8% = 1.5
+    let v9! = eq_float(v1:f%, v8%)
     if v9! {
       let v10! = 1
       jump j2(v10!)
@@ -70,4 +70,10 @@ fn "my/mod.main"(v0:i, v1:f*, v2:s*) {
       let v5! = 30
       jump j0(v5!)
   }
+}
+
+fn "my/mod.main$boxed"(v0, v1*, v2*) {
+  let v3% = float_unbox(v1*)
+  let v4 = call "my/mod.main"(v0, v3%, v2*)
+  return v4
 }

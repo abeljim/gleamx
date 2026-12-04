@@ -13,7 +13,9 @@
 //!   within the layout; switch keys are distinct (and fixnums for `Int`
 //!   switches); `Int` literals are fixnums and `BigInt` literals are not;
 //! - custom type descriptors are defined once, their fields only use the
-//!   type's parameters, and an `Inspect`'s type uses none.
+//!   type's parameters, and an `Inspect`'s type uses none;
+//! - unboxed `Float`s ([`Repr::Float`]) are only used where one is expected
+//!   (see [`floats`]).
 //!
 //! Before `rc` there is no `Dup` or `Drop`. After `rc`, an abstract
 //! interpretation of every path checks linearity: each counted variable is
@@ -121,6 +123,7 @@ pub fn function(module: &Module, function: &Function, phase: Phase) -> Vec<Strin
         checker.define(*param);
     }
     checker.stmt(&function.body);
+    checker.errors.extend(floats(module, function));
     if checker.errors.is_empty() && phase == Phase::AfterRc {
         let mut state = State::default();
         for param in &function.params {
@@ -415,7 +418,7 @@ impl Checker<'_> {
                             expect(*size, Repr::Immediate, "segment size");
                         }
                         Segment::Float { value, size, .. } => {
-                            expect(*value, Repr::Boxed, "float segment");
+                            expect(*value, Repr::Float, "float segment");
                             expect(*size, Repr::Immediate, "segment size");
                         }
                         Segment::Bits { value, size } => {
@@ -647,6 +650,212 @@ impl State {
 
     fn add(&mut self, var: Var) {
         *self.owned.entry(var).or_default() += 1;
+    }
+}
+
+/// Checks that unboxed `Float`s ([`Repr::Float`]) and words are not mixed
+/// up: `Float` primitives take and give unboxed `Float`s, `float_box` and
+/// `float_unbox` convert, a `Field` may read a boxed `Float` into an unboxed
+/// one, and a literal can be either. Everything else takes words: fields,
+/// captures, closure and external calls, inspected values, switches,
+/// conditions, panic messages and bit array operands (but `Float` segments).
+/// A move keeps the representation, jump arguments have their parameters'
+/// representation, calls to functions of the module pass their parameters'
+/// representation, and the function returns the same representation
+/// everywhere.
+fn floats(module: &Module, function: &Function) -> Vec<String> {
+    let mut checker = FloatChecker {
+        module,
+        function,
+        errors: vec![],
+        joins: HashMap::new(),
+        returns: None,
+    };
+    checker.stmt(&function.body);
+    checker.errors
+}
+
+struct FloatChecker<'a> {
+    module: &'a Module,
+    function: &'a Function,
+    errors: Vec<String>,
+    /// The parameters of the join points seen so far.
+    joins: HashMap<JoinId, &'a [Var]>,
+    /// Whether the first `Return` seen returns an unboxed `Float`.
+    returns: Option<bool>,
+}
+
+impl<'a> FloatChecker<'a> {
+    fn is_float(&self, var: Var) -> bool {
+        self.function.repr(var) == Repr::Float
+    }
+
+    /// Checks that `var` is an unboxed `Float` exactly when `float`.
+    fn expect(&mut self, var: Var, float: bool, what: &str) {
+        if self.is_float(var) != float {
+            let expected = if float { "an unboxed Float" } else { "a word" };
+            self.errors
+                .push(format!("{what} v{} is not {expected}", var.0));
+        }
+    }
+
+    fn stmt(&mut self, stmt: &'a Stmt) {
+        with_stack(|| self.stmt_unguarded(stmt))
+    }
+
+    fn stmt_unguarded(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Let { var, expr, body } => {
+                self.let_(*var, expr);
+                self.stmt(body);
+            }
+            Stmt::Return(var) => {
+                let float = self.is_float(*var);
+                match self.returns {
+                    None => self.returns = Some(float),
+                    Some(returns) if returns != float => self.errors.push(format!(
+                        "returns v{} but also returns {}",
+                        var.0,
+                        if returns { "unboxed Floats" } else { "words" }
+                    )),
+                    Some(_) => {}
+                }
+            }
+            Stmt::Switch {
+                value,
+                cases,
+                default,
+                ..
+            } => {
+                self.expect(*value, false, "switch on");
+                for (_, case) in cases {
+                    self.stmt(case);
+                }
+                self.stmt(default);
+            }
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.expect(*condition, false, "condition");
+                self.stmt(then);
+                self.stmt(otherwise);
+            }
+            Stmt::Join {
+                id,
+                params,
+                body,
+                rest,
+            } => {
+                let _ = self.joins.insert(*id, params);
+                self.stmt(body);
+                self.stmt(rest);
+            }
+            Stmt::Jump { id, args } => {
+                if let Some(params) = self.joins.get(id).copied() {
+                    for (arg, param) in args.iter().zip(params) {
+                        let float = self.is_float(*param);
+                        self.expect(*arg, float, &format!("argument to j{}", id.0));
+                    }
+                }
+            }
+            Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => self.stmt(body),
+            Stmt::Panic { message, .. } => {
+                if let Some(message) = message {
+                    self.expect(*message, false, "panic message");
+                }
+            }
+        }
+    }
+
+    fn let_(&mut self, var: Var, expr: &Expr) {
+        use super::nir::PrimOp as P;
+        let float = self.is_float(var);
+        let result = |this: &mut Self, expected: bool| {
+            if float != expected {
+                this.expect(var, expected, "result");
+            }
+        };
+        match expr {
+            Expr::Var(other) => self.expect(*other, float, "moved"),
+            // A literal is unboxed or a static object, a field read may unbox.
+            Expr::Float(_) | Expr::Field { .. } => {}
+            Expr::Prim { op, args } => {
+                let (operands, returns) = match op {
+                    P::FloatAdd | P::FloatSub | P::FloatMul | P::FloatDiv | P::FloatNegate => {
+                        (true, true)
+                    }
+                    P::FloatLt | P::FloatLtEq | P::FloatGt | P::FloatGtEq | P::EqFloat => {
+                        (true, false)
+                    }
+                    P::FloatBox => (true, false),
+                    P::FloatUnbox => (false, true),
+                    _ => (false, false),
+                };
+                for arg in args {
+                    self.expect(*arg, operands, op.name());
+                }
+                result(self, returns);
+            }
+            Expr::Call { symbol, args } => {
+                let callee = self.module.functions.iter().find(|f| &f.symbol == symbol);
+                if let Some(callee) = callee {
+                    for (arg, param) in args.iter().zip(&callee.params) {
+                        let float = callee.repr(*param) == Repr::Float;
+                        self.expect(*arg, float, &format!("argument to {symbol}"));
+                    }
+                }
+            }
+            Expr::CallClosure { closure, args } => {
+                self.expect(*closure, false, "closure");
+                for arg in args {
+                    self.expect(*arg, false, "closure argument");
+                }
+                result(self, false);
+            }
+            Expr::CallExternal { args, .. } => {
+                for arg in args {
+                    self.expect(*arg, false, "external argument");
+                }
+                result(self, false);
+            }
+            Expr::Construct { fields: vars, .. } | Expr::MakeClosure { captures: vars, .. } => {
+                for field in vars {
+                    self.expect(*field, false, "field");
+                }
+                result(self, false);
+            }
+            Expr::Inspect { value, .. } => {
+                self.expect(*value, false, "inspected value");
+                result(self, false);
+            }
+            Expr::BitArray(op) => {
+                let floats: Vec<Var> = match op {
+                    BitArrayOp::Build(segments) => segments
+                        .iter()
+                        .filter_map(|segment| match segment {
+                            Segment::Float { value, .. } => Some(*value),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => vec![],
+                };
+                // `bit_array_op` checks the `Float` segments.
+                for operand in op.operands() {
+                    if !floats.contains(&operand) {
+                        self.expect(operand, false, "bit array operand");
+                    }
+                }
+                result(self, op.result_repr() == Repr::Float);
+            }
+            Expr::Int(_)
+            | Expr::BigInt(_)
+            | Expr::String(_)
+            | Expr::Nullary { .. }
+            | Expr::Constant(_)
+            | Expr::FunctionRef { .. } => result(self, false),
+        }
     }
 }
 

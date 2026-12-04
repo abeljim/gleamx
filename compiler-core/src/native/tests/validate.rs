@@ -416,3 +416,43 @@ fn "t.f"(v0:x*, v1:m*) {
         &[],
     );
 }
+
+#[test]
+fn unboxed_floats_and_words_are_not_mixed() {
+    assert_errors(
+        r#"
+module t
+fn "t.g"(v0:x%) {
+  return v0
+}
+fn "t.f"(v0:x%, v1:boxed*) {
+  let v2% = float_add(v0, v1)
+  let v3* = #0(v0)
+  let v4* = float_unbox(v1)
+  let v5 = call "t.g"(v1)
+  let v6* = v0
+  let v7* = bits[float(v1, v5) big]
+  join j0(v8%) {
+    return v8
+  }
+  if v0 {
+    jump j0(v1)
+  } else {
+    return v1
+  }
+}
+"#,
+        Phase::BeforeRc,
+        &[
+            "t.f: bit array float segment v1 is Boxed",
+            "t.f: float_add v1 is not an unboxed Float",
+            "t.f: field v0 is not a word",
+            "t.f: result v4 is not an unboxed Float",
+            "t.f: argument to t.g v1 is not an unboxed Float",
+            "t.f: moved v0 is not a word",
+            "t.f: condition v0 is not a word",
+            "t.f: argument to j0 v1 is not an unboxed Float",
+            "t.f: returns v1 but also returns unboxed Floats",
+        ],
+    );
+}

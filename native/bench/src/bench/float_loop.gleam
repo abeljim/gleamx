@@ -1,4 +1,4 @@
-//// Float arithmetic in a loop (boxing).
+//// Float arithmetic in a loop (unboxed Floats: no allocation).
 
 import gleam/float
 import gleam/io

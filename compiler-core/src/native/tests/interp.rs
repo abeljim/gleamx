@@ -29,16 +29,22 @@ fn "t.main"() {{
     ))
 }
 
-/// `t.main` applying `op` to two `Float`s.
+/// `t.main` applying `op` to two unboxed `Float`s, boxing a `Float` result.
 fn float_op(op: &str, a: f64, b: f64) -> Result<String, InterpError> {
+    let returns_float = !op.contains("_l") && !op.contains("_g") && !op.starts_with("eq");
+    let result = if returns_float {
+        "let v2% = {op}(v0, v1)\n  let v3* = float_box(v2)\n  return v3"
+    } else {
+        "let v2! = {op}(v0, v1)\n  return v2"
+    }
+    .replace("{op}", op);
     eval(&format!(
         r#"
 module t
 fn "t.main"() {{
-  let v0* = {a:?}
-  let v1* = {b:?}
-  let v2 = {op}(v0, v1)
-  return v2
+  let v0% = {a:?}
+  let v1% = {b:?}
+  {result}
 }}
 "#
     ))
@@ -170,6 +176,33 @@ fn float_arithmetic() {
     assert_eq!(float_op("float_lt", 1.0, 2.0), ok("1"));
     assert_eq!(float_op("float_gt_eq", 1.0, 2.0), ok("0"));
     assert_eq!(float_op("eq_float", 2.0, 2.0), ok("1"));
+}
+
+#[test]
+fn float_boxing() {
+    // `float_box` allocates (`rc` drops it after `float_unbox` borrowed
+    // it), and a field read into an unboxed `Float` reads the double of the
+    // boxed field. Leaks would fail the run.
+    assert_eq!(
+        eval(
+            r#"
+module t
+fn "t.main"() {
+  let v0% = 1.5
+  let v1* = float_box(v0)
+  let v2% = float_unbox(v1)
+  let v3% = float_add(v2, v0)
+  let v4* = float_box(v3)
+  let v5* = #0(v4)
+  let v6% = v5.0 (fields/1)
+  let v7% = float_mul(v6, v6)
+  let v8* = float_box(v7)
+  return v8
+}
+"#
+        ),
+        ok("9.0")
+    );
 }
 
 #[test]

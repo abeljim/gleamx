@@ -825,7 +825,17 @@ impl Program {
 
     /// Calls `symbol`, renders its result, drops it, and checks that nothing
     /// else is left alive.
+    ///
+    /// A function with unboxed `Float` parameters or result is called through
+    /// its `$boxed` wrapper, when it has one, so `args` and the result are
+    /// words.
     pub fn run(&mut self, symbol: &str, args: Vec<Word>) -> Result<String, InterpError> {
+        let boxed = super::boxed_symbol(symbol);
+        let symbol = if self.functions.contains_key(boxed.as_str()) {
+            boxed.as_str()
+        } else {
+            symbol
+        };
         let result = self.call(symbol, args)?;
         let text = self.heap.render(result);
         self.heap
@@ -960,7 +970,7 @@ impl<'p> Frame<'p> {
             Repr::Boxed if !word.is_pointer() => {
                 return Err(self.error(format!("boxed v{} bound to an immediate", var.0)));
             }
-            Repr::Immediate | Repr::Boxed | Repr::Any => {}
+            Repr::Immediate | Repr::Boxed | Repr::Any | Repr::Float => {}
         }
         match self.env.get_mut(var.0 as usize) {
             Some(slot) => *slot = Some(word),
@@ -985,7 +995,10 @@ impl<'p> Machine<'p, '_> {
     /// freed pointer is never used, even just moved.
     fn value(&self, frame: &Frame<'p>, var: Var) -> Result<Word, InterpError> {
         let word = frame.read(var)?;
-        frame.heap(self.heap.check(word))?;
+        // An unboxed `Float` is the bits of a double, not a word.
+        if frame.function.repr(var) != Repr::Float {
+            frame.heap(self.heap.check(word))?;
+        }
         Ok(word)
     }
 
@@ -1035,7 +1048,7 @@ impl<'p> Machine<'p, '_> {
         let mut stmt: &'p Stmt = &function.body;
         loop {
             match stmt {
-                Stmt::Let { var, expr, body } => match self.eval(&frame, expr)? {
+                Stmt::Let { var, expr, body } => match self.eval_into(&frame, *var, expr)? {
                     Eval::Value(word) => {
                         frame.bind(*var, word)?;
                         stmt = body;
@@ -1161,6 +1174,31 @@ impl<'p> Machine<'p, '_> {
                     });
                 }
             }
+        }
+    }
+
+    /// `expr` evaluated for `var`. An unboxed `Float` variable holds the bits
+    /// of the double: a literal is not a static object, and a field read
+    /// reads the double of the boxed `Float` in the field.
+    fn eval_into(
+        &mut self,
+        frame: &Frame<'p>,
+        var: Var,
+        expr: &'p Expr,
+    ) -> Result<Eval<'p>, InterpError> {
+        if frame.function.repr(var) != Repr::Float {
+            return self.eval(frame, expr);
+        }
+        match expr {
+            Expr::Float(value) => Ok(Eval::Value(Word(value.to_bits()))),
+            Expr::Field { .. } => match self.eval(frame, expr)? {
+                Eval::Value(word) => {
+                    let value = frame.heap(self.heap.read_float(word))?;
+                    Ok(Eval::Value(Word(value.to_bits())))
+                }
+                call @ Eval::Call(..) => Ok(call),
+            },
+            _ => self.eval(frame, expr),
         }
     }
 
@@ -1345,8 +1383,7 @@ impl<'p> Machine<'p, '_> {
                             size: segment_size,
                             endianness,
                         } => {
-                            let word = self.value(frame, *value)?;
-                            let value = frame.heap(self.heap.read_float(word))?;
+                            let value = f64::from_bits(self.value(frame, *value)?.0);
                             let segment_size = size(self, *segment_size)?;
                             if !built.push_float(value, segment_size, *endianness) {
                                 return Err(
@@ -1421,7 +1458,7 @@ impl<'p> Machine<'p, '_> {
                 let (offset, read_size) = (size(self, *offset)?, size(self, *read_size)?);
                 in_range(&value, offset, read_size)?;
                 match value.read_float(offset, read_size, *endianness) {
-                    Some(float) if float.is_finite() => self.heap.float(float),
+                    Some(float) if float.is_finite() => Word(float.to_bits()),
                     _ => return Err(frame.error("bits_read_float of a non finite float")),
                 }
             }
@@ -1505,6 +1542,8 @@ impl<'p> Machine<'p, '_> {
             None => malformed(format!("{} without argument {i}", op.name())),
         };
         let bool_result = |b: bool| Ok(Word::bool(b));
+        // An unboxed `Float` operand: the bits of a double.
+        let float = |i: usize| arg(i).map(|word| f64::from_bits(word.0));
         match op {
             PrimOp::IntAdd
             | PrimOp::IntSub
@@ -1538,11 +1577,11 @@ impl<'p> Machine<'p, '_> {
             | PrimOp::FloatMul
             | PrimOp::FloatDiv
             | PrimOp::FloatNegate => {
-                let a = heap.read_float(arg(0)?)?;
+                let a = float(0)?;
                 let value = match op {
                     PrimOp::FloatNegate => -a,
                     _ => {
-                        let b = heap.read_float(arg(1)?)?;
+                        let b = float(1)?;
                         match op {
                             PrimOp::FloatAdd => a + b,
                             PrimOp::FloatSub => a - b,
@@ -1552,11 +1591,11 @@ impl<'p> Machine<'p, '_> {
                         }
                     }
                 };
-                Ok(heap.float(value))
+                Ok(Word(value.to_bits()))
             }
             PrimOp::FloatLt | PrimOp::FloatLtEq | PrimOp::FloatGt | PrimOp::FloatGtEq => {
-                let a = heap.read_float(arg(0)?)?;
-                let b = heap.read_float(arg(1)?)?;
+                let a = float(0)?;
+                let b = float(1)?;
                 bool_result(match op {
                     PrimOp::FloatLt => a < b,
                     PrimOp::FloatLtEq => a <= b,
@@ -1576,7 +1615,9 @@ impl<'p> Machine<'p, '_> {
                 }
                 bool_result(a == b)
             }
-            PrimOp::EqFloat => bool_result(heap.read_float(arg(0)?)? == heap.read_float(arg(1)?)?),
+            PrimOp::EqFloat => bool_result(float(0)? == float(1)?),
+            PrimOp::FloatBox => Ok(heap.float(float(0)?)),
+            PrimOp::FloatUnbox => Ok(Word(heap.read_float(arg(0)?)?.to_bits())),
             PrimOp::EqString => {
                 bool_result(heap.read_string(arg(0)?)? == heap.read_string(arg(1)?)?)
             }

@@ -164,11 +164,13 @@ fn bound_names(lowerer: &Lowerer<'_>, body: &Body) -> Vec<(EcoString, Repr)> {
                 Some(_) => Repr::Immediate,
                 None => Repr::Any,
             },
-            BoundValue::LiteralString(_) | BoundValue::LiteralFloat(_) => Repr::Boxed,
+            BoundValue::LiteralString(_) => Repr::Boxed,
+            BoundValue::LiteralFloat(_) => Repr::Float,
             BoundValue::BitArraySlice { read_action, .. } => match read_action.type_ {
                 ReadType::Int => Repr::Any,
                 ReadType::UtfCodepoint(_) => Repr::Immediate,
-                ReadType::Float | ReadType::BitArray | ReadType::String => Repr::Boxed,
+                ReadType::Float => Repr::Float,
+                ReadType::BitArray | ReadType::String => Repr::Boxed,
             },
         };
         let _ = names.insert(name.clone(), repr);
@@ -290,7 +292,8 @@ impl<'a> Lowerer<'a> {
                 // unreachable, but still lowered.
                 None => {
                     for variable in assignment.pattern.bound_variables() {
-                        let var = self.new_var(Repr::Any);
+                        let repr = self.repr(&variable.type_);
+                        let var = self.new_var(repr);
                         self.ctx().bind(&variable.name(), var);
                     }
                 }
@@ -434,7 +437,7 @@ impl<'a> Lowerer<'a> {
             BoundValue::LiteralInt(value) => Ok(self.int_literal(value)),
             BoundValue::LiteralFloat(value) => {
                 let value = value.replace("_", "").parse().expect("float literal");
-                Ok(self.let_(Expr::Float(value), Repr::Boxed))
+                Ok(self.float_literal(value))
             }
             BoundValue::BitArraySlice {
                 bit_array,
@@ -692,10 +695,9 @@ impl<'a> Lowerer<'a> {
         };
         let location = tree.location;
         let (literal, op) = match check {
-            RuntimeCheck::Float { float_value } => (
-                self.let_(Expr::Float(float_value.value()), Repr::Boxed),
-                PrimOp::EqFloat,
-            ),
+            RuntimeCheck::Float { float_value } => {
+                (self.float_literal(float_value.value()), PrimOp::EqFloat)
+            }
             RuntimeCheck::String { value } => (
                 self.let_(Expr::String(string_literal(value)), Repr::Boxed),
                 PrimOp::EqString,

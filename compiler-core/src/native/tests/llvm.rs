@@ -143,8 +143,14 @@ impl F {
         self.let_(B, Expr::String(text.into()))
     }
 
+    /// A static `FLOAT` object.
     fn float(&mut self, x: f64) -> Var {
         self.let_(B, Expr::Float(x))
+    }
+
+    /// An unboxed `Float`.
+    fn unboxed_float(&mut self, x: f64) -> Var {
+        self.let_(Repr::Float, Expr::Float(x))
     }
 
     fn nil(&mut self) -> Var {
@@ -206,8 +212,15 @@ impl F {
         let _ = self.external(I, "test_print_int", &[var]);
     }
 
+    /// Prints a `Float`, boxing it first if it is unboxed.
     fn print_float(&mut self, var: Var) {
-        let _ = self.external(I, "test_print_float", &[var]);
+        if self.vars[var.0 as usize].repr == Repr::Float {
+            let boxed = self.prim(B, PrimOp::FloatBox, &[var]);
+            let _ = self.external(I, "test_print_float", &[boxed]);
+            self.drop(boxed);
+        } else {
+            let _ = self.external(I, "test_print_float", &[var]);
+        }
     }
 
     fn print_string(&mut self, var: Var) {
@@ -366,7 +379,7 @@ pub(super) fn run(name: &str, modules: &[Module]) -> Option<Vec<Run>> {
 fn run_with_tests(
     name: &str,
     modules: &[Module],
-    tests: &[(EcoString, EcoString)],
+    tests: &[(EcoString, EcoString, crate::native::nir::Symbol)],
 ) -> Option<Vec<Run>> {
     let clang = clang()?;
     let dir = TestDir::new(name);
@@ -842,9 +855,9 @@ fn int_ffi_helpers() {
 #[test]
 fn floats() {
     let mut f = F::new("floats.main");
-    let x = f.float(1.5);
-    let y = f.float(0.25);
-    let zero = f.float(0.0);
+    let x = f.unboxed_float(1.5);
+    let y = f.unboxed_float(0.25);
+    let zero = f.unboxed_float(0.0);
     let ops = [
         (PrimOp::FloatAdd, x, y),
         (PrimOp::FloatSub, x, y),
@@ -855,14 +868,12 @@ fn floats() {
     ];
     for (op, a, b) in ops {
         let args: &[Var] = if op.arity() == 1 { &[a] } else { &[a, b] };
-        let result = f.prim(B, op, args);
+        let result = f.prim(Repr::Float, op, args);
         f.print_float(result);
-        f.drop(result);
     }
     // A float computed from a computed float.
-    let sum = f.prim(B, PrimOp::FloatAdd, &[x, x]);
-    let product = f.prim(B, PrimOp::FloatMul, &[sum, sum]);
-    f.drop(sum);
+    let sum = f.prim(Repr::Float, PrimOp::FloatAdd, &[x, x]);
+    let product = f.prim(Repr::Float, PrimOp::FloatMul, &[sum, sum]);
     f.print_float(product);
     for op in [
         PrimOp::FloatLt,
@@ -873,24 +884,25 @@ fn floats() {
     ] {
         f.print_prim_bool(op, &[x, y]);
     }
-    let same = f.float(9.0);
+    let same = f.unboxed_float(9.0);
     f.print_prim_bool(PrimOp::EqFloat, &[product, same]);
     f.print_prim_bool(PrimOp::FloatLtEq, &[product, same]);
-    f.drop(product);
     let from_c = f.external(B, "test_float_from_c", &[]);
     f.print_float(from_c);
+    // Unboxing reads the double; boxing allocates.
+    let unboxed = f.prim(Repr::Float, PrimOp::FloatUnbox, &[from_c]);
     f.drop(from_c);
-    // Literals are static: dropping them does nothing.
-    f.drop(x);
-    f.drop(y);
-    f.drop(zero);
-    f.drop(same);
+    let doubled = f.prim(Repr::Float, PrimOp::FloatAdd, &[unboxed, unboxed]);
+    f.print_float(doubled);
+    // A static literal is not counted: dropping it does nothing.
+    let literal = f.float(2.5);
+    f.drop(literal);
     let last = f.return_nil();
     check(
         "floats",
         &[module("floats", vec![f.finish(last)])],
         "1.75\n1.25\n0.375\n6\n0\n-1.5\n9\n\
-         False\nFalse\nTrue\nTrue\nFalse\nTrue\nTrue\n0.5\n",
+         False\nFalse\nTrue\nTrue\nFalse\nTrue\nTrue\n0.5\n1\n",
     );
 }
 
@@ -1070,7 +1082,9 @@ fn custom_types_and_equality() {
     f.print_prim_bool(PrimOp::Eq, &[nil, nil]);
     // Floats compare by value: 0.0 == -0.0.
     let zero = f.float(0.0);
-    let minus_zero = f.prim(B, PrimOp::FloatNegate, &[zero]);
+    let unboxed_zero = f.unboxed_float(0.0);
+    let negated = f.prim(Repr::Float, PrimOp::FloatNegate, &[unboxed_zero]);
+    let minus_zero = f.prim(B, PrimOp::FloatBox, &[negated]);
     f.print_prim_bool(PrimOp::Eq, &[zero, minus_zero]);
     f.drop(minus_zero);
 
@@ -1326,8 +1340,8 @@ fn c_calls_closures_and_runs_tests() {
     let main = main.finish(last);
 
     let tests = [
-        ("from_c".into(), "fails".into()),
-        ("from_c".into(), "passes".into()),
+        ("from_c".into(), "fails".into(), "from_c.fails".into()),
+        ("from_c".into(), "passes".into(), "from_c.passes".into()),
     ];
     let Some(runs) = run_with_tests(
         "c_calls_closures",

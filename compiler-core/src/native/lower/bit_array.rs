@@ -577,7 +577,7 @@ impl Lowerer<'_> {
                                 size,
                                 endianness,
                             });
-                            let expected = this.let_(Expr::Float(expected), Repr::Boxed);
+                            let expected = this.float_literal(expected);
                             let equal = this.prim(PrimOp::EqFloat, vec![read, expected]);
                             Ok(this.ret(equal, cont))
                         },
