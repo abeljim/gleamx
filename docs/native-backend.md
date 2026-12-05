@@ -943,8 +943,9 @@ the expected output unchanged.
 2. `BitArray`s and bit array patterns (done), string prefix patterns (done),
    `echo` and `string.inspect` (type descriptors, done), the `test/language`
    suite on native, a `gleam_stdlib` with native externals.
-3. Performance: Perceus reuse, borrow inference, unboxed `Float`s, a
-   size-class allocator, arbitrary precision `Int`s with fixnum fast paths,
-   unboxed `Float` record fields (done); unboxed `Int`s, cross-module
-   inlining (LTO) remain. `native/bench` measures them.
+3. Performance (done): Perceus reuse, borrow inference, unboxed `Float`s
+   and `Float` record fields, a size-class allocator, arbitrary precision
+   `Int`s whose fixnums are their unboxed form (see "Ints" for why there is
+   no raw `Int` representation), link-time optimisation. `native/bench`
+   measures them.
 4. DWARF debug info, cross-compilation (target triples), wasm.
