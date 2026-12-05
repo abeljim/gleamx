@@ -365,6 +365,9 @@ pub(crate) enum RuntimeFunction {
     /// `gleam_value gleam_rt_reset(gleam_value object, uint64_t kept)`:
     /// [`nir::Expr::Reset`], `kept` the mask of kept field indices.
     Reset,
+    /// `gleam_value gleam_rt_reset_unique(gleam_value object, uint64_t kept)`:
+    /// a unique [`nir::Expr::Reset`].
+    ResetUnique,
     /// `gleam_value gleam_rt_eq(gleam_value, gleam_value)`
     Eq,
     /// `gleam_value gleam_rt_string_eq(gleam_value, gleam_value)`
@@ -407,6 +410,7 @@ impl RuntimeFunction {
             RuntimeFunction::Alloc => "gleam_rt_alloc",
             RuntimeFunction::Free => "gleam_rt_free",
             RuntimeFunction::Reset => "gleam_rt_reset",
+            RuntimeFunction::ResetUnique => "gleam_rt_reset_unique",
             RuntimeFunction::Eq => "gleam_rt_eq",
             RuntimeFunction::StringEq => "gleam_rt_string_eq",
             RuntimeFunction::StringConcat => "gleam_rt_string_concat",
@@ -443,7 +447,8 @@ impl RuntimeFunction {
             | RuntimeFunction::IntDiv
             | RuntimeFunction::IntRem
             | RuntimeFunction::IntCompare
-            | RuntimeFunction::Reset => (Type::I64, vec![Type::I64, Type::I64]),
+            | RuntimeFunction::Reset
+            | RuntimeFunction::ResetUnique => (Type::I64, vec![Type::I64, Type::I64]),
             RuntimeFunction::IntNegate | RuntimeFunction::IntSize | RuntimeFunction::IntLow64 => {
                 (Type::I64, vec![Type::I64])
             }

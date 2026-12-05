@@ -1,0 +1,42 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+assertion_line: 269
+expression: "\nmodule t\n\nfn \"t.total\"(v0:point*) {\n  let v1:x = v0.0 (fields/2)\n  let v2:y = v0.1 (fields/2)\n  let v3 = int_add(v1, v2)\n  return v3\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2* = #0(v0, v1)\n  let v3 = call \"t.total\"(v2)\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.total"(v0:point*) {
+  let v1:x = v0.0 (fields/2)
+  let v2:y = v0.1 (fields/2)
+  let v3 = int_add(v1, v2)
+  return v3
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0, v1)
+  let v3 = call "t.total"(v2)
+  return v3
+}
+----- AFTER RC
+module t
+
+fn "t.total"(v0:point*) {
+  lent v1 from v0, v2 from v0
+  let v1:x = v0:point*.0 (fields/2)
+  let v2:y = v0:point*.1 (fields/2)
+  let v3 = int_add(v1:x, v2:y)
+  drop v0:point*
+  return v3
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0!, v1!)
+  let v3 = call "t.total"(v2*)
+  return v3
+}

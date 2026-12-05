@@ -16,10 +16,16 @@
 //! the call, which would no longer be a tail call). This is iterated to a
 //! fixpoint over the module.
 //!
+//! Then a function borrowing a parameter may return a value borrowed from
+//! it too ([`Function::borrowed_return`], see [`infer_returns`]), so that
+//! the caller of a getter neither dups nor drops what it gets when its
+//! argument outlives it.
+//!
 //! Callers in other modules, closures and function values use the owned
 //! calling convention, so a function `f` that borrows any parameter becomes
 //! a private worker `f$borrow` with the inferred parameters, and `f` itself
-//! a wrapper calling it (and dropping the borrowed arguments afterwards).
+//! a wrapper calling it (and dropping the borrowed arguments afterwards, and
+//! dupping a borrowed result before).
 //! Direct calls in the module call the worker.
 
 use super::nir::{Expr, Function, Linkage, Module, Stmt, Symbol, Var, VarInfo, with_stack};
@@ -31,6 +37,7 @@ pub fn module(mut module: Module) -> Module {
     if signatures.is_empty() {
         return module;
     }
+    let returns = infer_returns(&module, &signatures);
     let workers: HashMap<Symbol, Symbol> = signatures
         .keys()
         .map(|symbol| (symbol.clone(), worker_symbol(symbol)))
@@ -46,6 +53,7 @@ pub fn module(mut module: Module) -> Module {
         {
             Some((signature, worker)) => {
                 let wrapper = wrapper(&function, worker);
+                function.borrowed_return = returns.get(&function.symbol).map(|index| *index as u32);
                 function.symbol = worker.clone();
                 function.linkage = Linkage::Private;
                 function.borrowed = function
@@ -106,6 +114,8 @@ fn wrapper(function: &Function, worker: &Symbol) -> Function {
         },
         line: function.line,
         borrowed: vec![],
+        borrowed_return: None,
+        lent: vec![],
     }
 }
 
@@ -363,6 +373,198 @@ impl<'a> Inference<'a> {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What a function returns, for [`infer_returns`]: from the greatest
+/// (not known yet) to the least (owned).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Returned {
+    Unknown,
+    /// A value borrowed from this borrowed parameter.
+    Param(usize),
+    Owned,
+}
+
+impl Returned {
+    fn meet(self, other: Returned) -> Returned {
+        match (self, other) {
+            (Returned::Unknown, other) | (other, Returned::Unknown) => other,
+            (Returned::Param(a), Returned::Param(b)) if a == b => self,
+            _ => Returned::Owned,
+        }
+    }
+}
+
+/// Where a borrowed variable of a function comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Root {
+    /// A borrowed parameter, by index.
+    Param(usize),
+    /// The result of a call whose return is not known yet.
+    Unknown,
+    /// An immediate or a static object (`rc` 0): it needs no reference, so
+    /// it can be returned as borrowed from any parameter.
+    Static,
+}
+
+/// For each function (of those borrowing a parameter) whose every return
+/// returns a value borrowed from the same borrowed parameter (that
+/// parameter, as returning a parameter makes it owned, is never returned
+/// itself: its fields, transitively, and what the functions it calls return
+/// borrowed from them), that parameter's index. A return can also return
+/// an immediate or a static object.
+///
+/// The functions start `Unknown` and only go down, to a fixpoint.
+///
+/// A caller that does not return a borrowed result as borrowed too dups it
+/// after the call, which is then no longer a tail call. That costs at most a
+/// frame: in a loop of tail calls every function returns the next one's
+/// result, so at the fixpoint they all return borrowed results (from the
+/// same roots) or all owned ones, and keep their tail calls.
+fn infer_returns(
+    module: &Module,
+    signatures: &HashMap<Symbol, Vec<bool>>,
+) -> HashMap<Symbol, usize> {
+    let functions: Vec<&Function> = module
+        .functions
+        .iter()
+        .filter(|function| signatures.contains_key(&function.symbol))
+        .collect();
+    let mut returns: HashMap<Symbol, Returned> = functions
+        .iter()
+        .map(|function| (function.symbol.clone(), Returned::Unknown))
+        .collect();
+    loop {
+        let mut changed = false;
+        for function in &functions {
+            let mut walk = ReturnWalk {
+                function,
+                returns: &returns,
+                roots: HashMap::new(),
+                returned: Returned::Unknown,
+            };
+            for (index, param) in function.params.iter().enumerate() {
+                if signatures
+                    .get(&function.symbol)
+                    .is_some_and(|signature| signature.get(index) == Some(&true))
+                {
+                    let _ = walk.roots.insert(*param, Root::Param(index));
+                }
+            }
+            walk.stmt(&function.body);
+            let old = returns
+                .get(&function.symbol)
+                .copied()
+                .unwrap_or(Returned::Unknown);
+            let new = old.meet(walk.returned);
+            if new != old {
+                let _ = returns.insert(function.symbol.clone(), new);
+                changed = true;
+            }
+        }
+        if changed {
+            continue;
+        }
+        // Functions that never return (or only through each other): owned,
+        // then their callers again.
+        let mut unknown = false;
+        for returned in returns.values_mut() {
+            if *returned == Returned::Unknown {
+                *returned = Returned::Owned;
+                unknown = true;
+            }
+        }
+        if !unknown {
+            break;
+        }
+    }
+    returns
+        .into_iter()
+        .filter_map(|(symbol, returned)| match returned {
+            Returned::Param(index) => Some((symbol, index)),
+            Returned::Unknown | Returned::Owned => None,
+        })
+        .collect()
+}
+
+struct ReturnWalk<'a> {
+    function: &'a Function,
+    returns: &'a HashMap<Symbol, Returned>,
+    /// The borrowed variables, with their roots.
+    roots: HashMap<Var, Root>,
+    /// What the returns seen so far return.
+    returned: Returned,
+}
+
+impl ReturnWalk<'_> {
+    fn stmt(&mut self, stmt: &Stmt) {
+        with_stack(|| self.stmt_unguarded(stmt))
+    }
+
+    fn stmt_unguarded(&mut self, mut stmt: &Stmt) {
+        loop {
+            match stmt {
+                Stmt::Let { var, expr, body } => {
+                    self.let_(*var, expr);
+                    stmt = body;
+                }
+                Stmt::Return(var) => {
+                    let returned = match self.roots.get(var) {
+                        Some(Root::Param(index)) => Returned::Param(*index),
+                        Some(Root::Unknown | Root::Static) => Returned::Unknown,
+                        None => Returned::Owned,
+                    };
+                    self.returned = self.returned.meet(returned);
+                    return;
+                }
+                Stmt::Switch { cases, default, .. } => {
+                    for (_, case) in cases {
+                        self.stmt(case);
+                    }
+                    stmt = default;
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.stmt(then);
+                    stmt = otherwise;
+                }
+                Stmt::Join { body, rest, .. } => {
+                    self.stmt(body);
+                    stmt = rest;
+                }
+                Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => stmt = body,
+                Stmt::Jump { .. } | Stmt::Panic { .. } => return,
+            }
+        }
+    }
+
+    fn let_(&mut self, var: Var, expr: &Expr) {
+        let root = match expr {
+            Expr::Field { object, .. } if self.function.repr(var).is_counted() => {
+                self.roots.get(object).copied()
+            }
+            Expr::Call { symbol, args } => match self.returns.get(symbol) {
+                Some(Returned::Param(index)) => args
+                    .get(*index)
+                    .and_then(|arg| self.roots.get(arg))
+                    .copied(),
+                Some(Returned::Unknown) => Some(Root::Unknown),
+                Some(Returned::Owned) | None => None,
+            },
+            Expr::Int(_)
+            | Expr::BigInt(_)
+            | Expr::Float(_)
+            | Expr::String(_)
+            | Expr::Nullary { .. }
+            | Expr::Constant(_)
+            | Expr::FunctionRef { .. } => Some(Root::Static),
+            _ => None,
+        };
+        if let Some(root) = root {
+            let _ = self.roots.insert(var, root);
         }
     }
 }

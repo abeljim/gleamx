@@ -103,6 +103,18 @@ pub struct Function {
     /// callers keep their references, and it neither consumes nor drops
     /// them. The others are owned, as by default.
     pub borrowed: Vec<Var>,
+    /// The index of the borrowed parameter the result is borrowed from
+    /// (inferred by `borrow`): every return returns that parameter's
+    /// fields (transitively) without a reference of its own, and a caller
+    /// treats the result like a field of the argument (see
+    /// [`Expr::Field`]).
+    pub borrowed_return: Option<u32>,
+    /// Local variables that do not own a reference (inferred by `rc`): each
+    /// with the variable it is borrowed from (a field read's object, or a
+    /// borrowed return's argument). Neither dupped nor dropped, they are
+    /// valid as long as that variable is, which `rc` keeps alive until
+    /// their last use.
+    pub lent: Vec<(Var, Var)>,
 }
 
 impl Function {
@@ -430,7 +442,14 @@ pub enum Expr {
     /// (inserted by `rc`, which would otherwise dup them after the read):
     /// a unique object's fields are dropped except those, and for a shared
     /// object each of them is dupped. They own a reference afterwards.
-    Reset { object: Var, kept: Vec<(u32, Var)> },
+    ///
+    /// `unique` (set by `unique`) when `object` is known to be unique: the
+    /// reset does not check.
+    Reset {
+        object: Var,
+        kept: Vec<(u32, Var)>,
+        unique: bool,
+    },
     /// [`Expr::Construct`] in the memory of `token` (owned), a token from
     /// [`Expr::Reset`], when it holds an object of the same size (the same
     /// kind and field count), else in newly allocated memory (freeing the
@@ -919,7 +938,19 @@ impl fmt::Display for Function {
             }
             write!(f, "{}", DisplayVar(self, *param))?;
         }
-        writeln!(f, ") {{")?;
+        f.write_str(")")?;
+        if let Some(index) = self.borrowed_return {
+            write!(f, " -> &{index}")?;
+        }
+        writeln!(f, " {{")?;
+        if !self.lent.is_empty() {
+            f.write_str("  lent")?;
+            for (i, (var, lender)) in self.lent.iter().enumerate() {
+                f.write_str(if i == 0 { " " } else { ", " })?;
+                write!(f, "v{} from v{}", var.0, lender.0)?;
+            }
+            f.write_str("\n")?;
+        }
         let mut out = String::new();
         print_stmt(self, &self.body, 1, &mut out)?;
         f.write_str(&out)?;
@@ -1085,8 +1116,13 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
         Expr::MakeClosure { code, captures } => {
             write!(out, "closure \"{code}\"[{}]", vars(function, captures))
         }
-        Expr::Reset { object, kept } => {
-            write!(out, "reset {}", DisplayVar(function, *object))?;
+        Expr::Reset {
+            object,
+            kept,
+            unique,
+        } => {
+            let unique = if *unique { "unique " } else { "" };
+            write!(out, "reset {unique}{}", DisplayVar(function, *object))?;
             if !kept.is_empty() {
                 let kept: Vec<String> = kept
                     .iter()

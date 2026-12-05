@@ -1,0 +1,78 @@
+---
+source: compiler-core/src/native/tests/reuse.rs
+assertion_line: 304
+expression: "\nmodule t\n\nfn \"t.inc\"(v0:pair*) {\n  let v1:a = v0.0 (fields/2)\n  let v2:b = v0.1 (fields/2)\n  let v3! = 1\n  let v4 = int_add(v1, v3)\n  let v5* = #0(v4, v2)\n  return v5\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0)\n  let v2* = #0(v0, v1)\n  let v3* = call \"t.inc\"(v2)\n  let v4* = #0(v0, v1)\n  let v5* = call \"t.inc\"(v4)\n  let v6* = #0(v3, v5, v4)\n  return v6\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.inc"(v0:pair*) {
+  let v1:a = v0.0 (fields/2)
+  let v2:b = v0.1 (fields/2)
+  let v3! = 1
+  let v4 = int_add(v1, v3)
+  let v5* = #0(v4, v2)
+  return v5
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2* = #0(v0, v1)
+  let v3* = call "t.inc"(v2)
+  let v4* = #0(v0, v1)
+  let v5* = call "t.inc"(v4)
+  let v6* = #0(v3, v5, v4)
+  return v6
+}
+----- AFTER REUSE
+module t
+
+fn "t.inc"(v0:pair*) {
+  let v1:a = v0:pair*.0 (fields/2)
+  let v2:b = v0:pair*.1 (fields/2)
+  let v6 = reset v0:pair*
+  let v3! = 1
+  let v4 = int_add(v1:a, v3!)
+  let v5* = #0@v6(v4, v2:b)
+  return v5*
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!)
+  let v2* = #0(v0!, v1*)
+  let v3* = call "t.inc"(v2*)
+  let v4* = #0(v0!, v1*)
+  let v5* = call "t.inc"(v4*)
+  let v6* = #0(v3*, v5*, v4*)
+  return v6*
+}
+
+----- AFTER RC
+module t
+
+fn "t.inc"(v0:pair*) {
+  let v1:a = v0:pair*.0 (fields/2)
+  let v2:b = v0:pair*.1 (fields/2)
+  let v6 = reset v0:pair* keep(0 v1:a, 1 v2:b)
+  let v3! = 1
+  let v4 = int_add(v1:a, v3!)
+  drop v1:a
+  let v5* = #0@v6(v4, v2:b)
+  return v5*
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!)
+  dup v1*
+  let v2* = #0(v0!, v1*)
+  let v3* = call "t.inc"(v2*)
+  let v4* = #0(v0!, v1*)
+  dup v4*
+  let v5* = call "t.inc"(v4*)
+  let v6* = #0(v3*, v5*, v4*)
+  return v6*
+}

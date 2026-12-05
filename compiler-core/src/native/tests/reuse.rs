@@ -296,3 +296,35 @@ fn "t.main"() {
         r#"#1(1.0, "p", 2.0)"#
     );
 }
+
+/// A field used after its object's reset is not lent (the reset of a
+/// unique object frees its fields): it is kept by the reset instead.
+#[test]
+fn field_used_after_a_reset_is_kept() {
+    assert_reuse!(
+        r#"
+module t
+
+fn "t.inc"(v0:pair*) {
+  let v1:a = v0.0 (fields/2)
+  let v2:b = v0.1 (fields/2)
+  let v3! = 1
+  let v4 = int_add(v1, v3)
+  let v5* = #0(v4, v2)
+  return v5
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2* = #0(v0, v1)
+  let v3* = call "t.inc"(v2)
+  let v4* = #0(v0, v1)
+  let v5* = call "t.inc"(v4)
+  let v6* = #0(v3, v5, v4)
+  return v6
+}
+"#,
+        "#0(#0(2, #0(1)), #0(2, #0(1)), #0(1, #0(1)))"
+    );
+}

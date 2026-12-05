@@ -146,3 +146,114 @@ fn "t.main"() {
         r#"#0("a", #0("a", 2), "a")"#
     );
 }
+
+/// A getter returns a field of its borrowed parameter without a reference:
+/// the first call's result is only read (lent from the argument), the
+/// second one's is consumed (dupped after the call). The public wrapper
+/// dups the result before dropping the argument.
+#[test]
+fn getter_returns_a_borrowed_field() {
+    assert_borrow!(
+        r#"
+module t
+
+fn "t.first"(v0:pair*) {
+  let v1:a = v0.0 (fields/2)
+  return v1
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0, v1)
+  let v3* = #0(v2, v1)
+  let v4* = call "t.first"(v3)
+  let v5 = v4.0 (fields/2)
+  let v6 = int_add(v5, v5)
+  let v7* = call "t.first"(v3)
+  let v8* = #0(v6, v7)
+  return v8
+}
+"#,
+        "#0(2, #0(1, 2))"
+    );
+}
+
+/// A recursive search returns a borrowed element (or a static value): its
+/// recursion stays a tail call, with nothing to drop or dup.
+#[test]
+fn search_returns_a_borrowed_element() {
+    assert_borrow!(
+        r#"
+module t
+
+fn "t.last"(v0:list) {
+  switch tag v0 {
+    1 ->
+      let v1:rest = v0.1 (fields/2)
+      switch tag v1 {
+        1 ->
+          let v2 = call "t.last"(v1)
+          return v2
+        _ ->
+          let v3:x = v0.0 (fields/2)
+          return v3
+      }
+    _ ->
+      let v4! = 0
+      return v4
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0)
+  let v3* = #0(v1)
+  let v4 = #0
+  let v5 = #1(v3, v4)
+  let v6 = #1(v2, v5)
+  let v7 = call "t.last"(v6)
+  let v8 = call "t.last"(v4)
+  let v9* = #0(v7, v8, v6)
+  return v9
+}
+"#,
+        "#0(#0(2), 0, #1(#0(1), #1(#0(2), 0)))"
+    );
+}
+
+/// A function returning a field on one path and a new object on another
+/// returns owned values.
+#[test]
+fn mixed_returns_are_owned() {
+    assert_borrow!(
+        r#"
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  if v1 {
+    let v2:a = v0.0 (fields/2)
+    return v2
+  } else {
+    let v3! = 3
+    let v4* = #0(v3)
+    return v4
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2* = #0(v1, v0)
+  let v3! = #1
+  let v4 = call "t.f"(v2, v3)
+  let v5! = #0
+  let v6 = call "t.f"(v2, v5)
+  let v7* = #0(v4, v6, v2)
+  return v7
+}
+"#,
+        "#0(#0(1), #0(3), #0(#0(1), 1))"
+    );
+}

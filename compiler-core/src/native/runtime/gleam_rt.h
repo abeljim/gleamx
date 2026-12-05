@@ -98,6 +98,10 @@ void gleam_rt_drop(gleam_value value);
  * them itself when the token is `Nil`). */
 gleam_value gleam_rt_reset(gleam_value object, uint64_t kept);
 
+/* `gleam_rt_reset` of an object the compiler knows to be unique (its count
+ * is 1): the token is always `object`. */
+gleam_value gleam_rt_reset_unique(gleam_value object, uint64_t kept);
+
 /* Structural equality (borrowed arguments). Returns a Gleam Bool. */
 gleam_value gleam_rt_eq(gleam_value a, gleam_value b);
 

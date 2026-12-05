@@ -16,7 +16,10 @@ it, so there are no cycles.
 ```text
 TypedModule (with CompiledCase decision trees)
   native::lower   -> nir::Module   ANF, closure converted, patterns as switches
+  native::reuse   -> nir::Module   Perceus reset / reuse
+  native::borrow  -> nir::Module   borrowed parameters and returns
   native::rc      -> nir::Module   explicit Dup / Drop, owned calling convention
+  native::unique  -> nir::Module   unchecked resets, unique-argument variants
   native::llvm    -> bitcode       one .bc per Gleam module
 link (compiler-cli): clang -O2 *.bc runtime/gleam_rt.c <ffi .c files> -o <exe>
 ```
@@ -102,7 +105,10 @@ or at the start of each branch the variable is not used in).
 
 Borrowing operations (`Prim`, `CallExternal`, `Field`, `Inspect`, `BitArray`,
 `Switch`, `If`, `Panic`) read their operands without consuming them. A `Field` result is borrowed from
-its object, so `rc` dups it.
+its object, so `rc` dups it, unless it is lent (see "Lent variables"). A
+variable passed to an owned and a borrowed parameter of the same call is
+dupped before the call and dropped after: the callee may reset what it owns
+while it reads what it borrows.
 
 A variable's `Repr` comes from its type and lets `rc` and codegen skip work:
 
@@ -159,7 +165,69 @@ and `f` a wrapper calling it then dropping the borrowed arguments. Direct
 calls in the module call the worker; `Function::borrowed` lists its borrowed
 parameters, which `rc` and the validator use at call sites.
 
-Floats are unboxed (see "Float boxing"). Planned: unboxed `Int` locals.
+A function borrowing a parameter may also return a value borrowed from it
+(`Function::borrowed_return`, printed `-> &0`), when every return returns
+that parameter's fields (transitively, and what the functions it calls
+return borrowed from them) or an immediate or static object: a getter. It
+returns without a dup, and its caller treats the result like a field of
+the argument (dupped when owned, else lent). This is inferred to a fixpoint
+over the module's functions, all borrowed at first; a caller that does not
+return a borrowed result as borrowed dups it after the call, which is then
+no longer a tail call (in a loop of tail calls the functions all return the
+others' results, so they agree and keep their tail calls). The owned wrapper
+dups the result before dropping the arguments.
+
+### Lent variables
+
+A field read or a borrowed return from an owned variable needs no reference
+of its own when the variable outlives it (`rc::lend`, `Function::lent`,
+printed `lent v3 from v0`): the variable is only read (never consumed), and
+wherever its root (the owned variable at the end of its chain of lenders) is
+consumed, neither that statement nor what follows uses it. `rc` then counts
+every use of a lent variable as a use of its root, which is dropped after
+the last one (also in join point bodies: the jumps hand the root over). So
+`p.x + p.y`, or `owner(account).name`, touch no counts. A field used after
+its object is reset (which frees the fields of a unique object) or moved
+away gets a reference instead (and a reset keeps it). With borrowed returns,
+this makes the `records` benchmark 7% faster (164 to 152 ms, functions
+aligned to 64 bytes to rule out code placement: unaligned, a 39-byte change
+elsewhere in `nbody` moved it by 5%), and removes 14% of the dups of the
+standard library and benchmarks.
+
+Floats are unboxed (see "Float boxing"), and `Int`s are fixnums (see
+"Ints").
+
+### Unique variants
+
+`native::unique` (after `rc`) knows which variables are unique (their
+object has one reference): new objects (`Construct`, `Reuse`,
+`MakeClosure`), results of calls known to return unique values, and the
+parameters of a variant, until something dups them or passes them where
+they could be dupped (a borrowed parameter, an external, a primitive; field
+reads, switches and `Inspect` do not). A reset of a unique variable is
+marked `unique` (printed `reset unique v0`): it calls
+`gleam_rt_reset_unique`, which drops the fields without checking the count,
+and the reuse of its token does not check for `Nil`.
+
+A call passing unique arguments to owned parameters of a function of the
+module that can use them calls a private copy of it, `f$unique<mask>` (the
+mask of those parameters), where they are unique. A function can use a
+parameter's uniqueness when it resets it, or passes it on still unique to
+such a parameter (to a fixpoint), and either calls itself with a unique
+value for it again (a loop carrying its uniqueness) or does not call itself.
+A loop passing itself a new state (`loop(State(..state, n: state.n + 1))`)
+thus runs in its variant from the second iteration on. Elements read from a
+unique object are not known to be unique (other objects may share them), so
+a traversal of a unique list or tree would only skip the check of its first
+cell: no variant then, as a copy costs more (a function with two callers is
+inlined less: a copy of `insert` made the `tree` benchmark 9% slower). Which
+variants exist, and which return unique values, is a fixpoint over the
+variants called from the module's functions (at most 8 per function).
+
+This makes the `state` benchmark 6% faster (517 to 488 ms, aligned). The
+interpreter fails on a unique reset of a shared object, and so does the
+runtime built with `GLEAM_RT_SYSTEM_MALLOC`, which checks the compiler's
+claims across the test suites.
 
 ## Allocation
 

@@ -1,0 +1,101 @@
+---
+source: compiler-core/src/native/tests/unique.rs
+assertion_line: 85
+expression: "\nmodule t\n\nfn \"t.keep\"(v0:pair*) {\n  let v1:a = v0.0 (fields/2)\n  let v2* = #0(v0, v1)\n  return v2\n}\n\nfn \"t.peek\"(v0:pair*) {\n  let v1:a = v0.0 (fields/2)\n  let v2 = int_add(v1, v1)\n  return v2\n}\n\nfn \"t.inc\"(v0:pair*) {\n  let v1:a = v0.0 (fields/2)\n  let v2:b = v0.1 (fields/2)\n  let v3! = 1\n  let v4 = int_add(v1, v3)\n  let v5* = #0(v4, v2)\n  return v5\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0, v0)\n  let v2* = call \"t.inc\"(v1)\n  let v3* = #0(v0, v0)\n  let v4 = call \"t.peek\"(v3)\n  let v5* = call \"t.inc\"(v3)\n  let v6* = #0(v0, v0)\n  let v7* = call \"t.keep\"(v6)\n  let v8* = call \"t.inc\"(v6)\n  let v9* = #0(v2, v4, v5, v7, v8)\n  return v9\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.keep"(v0:pair*) {
+  let v1:a = v0.0 (fields/2)
+  let v2* = #0(v0, v1)
+  return v2
+}
+
+fn "t.peek"(v0:pair*) {
+  let v1:a = v0.0 (fields/2)
+  let v2 = int_add(v1, v1)
+  return v2
+}
+
+fn "t.inc"(v0:pair*) {
+  let v1:a = v0.0 (fields/2)
+  let v2:b = v0.1 (fields/2)
+  let v3! = 1
+  let v4 = int_add(v1, v3)
+  let v5* = #0(v4, v2)
+  return v5
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0, v0)
+  let v2* = call "t.inc"(v1)
+  let v3* = #0(v0, v0)
+  let v4 = call "t.peek"(v3)
+  let v5* = call "t.inc"(v3)
+  let v6* = #0(v0, v0)
+  let v7* = call "t.keep"(v6)
+  let v8* = call "t.inc"(v6)
+  let v9* = #0(v2, v4, v5, v7, v8)
+  return v9
+}
+----- AFTER UNIQUE
+module t
+
+fn "t.keep"(v0:pair*) {
+  let v1:a = v0:pair*.0 (fields/2)
+  dup v1:a
+  let v2* = #0(v0:pair*, v1:a)
+  return v2*
+}
+
+fn "t.peek"(v0:pair*) {
+  let v1 = call "t.peek$borrow"(v0:pair*)
+  drop v0:pair*
+  return v1
+}
+
+private fn "t.peek$borrow"(&v0:pair*) {
+  let v1:a = v0:pair*.0 (fields/2)
+  let v2 = int_add(v1:a, v1:a)
+  return v2
+}
+
+fn "t.inc"(v0:pair*) {
+  let v1:a = v0:pair*.0 (fields/2)
+  let v2:b = v0:pair*.1 (fields/2)
+  let v6 = reset v0:pair* keep(0 v1:a, 1 v2:b)
+  let v3! = 1
+  let v4 = int_add(v1:a, v3!)
+  drop v1:a
+  let v5* = #0@v6(v4, v2:b)
+  return v5*
+}
+
+private fn "t.inc$unique1"(v0:pair*) {
+  let v1:a = v0:pair*.0 (fields/2)
+  let v2:b = v0:pair*.1 (fields/2)
+  let v6 = reset unique v0:pair* keep(0 v1:a, 1 v2:b)
+  let v3! = 1
+  let v4 = int_add(v1:a, v3!)
+  drop v1:a
+  let v5* = #0@v6(v4, v2:b)
+  return v5*
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!, v0!)
+  let v2* = call "t.inc$unique1"(v1*)
+  let v3* = #0(v0!, v0!)
+  let v4 = call "t.peek$borrow"(v3*)
+  let v5* = call "t.inc"(v3*)
+  let v6* = #0(v0!, v0!)
+  dup v6*
+  let v7* = call "t.keep"(v6*)
+  let v8* = call "t.inc"(v6*)
+  let v9* = #0(v2*, v4, v5*, v7*, v8*)
+  return v9*
+}

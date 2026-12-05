@@ -262,6 +262,101 @@ fn "t.main"() {
     );
 }
 
+/// Fields only read while their object is alive need no reference: they
+/// are lent, and the object is dropped after their last use.
+#[test]
+fn lent_fields() {
+    let _ = assert_rc!(
+        r#"
+module t
+
+fn "t.total"(v0:point*) {
+  let v1:x = v0.0 (fields/2)
+  let v2:y = v0.1 (fields/2)
+  let v3 = int_add(v1, v2)
+  return v3
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0, v1)
+  let v3 = call "t.total"(v2)
+  return v3
+}
+"#,
+        "3"
+    );
+}
+
+/// A field used after its object is consumed owns a reference.
+#[test]
+fn field_used_after_its_object_is_consumed() {
+    let _ = assert_rc!(
+        r#"
+module t
+
+fn "t.wrap"(v0:pair*) {
+  let v1* = #0(v0)
+  return v1
+}
+
+fn "t.f"(v0:pair*) {
+  let v1:a = v0.0 (fields/2)
+  let v2:b = v0.1 (fields/2)
+  let v3* = call "t.wrap"(v0)
+  let v4 = int_add(v1, v2)
+  let v5* = #0(v3, v4)
+  return v5
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0, v1)
+  let v3* = call "t.f"(v2)
+  return v3
+}
+"#,
+        "#0(#0(#0(1, 2)), 3)"
+    );
+}
+
+/// A lent field used in a join point's body: the jumps hand its object
+/// over, and the body drops it after the field's last use.
+#[test]
+fn lent_field_in_a_join_point() {
+    let _ = assert_rc!(
+        r#"
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0.0 (fields/2)
+  join j0(v3:b!) {
+    let v4 = int_add(v2, v3)
+    return v4
+  }
+  if v1 {
+    let v5! = 10
+    jump j0(v5)
+  } else {
+    let v6! = 20
+    jump j0(v6)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0, v0)
+  let v2! = #1
+  let v3 = call "t.f"(v1, v2)
+  return v3
+}
+"#,
+        "11"
+    );
+}
+
 #[test]
 fn switch_on_int() {
     let _ = assert_rc!(
@@ -1529,6 +1624,8 @@ fn "t.pair_via_closure"(v0:captured, v1:x) {
             body,
             line: 1,
             borrowed: vec![],
+            borrowed_return: None,
+            lent: vec![],
         });
         module
     }

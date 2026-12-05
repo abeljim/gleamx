@@ -499,7 +499,26 @@ impl Parser {
             }
         }
         self.position += 1;
+        let mut borrowed_return = None;
+        if self.at_punct("->") {
+            self.position += 1;
+            self.expect("&");
+            borrowed_return = Some(self.number().parse().expect("parameter index"));
+        }
         self.expect("{");
+        let mut lent = vec![];
+        if self.at_word("lent") {
+            self.position += 1;
+            loop {
+                let var = self.var();
+                self.expect_word("from");
+                lent.push((var, self.var()));
+                if !self.at_punct(",") {
+                    break;
+                }
+                self.position += 1;
+            }
+        }
         let body = self.stmt();
         self.expect("}");
         let vars = std::mem::take(&mut self.vars)
@@ -519,6 +538,8 @@ impl Parser {
             body,
             line: 1,
             borrowed,
+            borrowed_return,
+            lent,
         }
     }
 
@@ -948,6 +969,10 @@ impl Parser {
             Token::Word(word) => match word.as_str() {
                 "const" => Expr::Constant(self.string()),
                 "reset" => {
+                    let unique = self.at_word("unique");
+                    if unique {
+                        self.position += 1;
+                    }
                     let object = self.var();
                     let mut kept = vec![];
                     if matches!(self.peek(), Some(Token::Word(word)) if word == "keep") {
@@ -962,7 +987,11 @@ impl Parser {
                         }
                         self.position += 1;
                     }
-                    Expr::Reset { object, kept }
+                    Expr::Reset {
+                        object,
+                        kept,
+                        unique,
+                    }
                 }
                 "fn" => {
                     let symbol = self.string();

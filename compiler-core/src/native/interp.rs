@@ -367,6 +367,19 @@ impl Heap {
         Ok(Word::NIL)
     }
 
+    /// Fails unless `word` is an object with exactly one reference (a
+    /// [`nir::Expr::Reset`] known to be unique).
+    pub fn check_unique(&mut self, word: Word) -> Result<(), HeapError> {
+        let object = self.object_mut(word, MemoryFault::DoubleFree)?;
+        if object.rc != 1 {
+            return malformed(format!(
+                "unique reset of {:#x}, which has {} references",
+                word.0, object.rc
+            ));
+        }
+        Ok(())
+    }
+
     /// `Reuse`: constructs in the memory of `token` (consumed) when it is a
     /// reset object of the same size (as many fields, and raw ones in both
     /// or neither, like the runtime's kind and count), else allocates
@@ -1402,12 +1415,20 @@ impl<'p> Machine<'p, '_> {
                 self.heap.construct_raw(tag, fields, *raw)
             }
 
-            Expr::Reset { object, kept } => {
+            Expr::Reset {
+                object,
+                kept,
+                unique,
+            } => {
                 let word = self.value(frame, *object)?;
                 let kept: Vec<(u32, Word)> = kept
                     .iter()
                     .map(|(index, var)| Ok((*index, self.value(frame, *var)?)))
                     .collect::<Result<_, InterpError>>()?;
+                if *unique {
+                    // `unique` proved it: check the proof.
+                    frame.heap(self.heap.check_unique(word))?;
+                }
                 frame.heap(self.heap.reset(word, &kept))?
             }
 

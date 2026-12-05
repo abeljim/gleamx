@@ -1,0 +1,63 @@
+---
+source: compiler-core/src/native/tests/borrow.rs
+assertion_line: 230
+expression: "\nmodule t\n\nfn \"t.f\"(v0:pair*, v1:flag!) {\n  if v1 {\n    let v2:a = v0.0 (fields/2)\n    return v2\n  } else {\n    let v3! = 3\n    let v4* = #0(v3)\n    return v4\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0)\n  let v2* = #0(v1, v0)\n  let v3! = #1\n  let v4 = call \"t.f\"(v2, v3)\n  let v5! = #0\n  let v6 = call \"t.f\"(v2, v5)\n  let v7* = #0(v4, v6, v2)\n  return v7\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  if v1 {
+    let v2:a = v0.0 (fields/2)
+    return v2
+  } else {
+    let v3! = 3
+    let v4* = #0(v3)
+    return v4
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0)
+  let v2* = #0(v1, v0)
+  let v3! = #1
+  let v4 = call "t.f"(v2, v3)
+  let v5! = #0
+  let v6 = call "t.f"(v2, v5)
+  let v7* = #0(v4, v6, v2)
+  return v7
+}
+----- AFTER BORROW AND RC
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2 = call "t.f$borrow"(v0:pair*, v1:flag!)
+  drop v0:pair*
+  return v2
+}
+
+private fn "t.f$borrow"(&v0:pair*, v1:flag!) {
+  if v1:flag! {
+    let v2:a = v0:pair*.0 (fields/2)
+    dup v2:a
+    return v2:a
+  } else {
+    let v3! = 3
+    let v4* = #0(v3!)
+    return v4*
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!)
+  let v2* = #0(v1*, v0!)
+  let v3! = #1
+  let v4 = call "t.f$borrow"(v2*, v3!)
+  let v5! = #0
+  let v6 = call "t.f$borrow"(v2*, v5!)
+  let v7* = #0(v4, v6, v2*)
+  return v7*
+}

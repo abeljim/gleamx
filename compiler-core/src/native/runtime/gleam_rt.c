@@ -469,16 +469,11 @@ static uint64_t object_raw(const gleam_header *header) {
 /* Whether bit `i` of `mask` (a raw field mask, or kept fields) is set. */
 static int bit_set(uint64_t mask, size_t i) { return i < 64 && ((mask >> i) & 1) != 0; }
 
-gleam_value gleam_rt_reset(gleam_value object, uint64_t kept) {
+/* The reset of a unique object: drops its fields but the kept ones. The
+ * token keeps the kind, count and mask: freeing it skips the raw fields, and
+ * a `Reuse` checks the kind and count. */
+static gleam_value reset_fields(gleam_value object, uint64_t kept) {
   gleam_header *header = gleam_header_of(object);
-  if (header->rc != 1) {
-    if (header->rc != 0) {
-      header->rc--;
-    }
-    return GLEAM_NIL;
-  }
-  /* The token keeps the kind, count and mask: freeing it skips the raw
-   * fields, and a `Reuse` checks the kind and count. */
   uint64_t raw = object_raw(header);
   gleam_value *fields = (gleam_value *)(header + 1);
   for (unsigned i = 0; i < header->count; i++) {
@@ -492,6 +487,29 @@ gleam_value gleam_rt_reset(gleam_value object, uint64_t kept) {
     }
   }
   return object;
+}
+
+gleam_value gleam_rt_reset(gleam_value object, uint64_t kept) {
+  gleam_header *header = gleam_header_of(object);
+  if (header->rc != 1) {
+    if (header->rc != 0) {
+      header->rc--;
+    }
+    return GLEAM_NIL;
+  }
+  return reset_fields(object, kept);
+}
+
+gleam_value gleam_rt_reset_unique(gleam_value object, uint64_t kept) {
+#ifdef GLEAM_RT_SYSTEM_MALLOC
+  /* The debugging allocator also checks the compiler's proof. */
+  if (gleam_header_of(object)->rc != 1) {
+    fprintf(stderr, "gleam_rt: a unique reset of an object with %u references\n",
+            (unsigned)gleam_header_of(object)->rc);
+    abort();
+  }
+#endif
+  return reset_fields(object, kept);
 }
 
 void gleam_rt_free(gleam_value value) {

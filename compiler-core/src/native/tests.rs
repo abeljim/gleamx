@@ -11,4 +11,5 @@ mod lower;
 mod nir_text;
 mod rc;
 mod reuse;
+mod unique;
 mod validate;

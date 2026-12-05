@@ -865,6 +865,8 @@ impl Lowerer<'_> {
             body,
             line,
             borrowed: vec![],
+            borrowed_return: None,
+            lent: vec![],
         });
 
         let captures = ctx.captures.iter().map(|capture| capture.outer).collect();

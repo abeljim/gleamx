@@ -1,0 +1,85 @@
+---
+source: compiler-core/src/native/tests/borrow.rs
+assertion_line: 186
+expression: "\nmodule t\n\nfn \"t.last\"(v0:list) {\n  switch tag v0 {\n    1 ->\n      let v1:rest = v0.1 (fields/2)\n      switch tag v1 {\n        1 ->\n          let v2 = call \"t.last\"(v1)\n          return v2\n        _ ->\n          let v3:x = v0.0 (fields/2)\n          return v3\n      }\n    _ ->\n      let v4! = 0\n      return v4\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2* = #0(v0)\n  let v3* = #0(v1)\n  let v4 = #0\n  let v5 = #1(v3, v4)\n  let v6 = #1(v2, v5)\n  let v7 = call \"t.last\"(v6)\n  let v8 = call \"t.last\"(v4)\n  let v9* = #0(v7, v8, v6)\n  return v9\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.last"(v0:list) {
+  switch tag v0 {
+    1 ->
+      let v1:rest = v0.1 (fields/2)
+      switch tag v1 {
+        1 ->
+          let v2 = call "t.last"(v1)
+          return v2
+        _ ->
+          let v3:x = v0.0 (fields/2)
+          return v3
+      }
+    _ ->
+      let v4! = 0
+      return v4
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0)
+  let v3* = #0(v1)
+  let v4 = #0
+  let v5 = #1(v3, v4)
+  let v6 = #1(v2, v5)
+  let v7 = call "t.last"(v6)
+  let v8 = call "t.last"(v4)
+  let v9* = #0(v7, v8, v6)
+  return v9
+}
+----- AFTER BORROW AND RC
+module t
+
+fn "t.last"(v0:list) {
+  let v1 = call "t.last$borrow"(v0:list)
+  dup v1
+  drop v0:list
+  return v1
+}
+
+private fn "t.last$borrow"(&v0:list) -> &0 {
+  switch tag v0:list {
+    1 ->
+      let v1:rest = v0:list.1 (fields/2)
+      switch tag v1:rest {
+        1 ->
+          let v2 = call "t.last$borrow"(v1:rest)
+          return v2
+        _ ->
+          let v3:x = v0:list.0 (fields/2)
+          return v3:x
+      }
+    _ ->
+      let v4! = 0
+      return v4!
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1! = 2
+  let v2* = #0(v0!)
+  let v3* = #0(v1!)
+  let v4 = #0
+  dup v4
+  let v5 = #1(v3*, v4)
+  let v6 = #1(v2*, v5)
+  let v7 = call "t.last$borrow"(v6)
+  dup v7
+  let v8 = call "t.last$borrow"(v4)
+  dup v8
+  drop v4
+  let v9* = #0(v7, v8, v6)
+  return v9*
+}

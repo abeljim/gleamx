@@ -30,10 +30,12 @@
 
 use super::nir::{
     BitArrayOp, ConstantValue, Expr, Function, JoinId, Module, ObjectLayout, Repr, Segment, Stmt,
-    SwitchOn, Symbol, TypeDesc, Var, is_raw, with_stack,
+    SwitchOn, TypeDesc, Var, is_raw, with_stack,
 };
 use super::nir::{MAX_FIXNUM, MIN_FIXNUM, fixnum_value};
-use super::rc::{Operands, VarSet, borrowed_vars, join_free_vars, let_operands, signatures};
+use super::rc::{
+    Operands, Signatures, VarSet, borrowed_vars, join_free_vars, lender, let_operands, signatures,
+};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +155,7 @@ fn type_desc(desc: &TypeDesc, parameters: u32) -> Option<String> {
 }
 
 pub fn function(module: &Module, function: &Function, phase: Phase) -> Vec<String> {
+    let signatures = signatures(module);
     let mut checker = Checker {
         module,
         function,
@@ -162,9 +165,10 @@ pub fn function(module: &Module, function: &Function, phase: Phase) -> Vec<Strin
         in_scope: HashSet::new(),
         joins_defined: HashSet::new(),
         joins_in_scope: HashMap::new(),
-        join_free: join_free_vars(function),
-        borrowed: borrowed_vars(function),
-        signatures: signatures(module),
+        join_free: join_free_vars(function, &signatures),
+        borrowed: borrowed_vars(function, &signatures),
+        lent: function.lent.iter().copied().collect(),
+        signatures,
     };
     for param in &function.params {
         checker.define(*param);
@@ -198,9 +202,12 @@ struct Checker<'a> {
     /// Join points in scope, with their arity.
     joins_in_scope: HashMap<JoinId, usize>,
     join_free: HashMap<JoinId, VarSet>,
-    /// Borrowed parameters and fields read from them: alive throughout.
+    /// Borrowed parameters and what is borrowed from them: alive
+    /// throughout.
     borrowed: VarSet,
-    signatures: HashMap<Symbol, Vec<bool>>,
+    /// [`Function::lent`]: alive while their lenders are.
+    lent: HashMap<Var, Var>,
+    signatures: Signatures,
 }
 
 impl Checker<'_> {
@@ -444,7 +451,7 @@ impl Checker<'_> {
                     self.error(format!("BigInt literal {n} in the fixnum range"));
                 }
             }
-            Expr::Reset { object, kept } => {
+            Expr::Reset { object, kept, .. } => {
                 if !self.counted(*object) {
                     self.error(format!("reset of the uncounted v{}", object.0));
                 }
@@ -568,7 +575,7 @@ impl Checker<'_> {
                 for operand in borrowed {
                     self.borrow(&state, operand);
                 }
-                if let Expr::Reset { object, kept } = expr {
+                if let Expr::Reset { object, kept, .. } = expr {
                     // The kept fields take over the object's references.
                     for (_, field) in kept {
                         if state.borrowed_from.remove(field) == Some(*object) {
@@ -582,14 +589,20 @@ impl Checker<'_> {
                     }
                 }
                 if var_counted {
-                    match expr {
-                        Expr::Field { object, .. } => {
-                            let _ = state.borrowed_from.insert(*var, *object);
+                    match lender(expr, &self.signatures) {
+                        Some(lender) => {
+                            let _ = state.borrowed_from.insert(*var, lender);
                         }
-                        _ => state.add(*var),
+                        None => state.add(*var),
                     }
                 }
                 self.linear(body, state)
+            }
+            Stmt::Return(var)
+                if self.function.borrowed_return.is_some() && self.borrowed.contains(var) =>
+            {
+                // Returned without a reference: the caller borrows it too.
+                self.leaks(&state, &VarSet::new(), "return");
             }
             Stmt::Return(var) => {
                 self.consume(&mut state, *var, "returned");
@@ -666,11 +679,13 @@ impl Checker<'_> {
     fn alive(&self, state: &State, var: Var) -> bool {
         let mut var = var;
         loop {
-            if state.owned(var) > 0 || self.borrowed.contains(&var) {
+            // An immediate (or what is borrowed from one: a static object)
+            // needs no reference.
+            if !self.counted(var) || state.owned(var) > 0 || self.borrowed.contains(&var) {
                 return true;
             }
-            match state.borrowed_from.get(&var) {
-                Some(object) => var = *object,
+            match state.borrowed_from.get(&var).or(self.lent.get(&var)) {
+                Some(lender) => var = *lender,
                 None => return false,
             }
         }
@@ -926,7 +941,7 @@ impl<'a> FloatChecker<'a> {
                 }
                 result(self, false);
             }
-            Expr::Reset { object, kept } => {
+            Expr::Reset { object, kept, .. } => {
                 self.expect(*object, false, "reset object");
                 for (_, field) in kept {
                     self.expect(*field, false, "kept field");

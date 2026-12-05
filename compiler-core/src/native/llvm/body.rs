@@ -11,7 +11,7 @@
 
 mod bits;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gleam_llvm_ir::builder::{
     Alignment, Builder, CallConv, FastMathKind, FloatCondition, FunctionAttributes,
@@ -42,6 +42,7 @@ pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Fun
         joins: HashMap::new(),
         ints: bits::known_ints(function),
         slow_drops: Vec::new(),
+        unique_tokens: HashSet::new(),
     };
     for (index, param) in function.params.iter().enumerate() {
         let value = body.wip.arg(index as u32);
@@ -73,6 +74,8 @@ struct Body<'s, 'm, 'b> {
     /// Operands of the `Int` operation being emitted to drop on its slow
     /// path only (see `Stmt::Let`); the slow path takes them.
     slow_drops: Vec<Var>,
+    /// Tokens of unique resets: never `Nil`.
+    unique_tokens: HashSet<Var>,
 }
 
 impl Body<'_, '_, '_> {
@@ -265,17 +268,24 @@ impl Body<'_, '_, '_> {
     /// else newly allocated (freeing the token's object, whose fields are
     /// immediates or raw). The caller writes the header, the fields and the
     /// mask.
-    fn reuse_or_alloc(&mut self, token: Value, count: usize, raw: u64) -> Value {
+    /// The memory for an object of `count` fields: `token`'s when it is an
+    /// object of that size, else newly allocated. `memory` when `token` is
+    /// known not to be `Nil`.
+    fn reuse_or_alloc(&mut self, token: Value, count: usize, raw: u64, memory: bool) -> Value {
         let (kind, size) = fields_object(raw, count);
         let check = self.block();
         let free = self.block();
         let alloc = self.block();
         let reuse = self.block();
         let done = self.block();
-        let is_immediate = self.is_immediate(token);
-        let _ = self
-            .wip
-            .br_cond(is_immediate, alloc, check, WipFunctionBrCondWeights::None);
+        if memory {
+            let _ = self.wip.br(check);
+        } else {
+            let is_immediate = self.is_immediate(token);
+            let _ = self
+                .wip
+                .br_cond(is_immediate, alloc, check, WipFunctionBrCondWeights::None);
+        }
 
         self.switch_to(check);
         // The kind and count bytes of the header, little endian.
@@ -423,6 +433,9 @@ impl Body<'_, '_, '_> {
                         self.drop(dropped);
                     }
                     self.bind(*var, value);
+                    if let Expr::Reset { unique: true, .. } = expr {
+                        let _ = self.unique_tokens.insert(*var);
+                    }
                     let uncounted = match expr {
                         Expr::Var(other) => self.is_uncounted(*other),
                         Expr::Int(_)
@@ -833,10 +846,18 @@ impl Body<'_, '_, '_> {
                 self.store_fields(pointer, fields, *raw);
                 self.word_of(pointer)
             }
-            Expr::Reset { object, kept } => {
+            Expr::Reset {
+                object,
+                kept,
+                unique,
+            } => {
                 let object = self.var(*object);
                 let mask = kept.iter().fold(0u64, |mask, (index, _)| mask | 1 << index);
                 let mask = self.int(mask);
+                if *unique {
+                    // The token is the object.
+                    return self.call_runtime(RuntimeFunction::ResetUnique, &[object, mask]);
+                }
                 let token = self.call_runtime(RuntimeFunction::Reset, &[object, mask]);
                 if !kept.is_empty() {
                     // A shared object keeps its fields: dup the kept ones.
@@ -864,8 +885,9 @@ impl Body<'_, '_, '_> {
                 fields,
                 raw,
             } => {
+                let memory = self.unique_tokens.contains(token);
                 let token = self.var(*token);
-                let pointer = self.reuse_or_alloc(token, fields.len(), *raw);
+                let pointer = self.reuse_or_alloc(token, fields.len(), *raw, memory);
                 let (kind, _) = fields_object(*raw, fields.len());
                 let header = self.int(header_word(1, *tag, kind, fields.len()));
                 self.store_at(pointer, 0, header);

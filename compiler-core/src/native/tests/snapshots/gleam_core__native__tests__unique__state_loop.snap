@@ -1,0 +1,91 @@
+---
+source: compiler-core/src/native/tests/unique.rs
+assertion_line: 44
+expression: "\nmodule t\n\nfn \"t.loop\"(v0:state*, v1:n!) {\n  let v2! = 0\n  let v3! = int_eq(v1, v2)\n  if v3 {\n    return v0\n  } else {\n    let v4:count = v0.0 (fields/2)\n    let v5:label = v0.1 (fields/2)\n    let v6! = 1\n    let v7 = int_add(v4, v6)\n    let v8* = #0(v7, v5)\n    let v9! = int_sub(v1, v6)\n    let v10* = call \"t.loop\"(v8, v9)\n    return v10\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 0\n  let v1* = \"x\"\n  let v2* = #0(v0, v1)\n  let v3! = 3\n  let v4* = call \"t.loop\"(v2, v3)\n  let v5* = #0(v0, v1)\n  let v6* = call \"t.loop\"(v5, v3)\n  let v7* = #0(v4, v6, v2)\n  return v7\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.loop"(v0:state*, v1:n!) {
+  let v2! = 0
+  let v3! = int_eq(v1, v2)
+  if v3 {
+    return v0
+  } else {
+    let v4:count = v0.0 (fields/2)
+    let v5:label = v0.1 (fields/2)
+    let v6! = 1
+    let v7 = int_add(v4, v6)
+    let v8* = #0(v7, v5)
+    let v9! = int_sub(v1, v6)
+    let v10* = call "t.loop"(v8, v9)
+    return v10
+  }
+}
+
+fn "t.main"() {
+  let v0! = 0
+  let v1* = "x"
+  let v2* = #0(v0, v1)
+  let v3! = 3
+  let v4* = call "t.loop"(v2, v3)
+  let v5* = #0(v0, v1)
+  let v6* = call "t.loop"(v5, v3)
+  let v7* = #0(v4, v6, v2)
+  return v7
+}
+----- AFTER UNIQUE
+module t
+
+fn "t.loop"(v0:state*, v1:n!) {
+  let v2! = 0
+  let v3! = int_eq(v1:n!, v2!)
+  if v3! {
+    return v0:state*
+  } else {
+    let v4:count = v0:state*.0 (fields/2)
+    let v5:label = v0:state*.1 (fields/2)
+    let v11 = reset v0:state* keep(0 v4:count, 1 v5:label)
+    let v6! = 1
+    let v7 = int_add(v4:count, v6!)
+    drop v4:count
+    let v8* = #0@v11(v7, v5:label)
+    let v9! = int_sub(v1:n!, v6!)
+    let v10* = call "t.loop$unique1"(v8*, v9!)
+    return v10*
+  }
+}
+
+private fn "t.loop$unique1"(v0:state*, v1:n!) {
+  let v2! = 0
+  let v3! = int_eq(v1:n!, v2!)
+  if v3! {
+    return v0:state*
+  } else {
+    let v4:count = v0:state*.0 (fields/2)
+    let v5:label = v0:state*.1 (fields/2)
+    let v11 = reset unique v0:state* keep(0 v4:count, 1 v5:label)
+    let v6! = 1
+    let v7 = int_add(v4:count, v6!)
+    drop v4:count
+    let v8* = #0@v11(v7, v5:label)
+    let v9! = int_sub(v1:n!, v6!)
+    let v10* = call "t.loop$unique1"(v8*, v9!)
+    return v10*
+  }
+}
+
+fn "t.main"() {
+  let v0! = 0
+  let v1* = "x"
+  dup v1*
+  let v2* = #0(v0!, v1*)
+  let v3! = 3
+  dup v2*
+  let v4* = call "t.loop"(v2*, v3!)
+  let v5* = #0(v0!, v1*)
+  let v6* = call "t.loop$unique1"(v5*, v3!)
+  let v7* = #0(v4*, v6*, v2*)
+  return v7*
+}

@@ -132,6 +132,8 @@ impl F {
             body,
             line: self.line,
             borrowed: vec![],
+            borrowed_return: None,
+            lent: vec![],
         }
     }
 

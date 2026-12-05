@@ -32,7 +32,7 @@
 use super::nir::{
     Expr, Function, JoinId, Module, ObjectLayout, Repr, Stmt, Var, VarInfo, with_stack,
 };
-use super::rc::{Operands, VarSet, join_free_vars};
+use super::rc::{Operands, Signatures, VarSet, join_free_vars};
 use std::collections::{HashMap, HashSet};
 
 /// The layout of the objects a reset object's memory is reused for: the
@@ -51,7 +51,8 @@ pub fn module(mut module: Module) -> Module {
 }
 
 fn function_reuse(function: &mut Function) {
-    let joins = join_free_vars(function);
+    // Before `borrow`: nothing is borrowed yet.
+    let joins = join_free_vars(function, &Signatures::new());
     let body = std::mem::replace(&mut function.body, Stmt::Return(Var(0)));
     let mut pass = Reuse {
         vars: &mut function.vars,
@@ -336,6 +337,7 @@ impl Reuse<'_> {
             expr: Expr::Reset {
                 object,
                 kept: vec![],
+                unique: false,
             },
             body: Box::new(body),
         }

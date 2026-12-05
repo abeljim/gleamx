@@ -1,5 +1,6 @@
 ---
 source: compiler-core/src/native/tests/rc.rs
+assertion_line: 232
 expression: "\nmodule t\n\nfn \"t.swap\"(v0:pair*) {\n  let v1:a = v0.0 (fields/2)\n  let v2:b = v0.1 (fields/2)\n  let v3:unused = v0.1 (fields/2)\n  let v4* = #0(v2, v1)\n  return v4\n}\n\nfn \"t.first_of_first\"(v0:pair*) {\n  let v1* = v0.0 (fields/2)\n  let v2 = v1.0 (fields/1)\n  return v2\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1! = 2\n  let v2* = #0(v0)\n  let v3* = #0(v1)\n  let v4* = #0(v2, v3)\n  let v5* = call \"t.swap\"(v4)\n  let v6* = call \"t.first_of_first\"(v5)\n  return v6\n}\n"
 snapshot_kind: text
 ---
@@ -34,6 +35,7 @@ fn "t.main"() {
 module t
 
 fn "t.swap"(v0:pair*) {
+  lent v3 from v0
   let v1:a = v0:pair*.0 (fields/2)
   dup v1:a
   let v2:b = v0:pair*.1 (fields/2)
@@ -45,12 +47,11 @@ fn "t.swap"(v0:pair*) {
 }
 
 fn "t.first_of_first"(v0:pair*) {
+  lent v1 from v0
   let v1* = v0:pair*.0 (fields/2)
-  dup v1*
-  drop v0:pair*
   let v2 = v1*.0 (fields/1)
   dup v2
-  drop v1*
+  drop v0:pair*
   return v2
 }
 

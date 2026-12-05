@@ -119,6 +119,8 @@ fn bigint_in_fixnum_range_is_malformed() {
                 },
                 line: 1,
                 borrowed: vec![],
+                borrowed_return: None,
+                lent: vec![],
             }],
             constants: vec![],
             externals: vec![],

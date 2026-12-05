@@ -1,0 +1,58 @@
+---
+source: compiler-core/src/native/tests/rc.rs
+assertion_line: 329
+expression: "\nmodule t\n\nfn \"t.f\"(v0:pair*, v1:flag!) {\n  let v2:a = v0.0 (fields/2)\n  join j0(v3:b!) {\n    let v4 = int_add(v2, v3)\n    return v4\n  }\n  if v1 {\n    let v5! = 10\n    jump j0(v5)\n  } else {\n    let v6! = 20\n    jump j0(v6)\n  }\n}\n\nfn \"t.main\"() {\n  let v0! = 1\n  let v1* = #0(v0, v0)\n  let v2! = #1\n  let v3 = call \"t.f\"(v1, v2)\n  return v3\n}\n"
+snapshot_kind: text
+---
+----- BEFORE RC
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  let v2:a = v0.0 (fields/2)
+  join j0(v3:b!) {
+    let v4 = int_add(v2, v3)
+    return v4
+  }
+  if v1 {
+    let v5! = 10
+    jump j0(v5)
+  } else {
+    let v6! = 20
+    jump j0(v6)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0, v0)
+  let v2! = #1
+  let v3 = call "t.f"(v1, v2)
+  return v3
+}
+----- AFTER RC
+module t
+
+fn "t.f"(v0:pair*, v1:flag!) {
+  lent v2 from v0
+  let v2:a = v0:pair*.0 (fields/2)
+  join j0(v3:b!) {
+    let v4 = int_add(v2:a, v3:b!)
+    drop v0:pair*
+    return v4
+  }
+  if v1:flag! {
+    let v5! = 10
+    jump j0(v5!)
+  } else {
+    let v6! = 20
+    jump j0(v6!)
+  }
+}
+
+fn "t.main"() {
+  let v0! = 1
+  let v1* = #0(v0!, v0!)
+  let v2! = #1
+  let v3 = call "t.f"(v1*, v2!)
+  return v3
+}

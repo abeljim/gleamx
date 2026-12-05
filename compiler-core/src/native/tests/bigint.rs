@@ -209,6 +209,8 @@ impl Builder {
             body,
             line: 1,
             borrowed: vec![],
+            borrowed_return: None,
+            lent: vec![],
         }
     }
 }

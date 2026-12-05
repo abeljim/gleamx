@@ -70,6 +70,7 @@ cases!(
     assert_fails,
     assert_message,
     assignment_values,
+    borrowing,
     captures_and_pipes,
     case_guards,
     closures,
@@ -114,6 +115,7 @@ cases!(
     todo_default,
     todo_message,
     tuples_blocks_bools,
+    unique_arguments,
     use_expressions,
 );
 

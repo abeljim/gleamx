@@ -179,6 +179,8 @@ impl Lowerer<'_> {
             body,
             line,
             borrowed: vec![],
+            borrowed_return: None,
+            lent: vec![],
         });
         Ok(())
     }
@@ -661,6 +663,8 @@ impl Lowerer<'_> {
                 body,
                 line,
                 borrowed: vec![],
+                borrowed_return: None,
+                lent: vec![],
             });
         }
         Ok(symbol)
@@ -709,6 +713,8 @@ pub(crate) fn external_wrapper_function(
         body,
         line,
         borrowed: vec![],
+        borrowed_return: None,
+        lent: vec![],
     }
 }
 
@@ -751,6 +757,8 @@ fn boxed_wrapper_function(
         body,
         line,
         borrowed: vec![],
+        borrowed_return: None,
+        lent: vec![],
     }
 }
 
