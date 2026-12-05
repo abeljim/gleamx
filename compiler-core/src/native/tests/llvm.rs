@@ -1145,7 +1145,7 @@ fn custom_types_and_equality() {
     let nil = f.nil();
     f.print_prim_bool(PrimOp::Eq, &[list1, nil]);
     f.print_prim_bool(PrimOp::Eq, &[nil, nil]);
-    // Floats compare by value: 0.0 == -0.0.
+    // Floats compare exactly, like Erlang's `=:=`: 0.0 != -0.0.
     let zero = f.float(0.0);
     let unboxed_zero = f.unboxed_float(0.0);
     let negated = f.prim(Repr::Float, PrimOp::FloatNegate, &[unboxed_zero]);
@@ -1203,7 +1203,7 @@ fn custom_types_and_equality() {
             "data",
             vec![f.finish(last), describe(), color_code(), last_field()],
         )],
-        "2.5\n1\n9\n3\n11\n3\n2\nTrue\nFalse\nFalse\nTrue\nTrue\n\
+        "2.5\n1\n9\n3\n11\n3\n2\nTrue\nFalse\nFalse\nTrue\nFalse\n\
          a!\n1\n0\nx\n0\n1\n90\n5050\n",
     );
 }

@@ -1074,7 +1074,8 @@ impl Body<'_, '_, '_> {
                 let by_zero =
                     self.wip
                         .fcmp(FastMathKind::Normal, FloatCondition::Oeq, y, zero, b"");
-                let result = self.select(by_zero, zero, quotient);
+                // Like Erlang, dividing by a zero gives that zero.
+                let result = self.select(by_zero, y, quotient);
                 self.double_bits(result)
             }
             PrimOp::FloatNegate => {
@@ -1088,7 +1089,12 @@ impl Body<'_, '_, '_> {
             PrimOp::FloatLtEq => self.compare_floats(FloatCondition::Ole, a, b),
             PrimOp::FloatGt => self.compare_floats(FloatCondition::Ogt, a, b),
             PrimOp::FloatGtEq => self.compare_floats(FloatCondition::Oge, a, b),
-            PrimOp::EqFloat => self.compare_floats(FloatCondition::Oeq, a, b),
+            // Exact equality, like Erlang's `=:=`: the same bits, so
+            // `0.0 != -0.0`.
+            PrimOp::EqFloat => {
+                let equal = self.icmp(IntegerCondition::Eq, a, b);
+                self.bool_word(equal)
+            }
             // 1 (False) <-> 3 (True)
             PrimOp::BoolNot => {
                 let two = self.int(2);

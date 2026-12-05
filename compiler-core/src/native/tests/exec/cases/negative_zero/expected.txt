@@ -1,0 +1,19 @@
+literals: False True
+values: False True
+same: True True
+negated: True -0.000000
+generic: False True
+tuples: False
+lists: False
+records: False
+boxed fields: False
+ordering: False False True True
+patterns: zero, negative zero, other
+guards: zero, negative zero
+bit arrays: zero, negative zero
+1.0 /. 0.0 = 0.000000
+1.0 /. -0.0 = -0.000000
+-1.0 /. -0.0 = -0.000000
+0.0 *. -1.0 = -0.000000
+-0.0 +. 0.0 = 0.000000
+-0.0 -. 0.0 = -0.000000

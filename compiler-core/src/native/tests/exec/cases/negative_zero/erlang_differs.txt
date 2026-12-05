@@ -1,0 +1,5 @@
+`!=` on Floats: this fork's Erlang backend compiles `!=` to `/=`, under which
+`0.0 != -0.0` is False although `0.0 == -0.0` (`=:=`) is also False. Upstream
+Gleam compiles it to `=/=` since gleam-lang/gleam@05fb252bf8 (November 2026),
+and native follows that: `!=` is the negation of `==`. `expected.txt` is the
+Erlang output with the `literals` and `values` lines corrected accordingly.

@@ -195,19 +195,16 @@ static uint64_t hash_dict(gleam_value dict) {
   return sum;
 }
 
-/* `h` and the hash of a double (equal doubles hash alike). */
+/* `h` and the hash of a double: of its bits, which `gleam_rt_eq` compares. */
 static uint64_t hash_double(uint64_t h, double d) {
   uint64_t bits;
-  if (d == 0.0) {
-    d = 0.0; /* -0.0 == 0.0 */
-  }
   memcpy(&bits, &d, sizeof bits);
   return hash_step(h, bits);
 }
 
 /* The hash of every part of `value`, visited in a fixed order (an object's
  * kind, tag and size, then its fields), on an explicit stack. Consistent
- * with `gleam_rt_eq`: Ints are canonical, `0.0 == -0.0`, bit arrays compare
+ * with `gleam_rt_eq`: Ints are canonical, Floats are their bits, bit arrays compare
  * their bits whatever their representation, dicts their entries. The raw
  * fields of a RAW_FIELDS object are hashed when it is visited, before its
  * other fields (equal objects have the same raw fields). */

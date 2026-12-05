@@ -59,7 +59,15 @@ tag 0, except the empty tuple `#()`, which is the immediate of tag 0.
 
 `Int`s are arbitrary precision, like on Erlang: a result outside the fixnum
 range is an `INT` object, never an overflow. `/` and `%` truncate like
-Erlang's `div`/`rem`, and divide by zero gives 0. `/.` by zero gives 0.0.
+Erlang's `div`/`rem`, and divide by zero gives 0. `/.` by zero gives that
+zero: `x /. -0.0` is `-0.0`, as on Erlang.
+
+`==` on Floats is exact, like Erlang's `=:=`, which Gleam's `==` compiles
+to: two Floats are equal when their bits are, so `0.0 != -0.0`, in
+patterns too, while `<.` and friends compare them as numbers (`-0.0 <. 0.0`
+is False). `!=` is the negation of `==`. (Upstream Gleam compiles `!=` to
+`=/=` since November 2026; this fork's Erlang backend predates that and
+still uses `/=`, under which `0.0 != -0.0` is False.)
 
 ### Objects
 
@@ -610,8 +618,8 @@ words like any closure, unboxes the raw fields' arguments), and constants
 always a literal).
 
 Runtime code that does not know the type reads the mask from the object:
-freeing, `gleam_rt_reset`, `==` (raw fields compare as doubles, like
-`FLOAT` objects: `0.0 == -0.0`), hashing (raw fields hashed like `FLOAT`s),
+freeing, `gleam_rt_reset`, `==` (raw fields compare like `FLOAT` objects,
+see [Values](#values)), hashing (raw fields hashed like `FLOAT`s),
 `gleam_rt_compare` (raw fields ordered numerically), and untyped and typed
 inspection (a raw field prints as a `Float`, in declared order). A new kind
 rather than a flag on `FIELDS` means that code checking for `FIELDS`
@@ -930,8 +938,8 @@ dict is unshared: every update copies its path, and the standard library's
 "transient" dicts are ordinary dicts.
 
 Keys are compared with `gleam_rt_eq` and hashed with `gleam_rt_hash`, which
-agrees with it: Ints are canonical, `0.0` and `-0.0` hash alike (they are
-equal), a bit array hashes its bits whatever its representation, and a
+agrees with it: Ints are canonical, a Float hashes its bits (`0.0` and
+`-0.0` are different keys, as on Erlang), a bit array hashes its bits whatever its representation, and a
 dict hashes the sum of its entries' hashes. Two dicts are equal when they
 have the same size and every key of one has an equal value in the other.
 

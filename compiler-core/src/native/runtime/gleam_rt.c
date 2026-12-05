@@ -562,6 +562,15 @@ static int strings_equal(gleam_value a, gleam_value b) {
          memcmp(gleam_string_data(a), gleam_string_data(b), length) == 0;
 }
 
+/* Whether two Floats are equal: exactly, like Erlang's `=:=`, so
+ * `0.0 != -0.0`. */
+static int floats_equal(double a, double b) {
+  uint64_t a_bits, b_bits;
+  memcpy(&a_bits, &a, sizeof a_bits);
+  memcpy(&b_bits, &b, sizeof b_bits);
+  return a_bits == b_bits;
+}
+
 /* Whether two objects of the same kind are equal, pushing pairs of values
  * still to compare. */
 static int objects_equal(gleam_value a, gleam_value b) {
@@ -572,7 +581,7 @@ static int objects_equal(gleam_value a, gleam_value b) {
   }
   switch (a_header->kind) {
   case GLEAM_KIND_FLOAT:
-    return gleam_float_value(a) == gleam_float_value(b);
+    return floats_equal(gleam_float_value(a), gleam_float_value(b));
   case GLEAM_KIND_STRING:
     return strings_equal(a, b);
   case GLEAM_KIND_BITS:
@@ -601,9 +610,9 @@ static int objects_equal(gleam_value a, gleam_value b) {
     size_t count;
     gleam_value *a_values = object_values(a_header, &count);
     gleam_value *b_values = object_values(b_header, &count);
-    /* Raw fields are compared like FLOAT objects, as doubles. */
+    /* Raw fields are compared like FLOAT objects. */
     for (size_t i = 0; raw != 0 && i < count; i++) {
-      if (bit_set(raw, i) && gleam_raw_field(a, i) != gleam_raw_field(b, i)) {
+      if (bit_set(raw, i) && !floats_equal(gleam_raw_field(a, i), gleam_raw_field(b, i))) {
         return 0;
       }
     }

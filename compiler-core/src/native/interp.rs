@@ -788,13 +788,13 @@ impl Heap {
                     for (index, (a, b)) in a.iter().zip(b).enumerate() {
                         if !nir::is_raw(*a_raw, index as u32) {
                             work.push((*a, *b));
-                        } else if f64::from_bits(a.0) != f64::from_bits(b.0) {
-                            // Like the runtime's `FLOAT`s: `==` on doubles.
+                        } else if a != b {
+                            // Like `FLOAT`s: the same bits.
                             return Ok(false);
                         }
                     }
                 }
-                (Data::Float(a), Data::Float(b)) if a == b => {}
+                (Data::Float(a), Data::Float(b)) if a.to_bits() == b.to_bits() => {}
                 (Data::String(a), Data::String(b)) if a == b => {}
                 (Data::Int(a), Data::Int(b)) if a == b => {}
                 _ => return Ok(false),
@@ -1765,7 +1765,7 @@ impl<'p> Machine<'p, '_> {
                             PrimOp::FloatAdd => a + b,
                             PrimOp::FloatSub => a - b,
                             PrimOp::FloatMul => a * b,
-                            _ if b == 0.0 => 0.0,
+                            _ if b == 0.0 => b,
                             _ => a / b,
                         }
                     }
@@ -1794,7 +1794,7 @@ impl<'p> Machine<'p, '_> {
                 }
                 bool_result(a == b)
             }
-            PrimOp::EqFloat => bool_result(float(0)? == float(1)?),
+            PrimOp::EqFloat => bool_result(float(0)?.to_bits() == float(1)?.to_bits()),
             PrimOp::FloatBox => Ok(heap.float(float(0)?)),
             PrimOp::FloatUnbox => Ok(Word(heap.read_float(arg(0)?)?.to_bits())),
             PrimOp::EqString => {
