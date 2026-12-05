@@ -199,10 +199,12 @@ fn collect_kept_unguarded(
                     Expr::Field {
                         object,
                         index,
-                        layout: ObjectLayout::Fields(_),
+                        layout: layout @ ObjectLayout::Fields { .. },
                     },
                 body,
             } if *index < 64
+                // A raw field is not counted (and its read not dupped).
+                && !layout.is_raw(*index)
                 && matches!(&**body, Stmt::Dup { var: dupped, .. } if dupped == var) =>
             {
                 unused(candidates, &[*object]);

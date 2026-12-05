@@ -1,0 +1,66 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\nimport other.{Circle, Ring}\n\npub const shapes = [other.unit, Ring(2.0, \"ring\")]\n\npub fn radius(shape: other.Shape) -> Float {\n  shape.r\n}\n\npub fn grow(shape: other.Shape) -> other.Shape {\n  case shape {\n    Circle(r) -> Circle(r *. 2.0)\n    Ring(r, label) -> Ring(..shape, r: r +. 1.0, label: label)\n  }\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+-- other.gleam
+
+pub type Shape {
+  Circle(r: Float)
+  Ring(r: Float, label: String)
+}
+
+pub const unit = Circle(1.0)
+
+
+-- my/mod.gleam
+
+import other.{Circle, Ring}
+
+pub const shapes = [other.unit, Ring(2.0, "ring")]
+
+pub fn radius(shape: other.Shape) -> Float {
+  shape.r
+}
+
+pub fn grow(shape: other.Shape) -> other.Shape {
+  case shape {
+    Circle(r) -> Circle(r *. 2.0)
+    Ring(r, label) -> Ring(..shape, r: r +. 1.0, label: label)
+  }
+}
+
+
+----- NIR
+module my/mod
+const "my/mod.shapes" = #1(#0 raw[0](1.0), #1(#1 raw[0](2.0, "ring"), #0))
+
+fn "my/mod.radius"(v0:shape) {
+  let v1% = v0:shape.0 (fields/1 raw[0])
+  return v1%
+}
+
+fn "my/mod.grow"(v0:shape) {
+  switch tag v0:shape {
+    0 ->
+      let v1:r% = v0:shape.0 (fields/1 raw[0])
+      let v2% = 2.0
+      let v3% = float_mul(v1:r%, v2%)
+      let v4* = #0 raw[0](v3%)
+      return v4*
+    _ ->
+      let v5:r% = v0:shape.0 (fields/2 raw[0])
+      let v6:label* = v0:shape.1 (fields/2 raw[0])
+      let v7% = 1.0
+      let v8% = float_add(v5:r%, v7%)
+      let v9* = #1 raw[0](v8%, v6:label*)
+      return v9*
+  }
+}
+
+fn "my/mod.radius$boxed"(v0) {
+  let v1% = call "my/mod.radius"(v0)
+  let v2* = float_box(v1%)
+  return v2*
+}

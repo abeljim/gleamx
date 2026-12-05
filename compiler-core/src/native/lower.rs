@@ -21,7 +21,7 @@ use crate::build::Target;
 use crate::type_::{Type, collapse_links, prelude::PRELUDE_MODULE_NAME};
 use builder::{FloatWord, FnCtx};
 use ecow::{EcoString, eco_format};
-use nir::{Expr, Linkage, Repr, Stmt, Symbol, Var};
+use nir::{Expr, Linkage, ObjectLayout, Repr, Stmt, Symbol, Var};
 use num_bigint::BigInt;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -233,8 +233,16 @@ impl Lowerer<'_> {
     /// unboxed (see "Float boxing" in the design document).
     fn let_(&mut self, mut expr: Expr, repr: Repr) -> Var {
         match &mut expr {
-            Expr::Construct { fields: vars, .. }
-            | Expr::MakeClosure { captures: vars, .. }
+            // Raw fields are unboxed `Float`s.
+            Expr::Construct {
+                fields: vars, raw, ..
+            } => {
+                let raw = *raw;
+                for (index, var) in vars.iter_mut().enumerate() {
+                    *var = self.coerce(*var, nir::is_raw(raw, index as u32));
+                }
+            }
+            Expr::MakeClosure { captures: vars, .. }
             | Expr::CallClosure { args: vars, .. }
             | Expr::CallExternal { args: vars, .. } => {
                 for var in vars.iter_mut() {
@@ -253,6 +261,8 @@ impl Lowerer<'_> {
                 return self.coerce(boxed, true);
             }
             Expr::Float(value) => Some(FloatWord::Literal(*value)),
+            // A raw field holds no word.
+            Expr::Field { index, layout, .. } if layout.is_raw(*index) => None,
             Expr::Field {
                 object,
                 index,
@@ -514,12 +524,57 @@ impl Lowerer<'_> {
             .map(|c| c.variants.as_slice())
     }
 
-    /// The number of fields of the record of type `type_` whose field `index`
-    /// is read. Exact when the variant is known or all variants have the same
-    /// number of fields; for types of other modules it is not known here and
-    /// `index + 1` is used: the count does not change a field's offset.
-    fn record_field_count(&self, type_: &Arc<Type>, index: u64) -> u32 {
-        let minimum = index as u32 + 1;
+    /// The constructors of the custom type `module.name`, of this module or
+    /// from the interfaces of the build (which have every type's
+    /// constructors, also private and opaque ones). `None` for the prelude's
+    /// types, none of which has a field declared `Float`.
+    fn type_variants(
+        &self,
+        module: &EcoString,
+        name: &EcoString,
+    ) -> Option<&[crate::type_::TypeValueConstructor]> {
+        if *module == self.name {
+            return self.local_constructors(name);
+        }
+        if module == PRELUDE_MODULE_NAME {
+            return None;
+        }
+        // Every module whose types this one can use is in the build: a
+        // missing one would make this module disagree with the type's own
+        // about which fields are raw.
+        let interface =
+            self.config.modules.get(module).unwrap_or_else(|| {
+                panic!("module {module} is not among the interfaces of the build")
+            });
+        interface
+            .types_value_constructors
+            .get(name)
+            .map(|c| c.variants.as_slice())
+    }
+
+    /// The raw field mask of the constructor `variant_index` of the custom
+    /// type `type_` (or of the type a constructor function returns): see
+    /// [`variant_raw`].
+    fn constructor_raw(&self, type_: &Arc<Type>, variant_index: u16) -> u64 {
+        let type_ = match collapse_links(type_.clone()).as_ref() {
+            Type::Fn { return_, .. } => collapse_links(return_.clone()),
+            _ => collapse_links(type_.clone()),
+        };
+        let Type::Named { module, name, .. } = type_.as_ref() else {
+            return 0;
+        };
+        self.type_variants(module, name)
+            .and_then(|variants| variants.get(variant_index as usize))
+            .map_or(0, variant_raw)
+    }
+
+    /// The layout of the record of type `type_` whose field `index` is read.
+    /// Exact when the variant is known or all variants have the same layout;
+    /// otherwise `index + 1` fields (the count does not change a field's
+    /// offset) of which only `index` can be raw: a field shared by the
+    /// variants has the same declared type in each.
+    fn record_layout(&self, type_: &Arc<Type>, index: u64) -> ObjectLayout {
+        let minimum = ObjectLayout::fields(index as u32 + 1);
         let type_ = collapse_links(type_.clone());
         let Type::Named {
             module,
@@ -530,38 +585,48 @@ impl Lowerer<'_> {
         else {
             return minimum;
         };
-        if *module != self.name {
-            return minimum;
-        }
-        let Some(constructors) = self.local_constructors(name) else {
+        let Some(variants) = self.type_variants(module, name) else {
             return minimum;
         };
-        let count = match inferred_variant {
-            Some(variant) => constructors
-                .get(*variant as usize)
-                .map(|c| c.parameters.len()),
-            None => match constructors.split_first() {
-                Some((first, rest))
-                    if rest
-                        .iter()
-                        .all(|c| c.parameters.len() == first.parameters.len()) =>
-                {
-                    Some(first.parameters.len())
+        let layout = |variant: &crate::type_::TypeValueConstructor| ObjectLayout::Fields {
+            count: variant.parameters.len() as u32,
+            raw: variant_raw(variant),
+        };
+        let exact = match inferred_variant {
+            Some(variant) => variants.get(*variant as usize).map(layout),
+            None => match variants.split_first() {
+                Some((first, rest)) if rest.iter().all(|c| layout(c) == layout(first)) => {
+                    Some(layout(first))
                 }
                 _ => None,
             },
         };
-        count.map_or(minimum, |count| (count as u32).max(minimum))
+        match exact {
+            Some(layout @ ObjectLayout::Fields { count, .. }) if u64::from(count) > index => layout,
+            _ => {
+                let index = index as u32;
+                let is_raw = variants
+                    .iter()
+                    .find(|variant| variant.parameters.len() > index as usize)
+                    .is_some_and(|variant| nir::is_raw(variant_raw(variant), index));
+                ObjectLayout::Fields {
+                    count: index + 1,
+                    raw: if is_raw { 1 << index } else { 0 },
+                }
+            }
+        }
     }
 
     /// The symbol of this module's wrapper of a record constructor used as a
-    /// function value, emitting the wrapper the first time.
+    /// function value, emitting the wrapper the first time. `raw` is the
+    /// constructor's raw field mask.
     fn constructor_wrapper(
         &mut self,
         module: &EcoString,
         name: &EcoString,
         arity: usize,
         tag: u32,
+        raw: u64,
         location: SrcSpan,
     ) -> Result<Symbol> {
         check_field_count(arity, "a constructor", location)?;
@@ -574,15 +639,19 @@ impl Lowerer<'_> {
                 let var = ctx.new_var(None, Repr::Any);
                 ctx.params.push(var);
             }
+            // Closures take words: raw fields are unboxed.
+            let mut fields = ctx.params.clone();
+            for (index, field) in fields.iter_mut().enumerate() {
+                if nir::is_raw(raw, index as u32) {
+                    *field = let_in(&mut ctx, float_unbox(*field), Repr::Float);
+                }
+            }
             let result = ctx.new_var(None, Repr::Boxed);
-            let body = Stmt::Let {
+            let body = ctx.finish(Stmt::Let {
                 var: result,
-                expr: Expr::Construct {
-                    tag,
-                    fields: ctx.params.clone(),
-                },
+                expr: Expr::Construct { tag, fields, raw },
                 body: Box::new(Stmt::Return(result)),
-            };
+            });
             let line = self.line(location);
             self.functions.push(nir::Function {
                 symbol: symbol.clone(),
@@ -738,6 +807,20 @@ impl FloatSignature {
     fn has_floats(&self) -> bool {
         self.result || self.params.contains(&true)
     }
+}
+
+/// The raw field mask of a constructor: its fields of index below
+/// [`nir::MAX_RAW_FIELDS`] whose declared type is `Float` hold raw doubles
+/// (see "Float boxing" in the design document). A field whose type is a type
+/// parameter is a word, whatever the type is instantiated with.
+fn variant_raw(variant: &crate::type_::TypeValueConstructor) -> u64 {
+    variant
+        .parameters
+        .iter()
+        .take(nir::MAX_RAW_FIELDS as usize)
+        .enumerate()
+        .filter(|(_, field)| is_float(&field.type_))
+        .fold(0, |raw, (index, _)| raw | 1 << index)
 }
 
 fn is_float(type_: &Arc<Type>) -> bool {

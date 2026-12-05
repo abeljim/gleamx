@@ -302,6 +302,7 @@ impl Lowerer<'_> {
                         Expr::Construct {
                             tag: 1,
                             fields: vec![element, list],
+                            raw: 0,
                         },
                         Repr::Boxed,
                     );
@@ -336,13 +337,13 @@ impl Lowerer<'_> {
                 ..
             } => {
                 let object = self.expr(record)?;
-                let count = self.record_field_count(&record.type_(), *index);
+                let layout = self.record_layout(&record.type_(), *index);
                 let repr = self.repr(type_);
                 Ok(self.let_(
                     Expr::Field {
                         object,
                         index: *index as u32,
-                        layout: ObjectLayout::Fields(count),
+                        layout,
                     },
                     repr,
                 ))
@@ -361,13 +362,17 @@ impl Lowerer<'_> {
                     variant_index,
                     arity,
                     ..
-                } => self.constructor_value(
-                    module_name,
-                    name,
-                    *arity as usize,
-                    *variant_index,
-                    *location,
-                ),
+                } => {
+                    let raw = self.constructor_raw(type_, *variant_index);
+                    self.constructor_value(
+                        module_name,
+                        name,
+                        *arity as usize,
+                        *variant_index,
+                        raw,
+                        *location,
+                    )
+                }
                 ModuleValueConstructor::Fn { module, name, .. } => {
                     let arity = type_.fn_arity().expect("function type") as u32;
                     let symbol = self.function_value(module, name);
@@ -383,7 +388,7 @@ impl Lowerer<'_> {
                     .iter()
                     .map(|element| self.expr(element))
                     .collect::<Result<Vec<_>>>()?;
-                self.construct(0, fields, expression.location())
+                self.construct(0, fields, 0, expression.location())
             }
 
             TypedExpr::TupleIndex {
@@ -399,7 +404,7 @@ impl Lowerer<'_> {
                     Expr::Field {
                         object,
                         index: *index as u32,
-                        layout: ObjectLayout::Fields(count),
+                        layout: ObjectLayout::fields(count),
                     },
                     repr,
                 ))
@@ -502,18 +507,21 @@ impl Lowerer<'_> {
         self.let_(Expr::Prim { op, args }, repr)
     }
 
-    /// A `FIELDS` object, or the immediate of the tag without fields.
+    /// A `FIELDS` object (a `RAW_FIELDS` one when `raw`, the constructor's
+    /// raw field mask, is not 0), or the immediate of the tag without
+    /// fields.
     pub(super) fn construct(
         &mut self,
         tag: u32,
         fields: Vec<Var>,
+        raw: u64,
         location: SrcSpan,
     ) -> Result<Var> {
         if fields.is_empty() {
             return Ok(self.let_(Expr::Nullary { tag }, Repr::Immediate));
         }
         check_field_count(fields.len(), "a record or tuple", location)?;
-        Ok(self.let_(Expr::Construct { tag, fields }, Repr::Boxed))
+        Ok(self.let_(Expr::Construct { tag, fields, raw }, Repr::Boxed))
     }
 
     fn bin_op(&mut self, name: BinOp, left: &TypedExpr, right: &TypedExpr) -> Result<Var> {
@@ -647,25 +655,30 @@ impl Lowerer<'_> {
                 module,
                 variant_index,
                 ..
-            } => self.constructor_value(module, name, *arity as usize, *variant_index, location),
+            } => {
+                let raw = self.constructor_raw(&constructor.type_, *variant_index);
+                self.constructor_value(module, name, *arity as usize, *variant_index, raw, location)
+            }
         }
     }
 
     /// A record constructor as a value: the immediate of a constructor
-    /// without fields, or this module's wrapper function.
+    /// without fields, or this module's wrapper function. `raw` is the
+    /// constructor's raw field mask.
     pub(super) fn constructor_value(
         &mut self,
         module: &EcoString,
         name: &EcoString,
         arity: usize,
         variant_index: u16,
+        raw: u64,
         location: SrcSpan,
     ) -> Result<Var> {
         let tag = constructor_tag(module, name, variant_index);
         if arity == 0 {
             return Ok(self.let_(Expr::Nullary { tag }, Repr::Immediate));
         }
-        let symbol = self.constructor_wrapper(module, name, arity, tag, location)?;
+        let symbol = self.constructor_wrapper(module, name, arity, tag, raw, location)?;
         Ok(self.let_(
             Expr::FunctionRef {
                 symbol,
@@ -699,9 +712,11 @@ impl Lowerer<'_> {
                 ..
             } => {
                 let args = self.arguments(arguments)?;
+                let raw = self.constructor_raw(type_, *variant_index);
                 self.construct(
                     constructor_tag(module, name, *variant_index),
                     args,
+                    raw,
                     location,
                 )
             }
@@ -716,9 +731,11 @@ impl Lowerer<'_> {
                 ..
             } => {
                 let args = self.arguments(arguments)?;
+                let raw = self.constructor_raw(type_, *variant_index);
                 self.construct(
                     constructor_tag(module_name, name, *variant_index),
                     args,
+                    raw,
                     location,
                 )
             }

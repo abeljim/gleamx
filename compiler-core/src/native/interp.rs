@@ -96,7 +96,13 @@ pub struct Object {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Data {
-    Fields(Vec<Word>),
+    /// A `FIELDS` object, or a `RAW_FIELDS` one when `raw` is not 0: the
+    /// fields whose bit is set in `raw` hold the bits of a double, not a word
+    /// (see [`nir::ObjectLayout`]).
+    Fields {
+        fields: Vec<Word>,
+        raw: u64,
+    },
     Closure {
         code: Code,
         captures: Vec<Word>,
@@ -313,7 +319,13 @@ impl Heap {
 
     /// A new `FIELDS` object (rc 1), taking ownership of the fields.
     pub fn construct(&mut self, tag: u16, fields: Vec<Word>) -> Word {
-        self.alloc_data(1, tag, Data::Fields(fields))
+        self.construct_raw(tag, fields, 0)
+    }
+
+    /// A new `FIELDS` object (rc 1), taking ownership of the fields, whose
+    /// fields with their bit set in `raw` hold doubles.
+    pub fn construct_raw(&mut self, tag: u16, fields: Vec<Word>, raw: u64) -> Word {
+        self.alloc_data(1, tag, Data::Fields { fields, raw })
     }
 
     /// `Reset`: consumes `word`, a `FIELDS` object, returning a reuse
@@ -324,11 +336,12 @@ impl Heap {
     pub fn reset(&mut self, word: Word, kept: &[(u32, Word)]) -> Result<Word, HeapError> {
         let object = self.object_mut(word, MemoryFault::DoubleFree)?;
         let rc = object.rc;
-        let Data::Fields(fields) = &mut object.data else {
+        let Data::Fields { fields, raw } = &mut object.data else {
             return malformed(format!("reset of {:#x}, which has no fields", word.0));
         };
+        let raw = *raw;
         for (index, value) in kept {
-            if fields.get(*index as usize) != Some(value) {
+            if nir::is_raw(raw, *index) || fields.get(*index as usize) != Some(value) {
                 return malformed(format!(
                     "reset of {:#x} keeps a wrong field {index}",
                     word.0
@@ -338,7 +351,8 @@ impl Heap {
         if rc == 1 {
             let dropped = std::mem::replace(fields, vec![Word::NIL; fields.len()]);
             for (index, field) in dropped.into_iter().enumerate() {
-                if !kept.iter().any(|(kept, _)| *kept as usize == index) {
+                let index = index as u32;
+                if !nir::is_raw(raw, index) && !kept.iter().any(|(kept, _)| *kept == index) {
                     self.drop_value(field)?;
                 }
             }
@@ -354,27 +368,38 @@ impl Heap {
     }
 
     /// `Reuse`: constructs in the memory of `token` (consumed) when it is a
-    /// reset object with as many fields, else allocates (dropping `token`).
-    pub fn reuse(&mut self, token: Word, tag: u16, fields: Vec<Word>) -> Result<Word, HeapError> {
+    /// reset object of the same size (as many fields, and raw ones in both
+    /// or neither, like the runtime's kind and count), else allocates
+    /// (dropping `token`).
+    pub fn reuse(
+        &mut self,
+        token: Word,
+        tag: u16,
+        fields: Vec<Word>,
+        raw: u64,
+    ) -> Result<Word, HeapError> {
         if token.is_pointer() {
             let object = self.object_mut(token, MemoryFault::UseAfterFree)?;
             match &object.data {
-                Data::Fields(old)
-                    if object.rc == 1
-                        && old.len() == fields.len()
-                        && old.iter().all(|field| *field == Word::NIL) =>
+                Data::Fields {
+                    fields: old,
+                    raw: old_raw,
+                } if object.rc == 1
+                    && old.len() == fields.len()
+                    && (*old_raw == 0) == (raw == 0)
+                    && old.iter().all(|field| *field == Word::NIL) =>
                 {
                     object.tag = tag;
-                    object.data = Data::Fields(fields);
+                    object.data = Data::Fields { fields, raw };
                     return Ok(token);
                 }
-                Data::Fields(old) if old.iter().all(|field| *field == Word::NIL) => {
+                Data::Fields { fields: old, .. } if old.iter().all(|field| *field == Word::NIL) => {
                     self.drop_value(token)?
                 }
                 _ => return malformed(format!("reuse of {:#x}, which is not a token", token.0)),
             }
         }
-        Ok(self.construct(tag, fields))
+        Ok(self.construct_raw(tag, fields, raw))
     }
 
     fn static_string(&mut self, string: &EcoString) -> Word {
@@ -589,7 +614,13 @@ impl Heap {
             slot.generation = slot.generation.wrapping_add(1);
             self.free.push(index);
             match object.map(|object| object.data) {
-                Some(Data::Fields(fields)) => work.extend(fields),
+                Some(Data::Fields { fields, raw }) => work.extend(
+                    fields
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(index, _)| !nir::is_raw(raw, *index as u32))
+                        .map(|(_, field)| field),
+                ),
                 Some(Data::Closure { captures, .. }) => work.extend(captures),
                 Some(Data::Bits(BitsData::Slice { owner, .. })) => work.push(owner),
                 Some(
@@ -630,6 +661,8 @@ impl Heap {
     pub fn render(&self, word: Word) -> String {
         enum Item {
             Word(Word),
+            /// A raw field: the bits of a double.
+            Raw(u64),
             Text(&'static str),
         }
         let mut out = String::new();
@@ -638,6 +671,10 @@ impl Heap {
             let word = match item {
                 Item::Text(text) => {
                     out.push_str(text);
+                    continue;
+                }
+                Item::Raw(bits) => {
+                    out.push_str(&format!("{:?}", f64::from_bits(bits)));
                     continue;
                 }
                 Item::Word(word) => word,
@@ -650,7 +687,7 @@ impl Heap {
                 out.push_str("<freed>");
                 continue;
             };
-            let words = match &object.data {
+            let (words, raw) = match &object.data {
                 Data::Float(value) => {
                     out.push_str(&format!("{value:?}"));
                     continue;
@@ -672,10 +709,10 @@ impl Heap {
                     }
                     continue;
                 }
-                Data::Fields(fields) => {
+                Data::Fields { fields, raw } => {
                     out.push_str(&format!("#{}(", object.tag));
                     work.push(Item::Text(")"));
-                    fields
+                    (fields, *raw)
                 }
                 Data::Closure { code, captures } => {
                     match code {
@@ -685,11 +722,15 @@ impl Heap {
                         }
                     }
                     work.push(Item::Text("]"));
-                    captures
+                    (captures, 0)
                 }
             };
             for (i, word) in words.iter().enumerate().rev() {
-                work.push(Item::Word(*word));
+                work.push(if nir::is_raw(raw, i as u32) {
+                    Item::Raw(word.0)
+                } else {
+                    Item::Word(*word)
+                });
                 if i > 0 {
                     work.push(Item::Text(", "));
                 }
@@ -718,11 +759,27 @@ impl Heap {
                         return Ok(false);
                     }
                 }
-                (Data::Fields(a), Data::Fields(b)) => {
-                    if left.tag != right.tag || a.len() != b.len() {
+                (
+                    Data::Fields {
+                        fields: a,
+                        raw: a_raw,
+                    },
+                    Data::Fields {
+                        fields: b,
+                        raw: b_raw,
+                    },
+                ) => {
+                    if left.tag != right.tag || a.len() != b.len() || a_raw != b_raw {
                         return Ok(false);
                     }
-                    work.extend(a.iter().copied().zip(b.iter().copied()));
+                    for (index, (a, b)) in a.iter().zip(b).enumerate() {
+                        if !nir::is_raw(*a_raw, index as u32) {
+                            work.push((*a, *b));
+                        } else if f64::from_bits(a.0) != f64::from_bits(b.0) {
+                            // Like the runtime's `FLOAT`s: `==` on doubles.
+                            return Ok(false);
+                        }
+                    }
                 }
                 (Data::Float(a), Data::Float(b)) if a == b => {}
                 (Data::String(a), Data::String(b)) if a == b => {}
@@ -966,13 +1023,22 @@ fn constant_value(
         ConstantValue::Float(value) => heap.static_float(*value),
         ConstantValue::String(string) => heap.static_string(string),
         ConstantValue::Nullary { tag } => Word::nullary(*tag),
-        ConstantValue::Object { tag, fields } => {
+        ConstantValue::Object { tag, fields, raw } => {
             let tag = u16::try_from(*tag).map_err(|_| format!("tag {tag} out of range"))?;
             let fields = fields
                 .iter()
-                .map(|field| constant_value(heap, definitions, done, in_progress, field))
+                .enumerate()
+                .map(|(index, field)| match field {
+                    ConstantValue::Float(value) if nir::is_raw(*raw, index as u32) => {
+                        Ok(Word(value.to_bits()))
+                    }
+                    _ if nir::is_raw(*raw, index as u32) => {
+                        Err(format!("raw field {index} of a constant is not a Float"))
+                    }
+                    _ => constant_value(heap, definitions, done, in_progress, field),
+                })
                 .collect::<Result<_, _>>()?;
-            heap.alloc_data(0, tag, Data::Fields(fields))
+            heap.alloc_data(0, tag, Data::Fields { fields, raw: *raw })
         }
         ConstantValue::FunctionRef { symbol, arity } => heap.static_closure(symbol, *arity),
         ConstantValue::ConstantRef(symbol) => {
@@ -1240,7 +1306,8 @@ impl<'p> Machine<'p, '_> {
 
     /// `expr` evaluated for `var`. An unboxed `Float` variable holds the bits
     /// of the double: a literal is not a static object, and a field read
-    /// reads the double of the boxed `Float` in the field.
+    /// reads the double of the boxed `Float` in the field (a raw field holds
+    /// the bits already).
     fn eval_into(
         &mut self,
         frame: &Frame<'p>,
@@ -1252,13 +1319,15 @@ impl<'p> Machine<'p, '_> {
         }
         match expr {
             Expr::Float(value) => Ok(Eval::Value(Word(value.to_bits()))),
-            Expr::Field { .. } => match self.eval(frame, expr)? {
-                Eval::Value(word) => {
-                    let value = frame.heap(self.heap.read_float(word))?;
-                    Ok(Eval::Value(Word(value.to_bits())))
+            Expr::Field { index, layout, .. } if !layout.is_raw(*index) => {
+                match self.eval(frame, expr)? {
+                    Eval::Value(word) => {
+                        let value = frame.heap(self.heap.read_float(word))?;
+                        Ok(Eval::Value(Word(value.to_bits())))
+                    }
+                    call @ Eval::Call(..) => Ok(call),
                 }
-                call @ Eval::Call(..) => Ok(call),
-            },
+            }
             _ => self.eval(frame, expr),
         }
     }
@@ -1327,10 +1396,10 @@ impl<'p> Machine<'p, '_> {
                 frame.heap(self.prim(*op, &args))?
             }
 
-            Expr::Construct { tag, fields } => {
+            Expr::Construct { tag, fields, raw } => {
                 let tag = u16::try_from(*tag).map_err(|_| frame.error("tag out of range"))?;
                 let fields = self.values(frame, fields)?;
-                self.heap.construct(tag, fields)
+                self.heap.construct_raw(tag, fields, *raw)
             }
 
             Expr::Reset { object, kept } => {
@@ -1342,11 +1411,16 @@ impl<'p> Machine<'p, '_> {
                 frame.heap(self.heap.reset(word, &kept))?
             }
 
-            Expr::Reuse { token, tag, fields } => {
+            Expr::Reuse {
+                token,
+                tag,
+                fields,
+                raw,
+            } => {
                 let tag = u16::try_from(*tag).map_err(|_| frame.error("tag out of range"))?;
                 let token = self.value(frame, *token)?;
                 let fields = self.values(frame, fields)?;
-                frame.heap(self.heap.reuse(token, tag, fields))?
+                frame.heap(self.heap.reuse(token, tag, fields, *raw))?
             }
 
             Expr::MakeClosure { code, captures } => {
@@ -1363,11 +1437,18 @@ impl<'p> Machine<'p, '_> {
                 let word = self.value(frame, *object)?;
                 let object = frame.heap(self.heap.object(word))?;
                 let words = match (&object.data, layout) {
-                    // Lowering does not know the field count of a record of
-                    // another module and uses a lower bound (it does not
-                    // change a field's offset).
-                    (Data::Fields(fields), ObjectLayout::Fields(count))
-                        if fields.len() >= *count as usize =>
+                    // Lowering does not know the field count of a record
+                    // whose variant is not known and uses a lower bound (it
+                    // does not change a field's offset). Whether the field is
+                    // raw is always known.
+                    (
+                        Data::Fields { fields, raw },
+                        ObjectLayout::Fields {
+                            count,
+                            raw: layout_raw,
+                        },
+                    ) if fields.len() >= *count as usize
+                        && nir::is_raw(*raw, *index) == nir::is_raw(*layout_raw, *index) =>
                     {
                         fields
                     }

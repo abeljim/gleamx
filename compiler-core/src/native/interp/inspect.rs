@@ -3,7 +3,7 @@
 
 use super::{Data, Heap, HeapError, Word};
 use crate::native::bits::Bits;
-use crate::native::nir::{CustomTypeDesc, Symbol, TypeDesc};
+use crate::native::nir::{self, CustomTypeDesc, Symbol, TypeDesc};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -65,23 +65,25 @@ impl<'a> Inspector<'a> {
             (TypeDesc::List(element), _) if self.is_list(word)? => {
                 self.list(word, element, &env)?;
             }
-            (TypeDesc::Result(ok, error), Some(Data::Fields(fields))) if fields.len() == 1 => {
+            (TypeDesc::Result(ok, error), Some(Data::Fields { fields, raw: 0 }))
+                if fields.len() == 1 =>
+            {
                 let (name, desc) = match heap.object(word)?.tag {
                     0 => ("Ok", ok),
                     _ => ("Error", error),
                 };
                 self.out.push_str(name);
-                self.fields(fields, &[desc], &env)?;
+                self.fields(fields, 0, &[desc], &env)?;
             }
             (TypeDesc::Tuple(elements), None) if elements.is_empty() => {
                 self.out.push_str("#()");
             }
-            (TypeDesc::Tuple(elements), Some(Data::Fields(fields)))
+            (TypeDesc::Tuple(elements), Some(Data::Fields { fields, raw: 0 }))
                 if fields.len() == elements.len() =>
             {
                 self.out.push('#');
                 let descs: Vec<_> = elements.iter().collect();
-                self.fields(fields, &descs, &env)?;
+                self.fields(fields, 0, &descs, &env)?;
             }
             (TypeDesc::Fn { arity }, Some(Data::Closure { .. })) => self.function(Some(*arity)),
             (TypeDesc::Custom { symbol, args }, _) if self.custom(word, symbol, args, &env)? => {}
@@ -109,7 +111,7 @@ impl<'a> Inspector<'a> {
             None => {
                 let object = heap.object(word)?;
                 match &object.data {
-                    Data::Fields(fields) => (i64::from(object.tag), Some(fields)),
+                    Data::Fields { fields, raw } => (i64::from(object.tag), Some((fields, *raw))),
                     _ => return Ok(false),
                 }
             }
@@ -122,24 +124,25 @@ impl<'a> Inspector<'a> {
         };
         match fields {
             None if constructor.fields.is_empty() => self.out.push_str(&constructor.name),
-            Some(fields) if fields.len() == constructor.fields.len() => {
+            Some((fields, raw)) if fields.len() == constructor.fields.len() => {
                 self.out.push_str(&constructor.name);
                 let env = Some(Rc::new(Env {
                     args,
                     outer: env.clone(),
                 }));
                 let descs: Vec<_> = constructor.fields.iter().collect();
-                self.fields(fields, &descs, &env)?;
+                self.fields(fields, raw, &descs, &env)?;
             }
             _ => return Ok(false),
         }
         Ok(true)
     }
 
-    /// `(a, b)`
+    /// `(a, b)`. The fields whose bit is set in `raw` are doubles.
     fn fields(
         &mut self,
         fields: &[Word],
+        raw: u64,
         descs: &[&'a TypeDesc],
         env: &EnvRef<'a>,
     ) -> Result<(), HeapError> {
@@ -147,6 +150,10 @@ impl<'a> Inspector<'a> {
         for (i, field) in fields.iter().enumerate() {
             if i > 0 {
                 self.out.push_str(", ");
+            }
+            if nir::is_raw(raw, i as u32) {
+                self.out.push_str(&format_float(f64::from_bits(field.0)));
+                continue;
             }
             let desc = descs.get(i).copied().unwrap_or(&UNKNOWN);
             self.value(*field, desc, env.clone())?;
@@ -175,7 +182,7 @@ impl<'a> Inspector<'a> {
         }
         let object = self.heap.object(word)?;
         Ok(match &object.data {
-            Data::Fields(fields) if object.tag == 1 => match fields.as_slice() {
+            Data::Fields { fields, raw: 0 } if object.tag == 1 => match fields.as_slice() {
                 [head, tail] => Some((*head, *tail)),
                 _ => None,
             },
@@ -262,14 +269,14 @@ impl<'a> Inspector<'a> {
             }
             // A closure does not record its arity.
             Data::Closure { .. } => self.function(None),
-            Data::Fields(_) if self.is_list(word)? => self.list(word, &UNKNOWN, &None)?,
-            Data::Fields(fields) if object.tag == 0 => {
+            Data::Fields { .. } if self.is_list(word)? => self.list(word, &UNKNOWN, &None)?,
+            Data::Fields { fields, raw } if object.tag == 0 => {
                 self.out.push('#');
-                self.fields(fields, &[], &None)?;
+                self.fields(fields, *raw, &[], &None)?;
             }
-            Data::Fields(fields) => {
+            Data::Fields { fields, raw } => {
                 let _ = write!(self.out, "//native(#{}", object.tag);
-                self.fields(fields, &[], &None)?;
+                self.fields(fields, *raw, &[], &None)?;
                 self.out.push(')');
             }
         }

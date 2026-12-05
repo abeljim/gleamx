@@ -1065,6 +1065,27 @@ pub fn optionally_at_no_path_error_test() {
   assert value == 100
 }
 
+pub type Point {
+  Point(x: Float, label: String, y: Float)
+}
+
+@target(native)
+/// On native a record is a tuple of its fields (on Erlang the constructor's
+/// atom comes first), and `Float` fields are unboxed in the record (a
+/// RAW_FIELDS object): decoding them gives Floats.
+pub fn native_record_with_float_fields_test() {
+  let data = unsafe_coerce(Point(1.5, "p", -2.0))
+  assert dynamic.classify(data) == "Array"
+  assert decode.run(data, decode.at([0], decode.float)) == Ok(1.5)
+  assert decode.run(data, decode.at([1], decode.string)) == Ok("p")
+  assert decode.run(data, decode.at([2], decode.float)) == Ok(-2.0)
+  assert decode.run(data, decode.at([3], decode.float)) |> result.is_error
+  assert decode.run(data, decode.list(decode.dynamic))
+    |> result.map(list.length)
+    == Ok(3)
+  assert string.inspect(data) == "#(1.5, \"p\", -2.0)"
+}
+
 @external(erlang, "maps", "from_list")
 @external(javascript, "../../gleam_stdlib_test_ffi.mjs", "object")
 fn make_object(items: List(#(String, t))) -> Dynamic {

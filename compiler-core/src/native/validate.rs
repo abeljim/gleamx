@@ -10,8 +10,9 @@
 //! - primitive operations, calls to functions of the same module and calls
 //!   to the module's externals have the right number of arguments; objects
 //!   have at most 255 fields, constructed ones at least one; field indices are
-//!   within the layout; switch keys are distinct (and fixnums for `Int`
-//!   switches); `Int` literals are fixnums and `BigInt` literals are not;
+//!   within the layout, and so are raw fields; switch keys are distinct (and
+//!   fixnums for `Int` switches); `Int` literals are fixnums and `BigInt`
+//!   literals are not; the raw fields of constant objects are `Float`s;
 //! - custom type descriptors are defined once, their fields only use the
 //!   type's parameters, and an `Inspect`'s type uses none;
 //! - unboxed `Float`s ([`Repr::Float`]) are only used where one is expected
@@ -28,8 +29,8 @@
 //! path may leak (the program exits).
 
 use super::nir::{
-    BitArrayOp, Expr, Function, JoinId, Module, ObjectLayout, Repr, Segment, Stmt, SwitchOn,
-    Symbol, TypeDesc, Var, with_stack,
+    BitArrayOp, ConstantValue, Expr, Function, JoinId, Module, ObjectLayout, Repr, Segment, Stmt,
+    SwitchOn, Symbol, TypeDesc, Var, is_raw, with_stack,
 };
 use super::nir::{MAX_FIXNUM, MIN_FIXNUM, fixnum_value};
 use super::rc::{Operands, VarSet, borrowed_vars, join_free_vars, let_operands, signatures};
@@ -70,6 +71,11 @@ pub fn module(module: &Module, phase: Phase) -> Result<(), Vec<String>> {
             }
         }
     }
+    for constant in &module.constants {
+        if let Some(error) = constant_value(&constant.value) {
+            errors.push(format!("constant {}: {error}", constant.symbol));
+        }
+    }
     for function in &module.functions {
         errors.extend(self::function(module, function, phase));
     }
@@ -77,6 +83,45 @@ pub fn module(module: &Module, phase: Phase) -> Result<(), Vec<String>> {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Whether raw field mask `raw` has a bit for a field beyond `count`.
+fn raw_beyond(raw: u64, count: usize) -> bool {
+    count < 64 && raw >> count != 0
+}
+
+/// Why a constant value is invalid, if it is: an object without fields or
+/// with more than 255, or whose raw fields are not `Float`s.
+fn constant_value(value: &ConstantValue) -> Option<String> {
+    match value {
+        ConstantValue::Object { fields, raw, .. } => {
+            if fields.is_empty() || fields.len() > MAX_FIELDS as usize {
+                return Some(format!("object with {} fields", fields.len()));
+            }
+            if raw_beyond(*raw, fields.len()) {
+                return Some(format!(
+                    "raw fields {raw:#x} beyond {} fields",
+                    fields.len()
+                ));
+            }
+            fields.iter().enumerate().find_map(|(index, field)| {
+                let raw_field = is_raw(*raw, index as u32);
+                if raw_field && !matches!(field, ConstantValue::Float(_)) {
+                    Some(format!("raw field {index} is not a Float"))
+                } else {
+                    constant_value(field)
+                }
+            })
+        }
+        ConstantValue::Int(_)
+        | ConstantValue::BigInt(_)
+        | ConstantValue::Float(_)
+        | ConstantValue::String(_)
+        | ConstantValue::Nullary { .. }
+        | ConstantValue::FunctionRef { .. }
+        | ConstantValue::ConstantRef(_)
+        | ConstantValue::BitArray { .. } => None,
     }
 }
 
@@ -341,12 +386,18 @@ impl Checker<'_> {
                     Some(_) => {}
                 }
             }
-            Expr::Construct { fields, .. } | Expr::Reuse { fields, .. } => {
+            Expr::Construct { fields, raw, .. } | Expr::Reuse { fields, raw, .. } => {
                 if fields.is_empty() {
                     self.error("construct without fields".into());
                 }
                 if fields.len() > MAX_FIELDS as usize {
                     self.error(format!("construct with {} fields", fields.len()));
+                }
+                if raw_beyond(*raw, fields.len()) {
+                    self.error(format!(
+                        "construct with raw fields {raw:#x} beyond its {} fields",
+                        fields.len()
+                    ));
                 }
             }
             Expr::MakeClosure { captures, .. } => {
@@ -360,11 +411,19 @@ impl Checker<'_> {
                 layout,
             } => {
                 let count = match layout {
-                    ObjectLayout::Fields(count) | ObjectLayout::Closure(count) => *count,
+                    ObjectLayout::Fields { count, .. } | ObjectLayout::Closure(count) => *count,
                 };
                 if count > MAX_FIELDS || *index >= count {
                     self.error(format!(
                         "field {index} of v{} with layout of {count} fields",
+                        object.0
+                    ));
+                }
+                if let ObjectLayout::Fields { raw, .. } = layout
+                    && raw_beyond(*raw, count as usize)
+                {
+                    self.error(format!(
+                        "field {index} of v{} with raw fields {raw:#x} beyond its {count} fields",
                         object.0
                     ));
                 }
@@ -676,9 +735,11 @@ impl State {
 
 /// Checks that unboxed `Float`s ([`Repr::Float`]) and words are not mixed
 /// up: `Float` primitives take and give unboxed `Float`s, `float_box` and
-/// `float_unbox` convert, a `Field` may read a boxed `Float` into an unboxed
-/// one, and a literal can be either. Everything else takes words: fields,
-/// captures, closure and external calls, inspected values, switches,
+/// `float_unbox` convert, a raw field is an unboxed `Float` (constructed
+/// from one and read into one), another `Field` may read a boxed `Float`
+/// into an unboxed one, and a literal can be either. Everything else takes
+/// words: other fields, captures, closure and external calls, inspected
+/// values, switches,
 /// conditions, panic messages and bit array operands (but `Float` segments).
 /// A move keeps the representation, jump arguments have their parameters'
 /// representation, calls to functions of the module pass their parameters'
@@ -800,7 +861,10 @@ impl<'a> FloatChecker<'a> {
         };
         match expr {
             Expr::Var(other) => self.expect(*other, float, "moved"),
-            // A literal is unboxed or a static object, a field read may unbox.
+            // A raw field is an unboxed `Float`.
+            Expr::Field { index, layout, .. } if layout.is_raw(*index) => result(self, true),
+            // A literal is unboxed or a static object, another field read may
+            // unbox.
             Expr::Float(_) | Expr::Field { .. } => {}
             Expr::Prim { op, args } => {
                 let (operands, returns) = match op {
@@ -841,16 +905,24 @@ impl<'a> FloatChecker<'a> {
                 }
                 result(self, false);
             }
-            Expr::Construct { fields: vars, .. } | Expr::MakeClosure { captures: vars, .. } => {
-                for field in vars {
-                    self.expect(*field, false, "field");
+            Expr::MakeClosure { captures, .. } => {
+                for capture in captures {
+                    self.expect(*capture, false, "capture");
                 }
                 result(self, false);
             }
-            Expr::Reuse { token, fields, .. } => {
+            Expr::Construct { fields, raw, .. } => {
+                for (index, field) in fields.iter().enumerate() {
+                    self.expect(*field, is_raw(*raw, index as u32), "field");
+                }
+                result(self, false);
+            }
+            Expr::Reuse {
+                token, fields, raw, ..
+            } => {
                 self.expect(*token, false, "reuse token");
-                for field in fields {
-                    self.expect(*field, false, "field");
+                for (index, field) in fields.iter().enumerate() {
+                    self.expect(*field, is_raw(*raw, index as u32), "field");
                 }
                 result(self, false);
             }

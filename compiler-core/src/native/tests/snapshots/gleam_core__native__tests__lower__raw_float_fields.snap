@@ -1,0 +1,133 @@
+---
+source: compiler-core/src/native/tests/lower.rs
+expression: "\npub type Particle {\n  Particle(x: Float, name: String, mass: Float)\n}\n\npub type Box(a) {\n  Box(value: a)\n}\n\npub fn new(x: Float) -> Particle {\n  Particle(x, \"p\", 1.0)\n}\n\npub fn x(p: Particle) -> Float {\n  p.x\n}\n\npub fn moved(p: Particle, dx: Float) -> Particle {\n  Particle(..p, x: p.x +. dx)\n}\n\npub fn is_heavy(p: Particle) -> Bool {\n  case p {\n    Particle(mass: 1.0, ..) -> False\n    Particle(mass: m, ..) if m >. 2.0 -> True\n    _ -> False\n  }\n}\n\npub fn boxed(x: Float) -> Float {\n  Box(x).value\n}\n\npub fn make() {\n  Particle\n}\n"
+snapshot_kind: text
+---
+----- SOURCE CODE
+
+pub type Particle {
+  Particle(x: Float, name: String, mass: Float)
+}
+
+pub type Box(a) {
+  Box(value: a)
+}
+
+pub fn new(x: Float) -> Particle {
+  Particle(x, "p", 1.0)
+}
+
+pub fn x(p: Particle) -> Float {
+  p.x
+}
+
+pub fn moved(p: Particle, dx: Float) -> Particle {
+  Particle(..p, x: p.x +. dx)
+}
+
+pub fn is_heavy(p: Particle) -> Bool {
+  case p {
+    Particle(mass: 1.0, ..) -> False
+    Particle(mass: m, ..) if m >. 2.0 -> True
+    _ -> False
+  }
+}
+
+pub fn boxed(x: Float) -> Float {
+  Box(x).value
+}
+
+pub fn make() {
+  Particle
+}
+
+
+----- NIR
+module my/mod
+type "my/mod.Particle$type"/0 = Particle(Float, String, Float)
+type "my/mod.Box$type"/1 = Box($0)
+
+fn "my/mod.new"(v0:x%) {
+  let v1* = "p"
+  let v2% = 1.0
+  let v3* = #0 raw[0, 2](v0:x%, v1*, v2%)
+  return v3*
+}
+
+fn "my/mod.x"(v0:p*) {
+  let v1% = v0:p*.0 (fields/3 raw[0, 2])
+  return v1%
+}
+
+fn "my/mod.moved"(v0:p*, v1:dx%) {
+  let v2% = v0:p*.0 (fields/3 raw[0, 2])
+  let v3% = float_add(v2%, v1:dx%)
+  let v4* = v0:p*.1 (fields/3 raw[0, 2])
+  let v5% = v0:p*.2 (fields/3 raw[0, 2])
+  let v6* = #0 raw[0, 2](v3%, v4*, v5%)
+  return v6*
+}
+
+fn "my/mod.is_heavy"(v0:p*) {
+  let v1:m% = v0:p*.2 (fields/3 raw[0, 2])
+  let v2% = 1.0
+  let v3! = eq_float(v1:m%, v2%)
+  if v3! {
+    let v4! = #0
+    return v4!
+  } else {
+    let v5% = 2.0
+    let v6! = float_gt(v1:m%, v5%)
+    if v6! {
+      let v7! = #1
+      return v7!
+    } else {
+      let v8! = #0
+      return v8!
+    }
+  }
+}
+
+fn "my/mod.boxed"(v0:x%) {
+  let v1* = float_box(v0:x%)
+  let v2* = #0(v1*)
+  let v3% = v2*.0 (fields/1)
+  return v3%
+}
+
+private fn "my/mod.$my/mod.Particle"(v0, v1, v2) {
+  let v3% = float_unbox(v0)
+  let v4% = float_unbox(v2)
+  let v5* = #0 raw[0, 2](v3%, v1, v4%)
+  return v5*
+}
+
+fn "my/mod.make"() {
+  let v0* = fn "my/mod.$my/mod.Particle"/3
+  return v0*
+}
+
+fn "my/mod.new$boxed"(v0*) {
+  let v1% = float_unbox(v0*)
+  let v2* = call "my/mod.new"(v1%)
+  return v2*
+}
+
+fn "my/mod.x$boxed"(v0*) {
+  let v1% = call "my/mod.x"(v0*)
+  let v2* = float_box(v1%)
+  return v2*
+}
+
+fn "my/mod.moved$boxed"(v0*, v1*) {
+  let v2% = float_unbox(v1*)
+  let v3* = call "my/mod.moved"(v0*, v2%)
+  return v3*
+}
+
+fn "my/mod.boxed$boxed"(v0*) {
+  let v1% = float_unbox(v0*)
+  let v2% = call "my/mod.boxed"(v1%)
+  let v3* = float_box(v2%)
+  return v3*
+}

@@ -37,15 +37,13 @@ type "my/mod.Box$type"/0 = Box(Int)
 
 fn "my/mod.main"() {
   let v0% = 1.0
-  let v1* = 1.0
-  let v2* = #0(v1*)
-  let v3% = 2.0
-  let v4* = "s"
-  let v5* = 2.0
-  let v6* = #1(v5*, v4*)
-  let v7! = #2
-  let v8! = #1
-  let v9! = 1
-  let v10* = #0(v9!)
-  return v10*
+  let v1* = #0 raw[0](v0%)
+  let v2% = 2.0
+  let v3* = "s"
+  let v4* = #1 raw[0](v2%, v3*)
+  let v5! = #2
+  let v6! = #1
+  let v7! = 1
+  let v8* = #0(v7!)
+  return v8*
 }

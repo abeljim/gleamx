@@ -83,6 +83,7 @@ cases!(
     float_arithmetic,
     float_bit_arrays,
     float_boxing,
+    float_fields,
     generics,
     hello,
     imported_types,
