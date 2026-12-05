@@ -2,8 +2,9 @@
 //!
 //! See `docs/native-backend.md`. `lower` turns a typed module into NIR,
 //! `reuse` lets dying objects' memory be reused, `borrow` infers borrowed
-//! parameters, `rc` inserts reference counting, `llvm` writes bitcode, and `runtime`
-//! holds the C runtime the program is linked with.
+//! parameters, `rc` inserts reference counting, `unique` skips the checks of
+//! resets of unique objects, `llvm` writes bitcode, and `runtime` holds the C
+//! runtime the program is linked with.
 
 pub mod bits;
 pub mod borrow;
@@ -14,6 +15,7 @@ pub mod nir;
 pub mod rc;
 pub mod reuse;
 pub mod runtime;
+pub mod unique;
 pub mod validate;
 
 #[cfg(test)]
@@ -57,6 +59,8 @@ pub fn module_nir(config: &ModuleConfig<'_>) -> Result<nir::Module, Error> {
     let module = borrow::module(module);
     check(&module, validate::Phase::BeforeRc);
     let module = rc::module(module);
+    check(&module, validate::Phase::AfterRc);
+    let module = unique::module(module);
     check(&module, validate::Phase::AfterRc);
     Ok(module)
 }
