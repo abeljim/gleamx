@@ -52,6 +52,7 @@ static size_t object_size(const gleam_header *header) {
   case GLEAM_KIND_FIELDS:
     return 8 + 8 * (size_t)header->count;
   case GLEAM_KIND_CLOSURE:
+  case GLEAM_KIND_RAW_FIELDS: /* the fields, then the raw field mask */
     return 16 + 8 * (size_t)header->count;
   case GLEAM_KIND_FLOAT:
     return 16;
@@ -436,10 +437,12 @@ static void work_push(work_list *list, gleam_value value) {
 static work_list free_list;
 
 /* The value words an object holds: fields, captures, or a dict node's keys,
- * values and children. */
+ * values and children. The fields of a RAW_FIELDS object whose bit is set in
+ * `object_raw` are raw doubles, not words. */
 static gleam_value *object_values(gleam_header *header, size_t *count) {
   switch (header->kind) {
   case GLEAM_KIND_FIELDS:
+  case GLEAM_KIND_RAW_FIELDS:
     *count = header->count;
     return (gleam_value *)(header + 1);
   case GLEAM_KIND_CLOSURE:
@@ -457,6 +460,15 @@ static gleam_value *object_values(gleam_header *header, size_t *count) {
   }
 }
 
+/* The raw field mask of an object (see "RAW_FIELDS objects" in
+ * gleam_rt.h): 0 unless it is a RAW_FIELDS object. */
+static uint64_t object_raw(const gleam_header *header) {
+  return header->kind == GLEAM_KIND_RAW_FIELDS ? gleam_raw_mask(gleam_from_pointer(header)) : 0;
+}
+
+/* Whether bit `i` of `mask` (a raw field mask, or kept fields) is set. */
+static int bit_set(uint64_t mask, size_t i) { return i < 64 && ((mask >> i) & 1) != 0; }
+
 gleam_value gleam_rt_reset(gleam_value object, uint64_t kept) {
   gleam_header *header = gleam_header_of(object);
   if (header->rc != 1) {
@@ -465,11 +477,17 @@ gleam_value gleam_rt_reset(gleam_value object, uint64_t kept) {
     }
     return GLEAM_NIL;
   }
+  /* The token keeps the kind, count and mask: freeing it skips the raw
+   * fields, and a `Reuse` checks the kind and count. */
+  uint64_t raw = object_raw(header);
   gleam_value *fields = (gleam_value *)(header + 1);
   for (unsigned i = 0; i < header->count; i++) {
+    if (bit_set(raw, i)) {
+      continue;
+    }
     gleam_value field = fields[i];
     fields[i] = GLEAM_NIL;
-    if (i >= 64 || !((kept >> i) & 1)) {
+    if (!bit_set(kept, i)) {
       gleam_drop(field);
     }
   }
@@ -486,10 +504,11 @@ void gleam_rt_free(gleam_value value) {
     gleam_header *header = gleam_header_of(current);
     size_t count;
     gleam_value *values = object_values(header, &count);
+    uint64_t raw = object_raw(header);
     gleam_value next = 0;
     for (size_t i = 0; i < count; i++) {
       gleam_value child = values[i];
-      if (gleam_is_immediate(child)) {
+      if (gleam_is_immediate(child) || bit_set(raw, i)) {
         continue;
       }
       gleam_header *child_header = gleam_header_of(child);
@@ -554,16 +573,25 @@ static int objects_equal(gleam_value a, gleam_value b) {
     }
   }
     /* fall through: compare the captures */
-  case GLEAM_KIND_FIELDS: {
-    if (a_header->tag != b_header->tag || a_header->count != b_header->count) {
+  case GLEAM_KIND_FIELDS:
+  case GLEAM_KIND_RAW_FIELDS: {
+    uint64_t raw = object_raw(a_header);
+    if (a_header->tag != b_header->tag || a_header->count != b_header->count ||
+        raw != object_raw(b_header)) {
       return 0;
     }
     size_t count;
     gleam_value *a_values = object_values(a_header, &count);
     gleam_value *b_values = object_values(b_header, &count);
+    /* Raw fields are compared like FLOAT objects, as doubles. */
+    for (size_t i = 0; raw != 0 && i < count; i++) {
+      if (bit_set(raw, i) && gleam_raw_field(a, i) != gleam_raw_field(b, i)) {
+        return 0;
+      }
+    }
     /* Pushed in reverse, so fields are compared first to last. */
     for (size_t i = count; i > 0; i--) {
-      if (a_values[i - 1] != b_values[i - 1]) {
+      if (!bit_set(raw, i - 1) && a_values[i - 1] != b_values[i - 1]) {
         work_push(&eq_list, a_values[i - 1]);
         work_push(&eq_list, b_values[i - 1]);
       }
@@ -886,11 +914,12 @@ typedef struct inspect_env {
   const struct inspect_env *outer;
 } inspect_env;
 
-enum { ITEM_VALUE, ITEM_TEXT, ITEM_LIST_REST };
+enum { ITEM_VALUE, ITEM_TEXT, ITEM_LIST_REST, ITEM_RAW_FLOAT };
 
 /* Work to do, on an explicit stack so deep values do not overflow the C
  * stack. ITEM_LIST_REST prints the elements of the list `value` after the
- * first one, then `]`. */
+ * first one, then `]`. ITEM_RAW_FLOAT prints the raw field `value` holds
+ * the bits of, a double. */
 typedef struct {
   int kind;
   gleam_value value;
@@ -961,6 +990,11 @@ static int is_object(gleam_value value, uint8_t kind) {
   return !gleam_is_immediate(value) && gleam_header_of(value)->kind == kind;
 }
 
+static void inspect_float(inspector *in, double x) {
+  char digits[40];
+  text_append(&in->text, digits, format_float(x, digits));
+}
+
 /* Whether `value` is a list cell: a FIELDS object with tag 1 and 2 fields. */
 static int is_list_cell(gleam_value value) {
   if (!is_object(value, GLEAM_KIND_FIELDS)) {
@@ -978,14 +1012,19 @@ static int is_list(gleam_value value) {
 }
 
 /* `(fields)`, the field `i` of type `types[i]` (unknown when `types` is
- * NULL). */
+ * NULL). Raw fields are Floats, whatever `types` says. */
 static void push_fields(inspector *in, gleam_value object, const gleam_type_desc *const *types,
                         const inspect_env *env) {
   size_t count = gleam_header_of(object)->count;
+  uint64_t raw = object_raw(gleam_header_of(object));
   text_puts(&in->text, "(");
   push_text(in, ")");
   for (size_t i = count; i > 0; i--) {
-    push_value(in, gleam_field(object, i - 1), types == NULL ? NULL : types[i - 1], env);
+    if (bit_set(raw, i - 1)) {
+      push_item(in, ITEM_RAW_FLOAT, gleam_field(object, i - 1), NULL, NULL, NULL);
+    } else {
+      push_value(in, gleam_field(object, i - 1), types == NULL ? NULL : types[i - 1], env);
+    }
     if (i > 1) {
       push_text(in, ", ");
     }
@@ -1086,11 +1125,9 @@ static int inspect_scalar(inspector *in, gleam_value value) {
   }
   gleam_header *header = gleam_header_of(value);
   switch (header->kind) {
-  case GLEAM_KIND_FLOAT: {
-    char digits[40];
-    text_append(&in->text, digits, format_float(gleam_float_value(value), digits));
+  case GLEAM_KIND_FLOAT:
+    inspect_float(in, gleam_float_value(value));
     return 1;
-  }
   case GLEAM_KIND_STRING:
     inspect_bytes(&in->text, (const unsigned char *)gleam_string_data(value),
                   gleam_string_length(value), 0);
@@ -1159,6 +1196,17 @@ static void inspect_untyped(inspector *in, gleam_value value) {
       push_fields(in, value, NULL, NULL);
     }
     return;
+  case GLEAM_KIND_RAW_FIELDS:
+    /* A record, never a list cell: a tuple when its tag is 0, like FIELDS. */
+    if (header->tag == 0) {
+      text_puts(&in->text, "#");
+    } else {
+      text_puts(&in->text, "//native(#");
+      text_int(&in->text, header->tag);
+      push_text(in, ")");
+    }
+    push_fields(in, value, NULL, NULL);
+    return;
   default:
     text_puts(&in->text, "//native(?)");
     return;
@@ -1172,7 +1220,7 @@ static int inspect_custom(inspector *in, gleam_value value, const gleam_type_des
   uint64_t tag;
   if (gleam_is_immediate(value)) {
     tag = (uint64_t)(value >> 1);
-  } else if (is_object(value, GLEAM_KIND_FIELDS)) {
+  } else if (gleam_is_fields(value)) {
     tag = gleam_header_of(value)->tag;
   } else {
     return 0;
@@ -1308,6 +1356,12 @@ gleam_value gleam_rt_inspect(gleam_value value, const gleam_type_desc *type) {
     case ITEM_TEXT:
       text_puts(&in.text, item.text);
       break;
+    case ITEM_RAW_FLOAT: {
+      double x;
+      memcpy(&x, &item.value, sizeof(x));
+      inspect_float(&in, x);
+      break;
+    }
     case ITEM_LIST_REST:
       if (item.value == GLEAM_EMPTY_LIST) {
         text_puts(&in.text, "]");

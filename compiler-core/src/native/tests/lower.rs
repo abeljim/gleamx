@@ -1370,3 +1370,86 @@ pub fn main() -> Float {
 "#
     );
 }
+
+#[test]
+fn raw_float_fields() {
+    // Fields declared `Float` hold the double (`raw[..]`): constructing,
+    // reading, updating and matching them involves no boxing. A generic
+    // field instantiated at `Float` is a boxed `Float`, and the constructor
+    // as a function unboxes its arguments.
+    assert_nir!(
+        r#"
+pub type Particle {
+  Particle(x: Float, name: String, mass: Float)
+}
+
+pub type Box(a) {
+  Box(value: a)
+}
+
+pub fn new(x: Float) -> Particle {
+  Particle(x, "p", 1.0)
+}
+
+pub fn x(p: Particle) -> Float {
+  p.x
+}
+
+pub fn moved(p: Particle, dx: Float) -> Particle {
+  Particle(..p, x: p.x +. dx)
+}
+
+pub fn is_heavy(p: Particle) -> Bool {
+  case p {
+    Particle(mass: 1.0, ..) -> False
+    Particle(mass: m, ..) if m >. 2.0 -> True
+    _ -> False
+  }
+}
+
+pub fn boxed(x: Float) -> Float {
+  Box(x).value
+}
+
+pub fn make() {
+  Particle
+}
+"#
+    );
+}
+
+#[test]
+fn raw_float_fields_of_other_modules() {
+    // Another module's type: its constructors come from the module
+    // interfaces, so the layout is the same as in its own module. `r` is
+    // shared by variants of different layouts.
+    assert_nir!(
+        (
+            "other",
+            r#"
+pub type Shape {
+  Circle(r: Float)
+  Ring(r: Float, label: String)
+}
+
+pub const unit = Circle(1.0)
+"#
+        ),
+        r#"
+import other.{Circle, Ring}
+
+pub const shapes = [other.unit, Ring(2.0, "ring")]
+
+pub fn radius(shape: other.Shape) -> Float {
+  shape.r
+}
+
+pub fn grow(shape: other.Shape) -> other.Shape {
+  case shape {
+    Circle(r) -> Circle(r *. 2.0)
+    Ring(r, label) -> Ring(..shape, r: r +. 1.0, label: label)
+  }
+}
+"#
+    );
+}

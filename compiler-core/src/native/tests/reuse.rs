@@ -234,3 +234,65 @@ fn "t.main"() {
         r#"#0("a", #0("b", "a"))"#
     );
 }
+
+/// A record with raw `Float` fields rebuilt with the same layout reuses its
+/// memory; the raw fields are read without dups and are not kept by the
+/// reset (they are not counted), the word field is.
+#[test]
+fn raw_fields_reuse_the_same_layout() {
+    assert_reuse!(
+        r#"
+module t
+
+fn "t.step"(v0:p*) {
+  let v1:x% = v0.0 (fields/3 raw[0, 2])
+  let v2:name* = v0.1 (fields/3 raw[0, 2])
+  let v3:mass% = v0.2 (fields/3 raw[0, 2])
+  let v4% = 0.5
+  let v5% = float_add(v1, v4)
+  let v6* = #0 raw[0, 2](v5, v2, v3)
+  return v6
+}
+
+fn "t.main"() {
+  let v0% = 1.0
+  let v1* = "p"
+  let v2% = 2.0
+  let v3* = #0 raw[0, 2](v0, v1, v2)
+  let v4* = call "t.step"(v3)
+  let v5* = call "t.step"(v4)
+  return v5
+}
+"#,
+        r#"#0(2.0, "p", 2.0)"#
+    );
+}
+
+/// No reuse for a construct of as many fields but other raw fields.
+#[test]
+fn raw_fields_no_reuse_for_another_layout() {
+    assert_reuse!(
+        r#"
+module t
+
+fn "t.f"(v0:p*) {
+  let v1:x% = v0.0 (fields/3 raw[0, 2])
+  let v2:name* = v0.1 (fields/3 raw[0, 2])
+  let v3:mass% = v0.2 (fields/3 raw[0, 2])
+  let v4* = float_box(v3)
+  let v5* = #1 raw[0](v1, v2, v4)
+  return v5
+}
+
+fn "t.main"() {
+  let v0% = 1.0
+  let v1* = "p"
+  let v2% = 2.0
+  let v3* = #0 raw[0, 2](v0, v1, v2)
+  let v4* = call "t.f"(v3)
+  return v4
+}
+"#,
+        r#"#1(1.0, "p", 2.0)"#
+    );
+}

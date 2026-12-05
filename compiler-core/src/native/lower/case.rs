@@ -490,8 +490,12 @@ impl<'a> Lowerer<'a> {
         check: &RuntimeCheck,
         location: SrcSpan,
     ) -> Result<()> {
+        let mut raw = 0;
         let fields: Vec<&Variable> = match check {
-            RuntimeCheck::Variant { fields, .. } => fields.iter().collect(),
+            RuntimeCheck::Variant { fields, index, .. } => {
+                raw = self.constructor_raw(&variable.type_, *index as u16);
+                fields.iter().collect()
+            }
             RuntimeCheck::Tuple { elements, .. } => elements.iter().collect(),
             RuntimeCheck::NonEmptyList { first, rest } => vec![first, rest],
             RuntimeCheck::StringPrefix { prefix, rest } => {
@@ -509,7 +513,10 @@ impl<'a> Lowerer<'a> {
             | RuntimeCheck::EmptyList => vec![],
         };
         check_field_count(fields.len(), "a record or tuple pattern", location)?;
-        let layout = ObjectLayout::Fields(fields.len() as u32);
+        let layout = ObjectLayout::Fields {
+            count: fields.len() as u32,
+            raw,
+        };
         for (index, field) in fields.into_iter().enumerate() {
             let value = PathValue::Field {
                 parent: variable.id,
@@ -872,7 +879,7 @@ impl<'a> Lowerer<'a> {
                     Expr::Field {
                         object,
                         index: *index as u32,
-                        layout: ObjectLayout::Fields(count),
+                        layout: ObjectLayout::fields(count),
                     },
                     repr,
                 ))
@@ -891,13 +898,13 @@ impl<'a> Lowerer<'a> {
                     });
                 };
                 let object = self.guard(container)?;
-                let count = self.record_field_count(&container.type_(), *index);
+                let layout = self.record_layout(&container.type_(), *index);
                 let repr = self.repr(type_);
                 Ok(self.let_(
                     Expr::Field {
                         object,
                         index: *index as u32,
-                        layout: ObjectLayout::Fields(count),
+                        layout,
                     },
                     repr,
                 ))

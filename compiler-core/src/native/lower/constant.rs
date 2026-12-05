@@ -15,7 +15,7 @@
 
 use super::{
     Error, Lowerer, Result, bit_array, check_field_count, constructor_tag, int_constant, linkage,
-    string_literal,
+    string_literal, variant_raw,
 };
 use crate::ast::{Constant, SrcSpan, TypedConstant, TypedModuleConstant};
 use crate::native::nir::{self, ConstantValue, Expr, Repr, Var};
@@ -28,27 +28,30 @@ struct ConstantConstructor {
     name: EcoString,
     arity: usize,
     variant_index: u16,
-}
-
-fn record_constructor(constructor: &ValueConstructor) -> Option<ConstantConstructor> {
-    match &constructor.variant {
-        ValueConstructorVariant::Record {
-            module,
-            name,
-            arity,
-            variant_index,
-            ..
-        } => Some(ConstantConstructor {
-            module: module.clone(),
-            name: name.clone(),
-            arity: *arity as usize,
-            variant_index: *variant_index,
-        }),
-        _ => None,
-    }
+    /// Its raw field mask.
+    raw: u64,
 }
 
 impl Lowerer<'_> {
+    fn record_constructor(&self, constructor: &ValueConstructor) -> Option<ConstantConstructor> {
+        match &constructor.variant {
+            ValueConstructorVariant::Record {
+                module,
+                name,
+                arity,
+                variant_index,
+                ..
+            } => Some(ConstantConstructor {
+                module: module.clone(),
+                name: name.clone(),
+                arity: *arity as usize,
+                variant_index: *variant_index,
+                raw: self.constructor_raw(&constructor.type_, *variant_index),
+            }),
+            _ => None,
+        }
+    }
+
     /// Whether a constant is a scalar that is cheaper to inline than to
     /// reference.
     fn is_scalar(&self, constant: &TypedConstant) -> bool {
@@ -91,7 +94,7 @@ impl Lowerer<'_> {
             return None;
         };
         if let Some(constructor) = constructor {
-            return record_constructor(constructor);
+            return self.record_constructor(constructor);
         }
         // A constructor with fields used as a function has a function type.
         let type_ = match collapse_links(type_.clone()).as_ref() {
@@ -122,6 +125,7 @@ impl Lowerer<'_> {
             name: tag.clone(),
             arity: variant.parameters.len(),
             variant_index: index as u16,
+            raw: variant_raw(variant),
         })
     }
 
@@ -152,7 +156,7 @@ impl Lowerer<'_> {
                     .iter()
                     .map(|element| self.constant_value(element))
                     .collect::<Result<Vec<_>>>()?;
-                constant_object(0, fields, *location)
+                constant_object(0, fields, 0, *location)
             }
             Constant::List { elements, .. } => {
                 let mut list = ConstantValue::Nullary { tag: 0 };
@@ -160,6 +164,7 @@ impl Lowerer<'_> {
                     list = ConstantValue::Object {
                         tag: 1,
                         fields: vec![self.constant_value(element)?, list],
+                        raw: 0,
                     };
                 }
                 Ok(list)
@@ -184,7 +189,7 @@ impl Lowerer<'_> {
                     &constructor.name,
                     constructor.variant_index,
                 );
-                constant_object(tag, fields, *location)
+                constant_object(tag, fields, constructor.raw, *location)
             }
             Constant::Var {
                 constructor,
@@ -209,8 +214,9 @@ impl Lowerer<'_> {
                         arity: *arity as u32,
                     }),
                     ValueConstructorVariant::Record { .. } => {
-                        let constructor =
-                            record_constructor(constructor).expect("record constructor");
+                        let constructor = self
+                            .record_constructor(constructor)
+                            .expect("record constructor");
                         self.constant_constructor(&constructor, *location)
                     }
                     ValueConstructorVariant::LocalVariable { .. } => {
@@ -253,6 +259,7 @@ impl Lowerer<'_> {
             &constructor.name,
             constructor.arity,
             tag,
+            constructor.raw,
             location,
         )?;
         Ok(ConstantValue::FunctionRef {
@@ -318,7 +325,7 @@ impl Lowerer<'_> {
                     .iter()
                     .map(|element| self.constant_expr(element))
                     .collect::<Result<Vec<_>>>()?;
-                self.construct(0, fields, *location)
+                self.construct(0, fields, 0, *location)
             }
             Constant::List { elements, .. } => {
                 let elements = elements
@@ -331,6 +338,7 @@ impl Lowerer<'_> {
                         Expr::Construct {
                             tag: 1,
                             fields: vec![element, list],
+                            raw: 0,
                         },
                         Repr::Boxed,
                     );
@@ -351,6 +359,7 @@ impl Lowerer<'_> {
                         &constructor.name,
                         constructor.arity,
                         constructor.variant_index,
+                        constructor.raw,
                         *location,
                     );
                 }
@@ -363,7 +372,7 @@ impl Lowerer<'_> {
                     &constructor.name,
                     constructor.variant_index,
                 );
-                self.construct(tag, fields, *location)
+                self.construct(tag, fields, constructor.raw, *location)
             }
             Constant::Var {
                 constructor,
@@ -394,12 +403,15 @@ impl Lowerer<'_> {
                         Ok(self.let_(Expr::FunctionRef { symbol, arity }, Repr::Boxed))
                     }
                     ValueConstructorVariant::Record { .. } => {
-                        let c = record_constructor(constructor).expect("record constructor");
+                        let c = self
+                            .record_constructor(constructor)
+                            .expect("record constructor");
                         self.constructor_value(
                             &c.module,
                             &c.name,
                             c.arity,
                             c.variant_index,
+                            c.raw,
                             *location,
                         )
                     }
@@ -416,14 +428,18 @@ impl Lowerer<'_> {
     }
 }
 
+/// A constant object with `raw` as its raw field mask: those fields are
+/// `Float`s (a `Float` constant is always a literal, other constants being
+/// inlined).
 fn constant_object(
     tag: u32,
     fields: Vec<ConstantValue>,
+    raw: u64,
     location: SrcSpan,
 ) -> Result<ConstantValue> {
     if fields.is_empty() {
         return Ok(ConstantValue::Nullary { tag });
     }
     check_field_count(fields.len(), "a record or tuple", location)?;
-    Ok(ConstantValue::Object { tag, fields })
+    Ok(ConstantValue::Object { tag, fields, raw })
 }

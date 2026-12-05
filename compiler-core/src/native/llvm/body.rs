@@ -22,8 +22,8 @@ use gleam_llvm_ir::builder::{
 };
 
 use super::{
-    Callee, FALSE, KIND_CLOSURE, KIND_FIELDS, KIND_FLOAT, RuntimeFunction, RuntimeVariable,
-    SMALL_WORDS, State, TRUE, fixnum, header_word, immediate, start_body,
+    Callee, FALSE, KIND_CLOSURE, KIND_FLOAT, RuntimeFunction, RuntimeVariable, SMALL_WORDS, State,
+    TRUE, fields_object, fixnum, header_word, immediate, start_body,
 };
 use crate::native::nir::{self, Expr, ObjectLayout, PrimOp, Repr, Stmt, SwitchOn, Var};
 
@@ -259,11 +259,14 @@ impl Body<'_, '_, '_> {
         pointer
     }
 
-    /// The memory for a `FIELDS` object of `count` fields: that of `token`
-    /// (a reuse token) when it is an object with as many fields, else newly
-    /// allocated (freeing the token's object, whose fields are immediates).
-    /// The caller writes the header and the fields.
-    fn reuse_or_alloc(&mut self, token: Value, count: usize) -> Value {
+    /// The memory for a `FIELDS` object of `count` fields, a `RAW_FIELDS`
+    /// one when `raw` is not 0: that of `token` (a reuse token) when it is
+    /// an object of the same kind with as many fields (so of the same size),
+    /// else newly allocated (freeing the token's object, whose fields are
+    /// immediates or raw). The caller writes the header, the fields and the
+    /// mask.
+    fn reuse_or_alloc(&mut self, token: Value, count: usize, raw: u64) -> Value {
+        let (kind, size) = fields_object(raw, count);
         let check = self.block();
         let free = self.block();
         let alloc = self.block();
@@ -275,9 +278,10 @@ impl Body<'_, '_, '_> {
             .br_cond(is_immediate, alloc, check, WipFunctionBrCondWeights::None);
 
         self.switch_to(check);
-        let count_pointer = self.at(token, 7);
-        let actual = self.load(Type::I8, count_pointer, 1);
-        let expected = self.int_of(Type::I8, count as u64);
+        // The kind and count bytes of the header, little endian.
+        let kind_pointer = self.at(token, 6);
+        let actual = self.load(Type::I16, kind_pointer, 2);
+        let expected = self.int_of(Type::I16, kind | (count as u64) << 8);
         let same = self.icmp(IntegerCondition::Eq, actual, expected);
         let _ = self
             .wip
@@ -288,7 +292,6 @@ impl Body<'_, '_, '_> {
         let _ = self.wip.br(alloc);
 
         self.switch_to(alloc);
-        let size = 8 + 8 * count as u64;
         let allocated = if size.div_ceil(8) <= SMALL_WORDS {
             self.alloc_small(size)
         } else {
@@ -823,13 +826,11 @@ impl Body<'_, '_, '_> {
                 let args = self.vars(args);
                 self.prim(*op, &args, &fixnums)
             }
-            Expr::Construct { tag, fields } => {
-                let header = header_word(1, *tag, KIND_FIELDS, fields.len());
-                let pointer = self.alloc(8 + 8 * fields.len() as u64, header);
-                for (index, field) in fields.iter().enumerate() {
-                    let value = self.var(*field);
-                    self.store_at(pointer, 8 + 8 * index as u64, value);
-                }
+            Expr::Construct { tag, fields, raw } => {
+                let (kind, size) = fields_object(*raw, fields.len());
+                let header = header_word(1, *tag, kind, fields.len());
+                let pointer = self.alloc(size, header);
+                self.store_fields(pointer, fields, *raw);
                 self.word_of(pointer)
             }
             Expr::Reset { object, kept } => {
@@ -857,15 +858,18 @@ impl Body<'_, '_, '_> {
                 }
                 token
             }
-            Expr::Reuse { token, tag, fields } => {
+            Expr::Reuse {
+                token,
+                tag,
+                fields,
+                raw,
+            } => {
                 let token = self.var(*token);
-                let pointer = self.reuse_or_alloc(token, fields.len());
-                let header = self.int(header_word(1, *tag, KIND_FIELDS, fields.len()));
+                let pointer = self.reuse_or_alloc(token, fields.len(), *raw);
+                let (kind, _) = fields_object(*raw, fields.len());
+                let header = self.int(header_word(1, *tag, kind, fields.len()));
                 self.store_at(pointer, 0, header);
-                for (index, field) in fields.iter().enumerate() {
-                    let value = self.var(*field);
-                    self.store_at(pointer, 8 + 8 * index as u64, value);
-                }
+                self.store_fields(pointer, fields, *raw);
                 self.word_of(pointer)
             }
             Expr::MakeClosure { code, captures } => {
@@ -887,8 +891,9 @@ impl Body<'_, '_, '_> {
                 index,
                 layout,
             } => {
+                // Raw or not, field `i` is at the same offset.
                 let offset = match layout {
-                    ObjectLayout::Fields(_) => 8 + 8 * *index as u64,
+                    ObjectLayout::Fields { .. } => 8 + 8 * *index as u64,
                     ObjectLayout::Closure(_) => 16 + 8 * *index as u64,
                 };
                 let object = self.var(*object);
@@ -904,13 +909,28 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    /// Stores the fields of a new `FIELDS` object (unboxed `Float`s are the
+    /// double's bits, as an `i64`), then the raw field mask of a `RAW_FIELDS`
+    /// object.
+    fn store_fields(&mut self, pointer: Value, fields: &[Var], raw: u64) {
+        for (index, field) in fields.iter().enumerate() {
+            let value = self.var(*field);
+            self.store_at(pointer, 8 + 8 * index as u64, value);
+        }
+        if raw != 0 {
+            let mask = self.int(raw);
+            self.store_at(pointer, 8 + 8 * fields.len() as u64, mask);
+        }
+    }
+
     /// The value of an expression bound to an unboxed `Float` variable: the
-    /// bits of the double, as an `i64`. A literal is a constant, and a field
-    /// read reads the double of the boxed `Float` in the field.
+    /// bits of the double, as an `i64`. A literal is a constant, a raw field
+    /// read reads the bits, and another field read reads the double of the
+    /// boxed `Float` in the field.
     fn unboxed_expr(&mut self, expr: &Expr) -> Value {
         match expr {
             Expr::Float(x) => self.int(x.to_bits()),
-            Expr::Field { .. } => {
+            Expr::Field { index, layout, .. } if !layout.is_raw(*index) => {
                 let word = self.expr(expr);
                 self.unbox_float(word)
             }

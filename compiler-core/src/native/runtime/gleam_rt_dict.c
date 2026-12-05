@@ -195,10 +195,22 @@ static uint64_t hash_dict(gleam_value dict) {
   return sum;
 }
 
+/* `h` and the hash of a double (equal doubles hash alike). */
+static uint64_t hash_double(uint64_t h, double d) {
+  uint64_t bits;
+  if (d == 0.0) {
+    d = 0.0; /* -0.0 == 0.0 */
+  }
+  memcpy(&bits, &d, sizeof bits);
+  return hash_step(h, bits);
+}
+
 /* The hash of every part of `value`, visited in a fixed order (an object's
  * kind, tag and size, then its fields), on an explicit stack. Consistent
  * with `gleam_rt_eq`: Ints are canonical, `0.0 == -0.0`, bit arrays compare
- * their bits whatever their representation, dicts their entries. */
+ * their bits whatever their representation, dicts their entries. The raw
+ * fields of a RAW_FIELDS object are hashed when it is visited, before its
+ * other fields (equal objects have the same raw fields). */
 static uint64_t hash_value(gleam_value value) {
   uint64_t h = 0x243F6A8885A308D3u;
   if (gleam_is_immediate(value)) {
@@ -215,16 +227,9 @@ static uint64_t hash_value(gleam_value value) {
     gleam_header *header = gleam_header_of(x);
     h = hash_step(h, (uint64_t)header->kind << 32 | header->tag);
     switch (header->kind) {
-    case GLEAM_KIND_FLOAT: {
-      double d = gleam_float_value(x);
-      uint64_t bits;
-      if (d == 0.0) {
-        d = 0.0; /* -0.0 == 0.0 */
-      }
-      memcpy(&bits, &d, sizeof bits);
-      h = hash_step(h, bits);
+    case GLEAM_KIND_FLOAT:
+      h = hash_double(h, gleam_float_value(x));
       break;
-    }
     case GLEAM_KIND_STRING:
       h = hash_bytes(h, (const uint8_t *)gleam_string_data(x), gleam_string_length(x));
       break;
@@ -255,12 +260,21 @@ static uint64_t hash_value(gleam_value value) {
       h = hash_step(h, (uint64_t)(uintptr_t)code);
     }
       /* fall through: the captures */
-    case GLEAM_KIND_FIELDS: {
+    case GLEAM_KIND_FIELDS:
+    case GLEAM_KIND_RAW_FIELDS: {
       h = hash_step(h, header->count);
       size_t count;
       gleam_value *values = object_values(header, &count);
+      uint64_t raw = object_raw(header);
+      for (size_t i = 0; raw != 0 && i < count; i++) {
+        if (bit_set(raw, i)) {
+          h = hash_double(h, gleam_raw_field(x, i));
+        }
+      }
       for (size_t i = count; i > 0; i--) {
-        work_push(&hash_list, values[i - 1]);
+        if (!bit_set(raw, i - 1)) {
+          work_push(&hash_list, values[i - 1]);
+        }
       }
       break;
     }
@@ -297,6 +311,7 @@ static int order_rank(gleam_value value) {
   case GLEAM_KIND_CLOSURE:
     return RANK_CLOSURE;
   case GLEAM_KIND_FIELDS:
+  case GLEAM_KIND_RAW_FIELDS:
     return RANK_FIELDS;
   case GLEAM_KIND_DICT:
     return RANK_DICT;
@@ -307,6 +322,10 @@ static int order_rank(gleam_value value) {
     return RANK_NUMBER;
   }
 }
+
+/* On `order_list`, a pair of these says that the pair below it is not two
+ * words but the bits of two doubles, raw fields. No word is 0. */
+#define ORDER_RAW_MARK ((gleam_value)0)
 
 static int order_sign(int64_t x) { return x < 0 ? -1 : x > 0; }
 
@@ -420,12 +439,23 @@ static int order_shallow(gleam_value a, gleam_value b, int rank) {
   if (a_header->tag != b_header->tag) {
     return a_header->tag < b_header->tag ? -1 : 1;
   }
+  /* Values of different types can have the same size and tag. */
+  uint64_t a_raw = object_raw(a_header), b_raw = object_raw(b_header);
+  if (a_header->kind != b_header->kind || a_raw != b_raw) {
+    return a_header->kind != b_header->kind ? order_u64(a_header->kind, b_header->kind)
+                                            : order_u64(a_raw, b_raw);
+  }
   size_t count;
   gleam_value *a_values = object_values(a_header, &count);
   gleam_value *b_values = object_values(b_header, &count);
   for (size_t i = count; i > 0; i--) {
     work_push(&order_list, a_values[i - 1]);
     work_push(&order_list, b_values[i - 1]);
+    if (bit_set(a_raw, i - 1)) {
+      /* The pair below holds the bits of two doubles. */
+      work_push(&order_list, ORDER_RAW_MARK);
+      work_push(&order_list, ORDER_RAW_MARK);
+    }
   }
   return 0;
 }
@@ -438,6 +468,16 @@ int gleam_rt_compare(gleam_value a, gleam_value b) {
   while (order == 0 && order_list.length > base) {
     gleam_value y = order_list.items[--order_list.length];
     gleam_value x = order_list.items[--order_list.length];
+    if (x == ORDER_RAW_MARK) {
+      /* Raw fields: compared as numbers, like FLOAT objects. */
+      gleam_value y_bits = order_list.items[--order_list.length];
+      gleam_value x_bits = order_list.items[--order_list.length];
+      double x_double, y_double;
+      memcpy(&x_double, &x_bits, sizeof x_double);
+      memcpy(&y_double, &y_bits, sizeof y_double);
+      order = order_doubles(x_double, y_double);
+      continue;
+    }
     if (x == y) {
       continue;
     }

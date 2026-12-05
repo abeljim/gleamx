@@ -12,16 +12,17 @@
 //! where, when `list` is unique, the new cell is written over the old one
 //! instead of freeing one and allocating the other.
 //!
-//! For every object `x` read with [`Expr::Field`] (so it is a `FIELDS` object
-//! of at least that many fields on this path), the pass finds the point after
-//! which `x` is no longer used on each path following the first read. If a
-//! `Construct` with the same number of fields can follow there, it inserts
-//! `let w = reset x` at that point and turns the first such `Construct` on
-//! each path after it into a `Reuse` of `w`. `rc` then treats `reset` as
-//! consuming `x` and `w` as an ordinary counted value (dropped where unused,
-//! which frees the memory). The field count in a `Field`'s layout can be a
-//! lower bound (records of other modules), so `Reuse` checks the token's
-//! actual field count at run time.
+//! For every object `x` read with [`Expr::Field`] (so it is a `FIELDS` or
+//! `RAW_FIELDS` object of at least that many fields on this path), the pass
+//! finds the point after which `x` is no longer used on each path following
+//! the first read. If a `Construct` with the same layout (as many fields,
+//! the same raw fields) can follow there, it inserts `let w = reset x` at
+//! that point and turns the first such `Construct` on each path after it
+//! into a `Reuse` of `w`. `rc` then treats `reset` as consuming `x` and `w`
+//! as an ordinary counted value (dropped where unused, which frees the
+//! memory). A `Field`'s layout can be a lower bound (a field shared by
+//! variants of different layouts), so `Reuse` checks that the token's object
+//! has the same size (its kind and field count) at run time.
 //!
 //! A reset only follows a use that reads `x` (a field read, a switch, an
 //! operation borrowing it): after `x` is moved into a call, a constructor or
@@ -33,6 +34,14 @@ use super::nir::{
 };
 use super::rc::{Operands, VarSet, join_free_vars};
 use std::collections::{HashMap, HashSet};
+
+/// The layout of the objects a reset object's memory is reused for: the
+/// number of fields and the raw field mask (see [`ObjectLayout::Fields`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shape {
+    count: usize,
+    raw: u64,
+}
 
 pub fn module(mut module: Module) -> Module {
     for function in &mut module.functions {
@@ -81,15 +90,21 @@ impl Reuse<'_> {
                 let object = match &expr {
                     Expr::Field {
                         object,
-                        layout: ObjectLayout::Fields(count),
+                        layout: ObjectLayout::Fields { count, raw },
                         ..
-                    } if !self.handled.contains(object) => Some((*object, *count as usize)),
+                    } if !self.handled.contains(object) => {
+                        let shape = Shape {
+                            count: *count as usize,
+                            raw: *raw,
+                        };
+                        Some((*object, shape))
+                    }
                     _ => None,
                 };
                 let body = match object {
-                    Some((object, count)) => {
+                    Some((object, shape)) => {
                         let _ = self.handled.insert(object);
-                        let body = self.place(*body, object, count);
+                        let body = self.place(*body, object, shape);
                         let body = self.stmt(body);
                         let _ = self.handled.remove(&object);
                         body
@@ -159,14 +174,14 @@ impl Reuse<'_> {
     }
 
     /// Inserts `reset object` where `object` dies on each path through
-    /// `stmt` (right after its last use), if a construct of `count` fields
+    /// `stmt` (right after its last use), if a construct of its `shape`
     /// can follow.
-    fn place(&mut self, stmt: Stmt, object: Var, count: usize) -> Stmt {
-        let (stmt, used) = self.place_used(stmt, object, count);
+    fn place(&mut self, stmt: Stmt, object: Var, shape: Shape) -> Stmt {
+        let (stmt, used) = self.place_used(stmt, object, shape);
         if used {
             stmt
         } else {
-            self.reset_here(stmt, object, count)
+            self.reset_here(stmt, object, shape)
         }
     }
 
@@ -174,20 +189,20 @@ impl Reuse<'_> {
     /// `object` on its paths, and whether it uses `object` at all. A
     /// statement that does not use it is returned unchanged: the reset goes
     /// before it, which the caller decides.
-    fn place_used(&mut self, stmt: Stmt, object: Var, count: usize) -> (Stmt, bool) {
-        with_stack(|| self.place_used_unguarded(stmt, object, count))
+    fn place_used(&mut self, stmt: Stmt, object: Var, shape: Shape) -> (Stmt, bool) {
+        with_stack(|| self.place_used_unguarded(stmt, object, shape))
     }
 
-    fn place_used_unguarded(&mut self, stmt: Stmt, object: Var, count: usize) -> (Stmt, bool) {
+    fn place_used_unguarded(&mut self, stmt: Stmt, object: Var, shape: Shape) -> (Stmt, bool) {
         match stmt {
             Stmt::Let { var, expr, body } => {
-                let (body, body_uses) = self.place_used(*body, object, count);
+                let (body, body_uses) = self.place_used(*body, object, shape);
                 let operands = Operands::of(&expr);
                 let expr_uses = operands.vars().contains(&object);
                 let consumes = matches!(operands, Operands::Consumed(_));
                 let body = if expr_uses && !body_uses && !consumes {
                     // Its last use on this path only reads it.
-                    self.reset_here(body, object, count)
+                    self.reset_here(body, object, shape)
                 } else {
                     body
                 };
@@ -206,13 +221,13 @@ impl Reuse<'_> {
             } => {
                 let cases: Vec<_> = cases
                     .into_iter()
-                    .map(|(key, case)| (key, self.place_used(case, object, count)))
+                    .map(|(key, case)| (key, self.place_used(case, object, shape)))
                     .collect();
-                let default = self.place_used(*default, object, count);
+                let default = self.place_used(*default, object, shape);
                 let used = value == object || default.1 || cases.iter().any(|(_, (_, used))| *used);
                 let mut finish = |(branch, branch_uses): (Stmt, bool)| {
                     if used && !branch_uses {
-                        self.reset_here(branch, object, count)
+                        self.reset_here(branch, object, shape)
                     } else {
                         branch
                     }
@@ -235,12 +250,12 @@ impl Reuse<'_> {
                 then,
                 otherwise,
             } => {
-                let then = self.place_used(*then, object, count);
-                let otherwise = self.place_used(*otherwise, object, count);
+                let then = self.place_used(*then, object, shape);
+                let otherwise = self.place_used(*otherwise, object, shape);
                 let used = condition == object || then.1 || otherwise.1;
                 let mut finish = |(branch, branch_uses): (Stmt, bool)| {
                     if used && !branch_uses {
-                        self.reset_here(branch, object, count)
+                        self.reset_here(branch, object, shape)
                     } else {
                         branch
                     }
@@ -270,7 +285,7 @@ impl Reuse<'_> {
                     };
                     return (stmt, true);
                 }
-                let (rest, used) = self.place_used(*rest, object, count);
+                let (rest, used) = self.place_used(*rest, object, shape);
                 let stmt = Stmt::Join {
                     id,
                     params,
@@ -308,14 +323,14 @@ impl Reuse<'_> {
     }
 
     /// `let w = reset object` before `stmt`, with the first construct of
-    /// `count` fields on each path through `stmt` reusing `w`, if there is
+    /// `shape` on each path through `stmt` reusing `w`, if there is
     /// one.
-    fn reset_here(&mut self, stmt: Stmt, object: Var, count: usize) -> Stmt {
-        if !constructs(&stmt, count) {
+    fn reset_here(&mut self, stmt: Stmt, object: Var, shape: Shape) -> Stmt {
+        if !constructs(&stmt, shape) {
             return stmt;
         }
         let token = self.new_token();
-        let body = reuse_in(stmt, token, count);
+        let body = reuse_in(stmt, token, shape);
         Stmt::Let {
             var: token,
             expr: Expr::Reset {
@@ -381,30 +396,31 @@ impl Reuse<'_> {
     }
 }
 
-/// Whether a construct of `count` fields comes first on some path through
+/// Whether a construct of `shape` comes first on some path through
 /// `stmt` (not entering join point bodies).
-fn constructs(stmt: &Stmt, count: usize) -> bool {
-    with_stack(|| constructs_unguarded(stmt, count))
+fn constructs(stmt: &Stmt, shape: Shape) -> bool {
+    with_stack(|| constructs_unguarded(stmt, shape))
 }
 
-fn constructs_unguarded(mut stmt: &Stmt, count: usize) -> bool {
+fn constructs_unguarded(mut stmt: &Stmt, shape: Shape) -> bool {
     loop {
         match stmt {
             Stmt::Let { expr, body, .. } => {
-                if let Expr::Construct { fields, .. } = expr
-                    && fields.len() == count
+                if let Expr::Construct { fields, raw, .. } = expr
+                    && fields.len() == shape.count
+                    && *raw == shape.raw
                 {
                     return true;
                 }
                 stmt = body;
             }
             Stmt::Switch { cases, default, .. } => {
-                return cases.iter().any(|(_, case)| constructs(case, count))
-                    || constructs(default, count);
+                return cases.iter().any(|(_, case)| constructs(case, shape))
+                    || constructs(default, shape);
             }
             Stmt::If {
                 then, otherwise, ..
-            } => return constructs(then, count) || constructs(otherwise, count),
+            } => return constructs(then, shape) || constructs(otherwise, shape),
             Stmt::Join { rest, .. } => stmt = rest,
             Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => stmt = body,
             Stmt::Return(_) | Stmt::Jump { .. } | Stmt::Panic { .. } => return false,
@@ -412,27 +428,32 @@ fn constructs_unguarded(mut stmt: &Stmt, count: usize) -> bool {
     }
 }
 
-/// Turns the first construct of `count` fields on each path through `stmt`
+/// Turns the first construct of `shape` on each path through `stmt`
 /// (not entering join point bodies) into a reuse of `token`.
-fn reuse_in(stmt: Stmt, token: Var, count: usize) -> Stmt {
-    with_stack(|| reuse_in_unguarded(stmt, token, count))
+fn reuse_in(stmt: Stmt, token: Var, shape: Shape) -> Stmt {
+    with_stack(|| reuse_in_unguarded(stmt, token, shape))
 }
 
-fn reuse_in_unguarded(stmt: Stmt, token: Var, count: usize) -> Stmt {
+fn reuse_in_unguarded(stmt: Stmt, token: Var, shape: Shape) -> Stmt {
     match stmt {
         Stmt::Let {
             var,
-            expr: Expr::Construct { tag, fields },
+            expr: Expr::Construct { tag, fields, raw },
             body,
-        } if fields.len() == count => Stmt::Let {
+        } if fields.len() == shape.count && raw == shape.raw => Stmt::Let {
             var,
-            expr: Expr::Reuse { token, tag, fields },
+            expr: Expr::Reuse {
+                token,
+                tag,
+                fields,
+                raw,
+            },
             body,
         },
         Stmt::Let { var, expr, body } => Stmt::Let {
             var,
             expr,
-            body: Box::new(reuse_in(*body, token, count)),
+            body: Box::new(reuse_in(*body, token, shape)),
         },
         Stmt::Switch {
             value,
@@ -444,9 +465,9 @@ fn reuse_in_unguarded(stmt: Stmt, token: Var, count: usize) -> Stmt {
             on,
             cases: cases
                 .into_iter()
-                .map(|(key, case)| (key, reuse_in(case, token, count)))
+                .map(|(key, case)| (key, reuse_in(case, token, shape)))
                 .collect(),
-            default: Box::new(reuse_in(*default, token, count)),
+            default: Box::new(reuse_in(*default, token, shape)),
         },
         Stmt::If {
             condition,
@@ -454,8 +475,8 @@ fn reuse_in_unguarded(stmt: Stmt, token: Var, count: usize) -> Stmt {
             otherwise,
         } => Stmt::If {
             condition,
-            then: Box::new(reuse_in(*then, token, count)),
-            otherwise: Box::new(reuse_in(*otherwise, token, count)),
+            then: Box::new(reuse_in(*then, token, shape)),
+            otherwise: Box::new(reuse_in(*otherwise, token, shape)),
         },
         Stmt::Join {
             id,
@@ -466,15 +487,15 @@ fn reuse_in_unguarded(stmt: Stmt, token: Var, count: usize) -> Stmt {
             id,
             params,
             body,
-            rest: Box::new(reuse_in(*rest, token, count)),
+            rest: Box::new(reuse_in(*rest, token, shape)),
         },
         Stmt::Dup { var, body } => Stmt::Dup {
             var,
-            body: Box::new(reuse_in(*body, token, count)),
+            body: Box::new(reuse_in(*body, token, shape)),
         },
         Stmt::Drop { var, body } => Stmt::Drop {
             var,
-            body: Box::new(reuse_in(*body, token, count)),
+            body: Box::new(reuse_in(*body, token, shape)),
         },
         Stmt::Return(_) | Stmt::Jump { .. } | Stmt::Panic { .. } => stmt,
     }

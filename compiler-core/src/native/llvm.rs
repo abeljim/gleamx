@@ -56,6 +56,18 @@ pub(crate) const KIND_FLOAT: u64 = 2;
 pub(crate) const KIND_STRING: u64 = 3;
 pub(crate) const KIND_BITS: u64 = 4;
 pub(crate) const KIND_INT: u64 = 5;
+/// `FIELDS` with raw doubles: the fields, then the mask of the raw ones.
+pub(crate) const KIND_RAW_FIELDS: u64 = 7;
+
+/// The kind of a constructed object with the raw field mask `raw`, and its
+/// size in bytes: the header, the fields, and the mask when `raw` is not 0.
+pub(crate) fn fields_object(raw: u64, count: usize) -> (u64, u64) {
+    if raw == 0 {
+        (KIND_FIELDS, 8 + 8 * count as u64)
+    } else {
+        (KIND_RAW_FIELDS, 16 + 8 * count as u64)
+    }
+}
 
 /// The header of an object, as the little-endian `i64` it is stored as.
 pub(crate) fn header_word(rc: u32, tag: u32, kind: u64, count: usize) -> u64 {
@@ -824,11 +836,24 @@ impl<'m> State<'m> {
             nir::ConstantValue::Float(x) => self.float(b, *x),
             nir::ConstantValue::String(text) => self.string(b, text),
             nir::ConstantValue::Nullary { tag } => b.int_const(Type::I64, immediate(*tag)),
-            nir::ConstantValue::Object { tag, fields } => {
-                let header = header_word(0, *tag, KIND_FIELDS, fields.len());
+            nir::ConstantValue::Object { tag, fields, raw } => {
+                let (kind, _) = fields_object(*raw, fields.len());
+                let header = header_word(0, *tag, kind, fields.len());
                 let mut words = vec![b.int_const(Type::I64, header)];
-                for field in fields {
-                    words.push(self.constant_value(b, field));
+                for (index, field) in fields.iter().enumerate() {
+                    let word = match field {
+                        nir::ConstantValue::Float(x) if nir::is_raw(*raw, index as u32) => {
+                            b.int_const(Type::I64, x.to_bits())
+                        }
+                        _ if nir::is_raw(*raw, index as u32) => {
+                            panic!("raw field {index} of a constant is not a Float")
+                        }
+                        _ => self.constant_value(b, field),
+                    };
+                    words.push(word);
+                }
+                if *raw != 0 {
+                    words.push(b.int_const(Type::I64, *raw));
                 }
                 let ty = b.array_type(words.len() as u64, Type::I64);
                 let init = b.array_const(ty, &words);

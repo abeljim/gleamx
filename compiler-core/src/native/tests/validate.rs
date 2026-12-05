@@ -190,6 +190,7 @@ fn "t.f"(v0:x!) {
     *expr = crate::native::nir::Expr::Construct {
         tag: 0,
         fields: vec![],
+        raw: 0,
     };
     assert_eq!(
         validate::module(&module, Phase::BeforeRc),
@@ -453,6 +454,37 @@ fn "t.f"(v0:x%, v1:boxed*) {
             "t.f: condition v0 is not a word",
             "t.f: argument to j0 v1 is not an unboxed Float",
             "t.f: returns v1 but also returns unboxed Floats",
+        ],
+    );
+}
+
+#[test]
+fn raw_fields_are_unboxed_floats() {
+    // A raw field holds an unboxed `Float`: constructed from one, read into
+    // one, and only for fields within the object.
+    assert_errors(
+        r#"
+module t
+const "t.c" = #0 raw[0](1, 2.5)
+const "t.d" = #0 raw[2](1.5, 2.5)
+fn "t.f"(v0:x%, v1:boxed*) {
+  let v2* = #0 raw[0](v1, v0)
+  let v3* = v2.0 (fields/2 raw[0])
+  let v4% = v2.1 (fields/2 raw[0])
+  let v5* = #0 raw[3](v1, v1)
+  let v6* = v2.0 (fields/1 raw[1])
+  return v6
+}
+"#,
+        Phase::BeforeRc,
+        &[
+            "constant t.c: raw field 0 is not a Float",
+            "constant t.d: raw fields 0x4 beyond 2 fields",
+            "t.f: construct with raw fields 0x8 beyond its 2 fields",
+            "t.f: field 0 of v2 with raw fields 0x2 beyond its 1 fields",
+            "t.f: field v1 is not an unboxed Float",
+            "t.f: field v0 is not a word",
+            "t.f: result v3 is not an unboxed Float",
         ],
     );
 }

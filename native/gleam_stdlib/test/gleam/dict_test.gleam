@@ -11,6 +11,25 @@ pub fn from_list_size_test() {
     == 2
 }
 
+/// On native, `Float` fields are unboxed in the record (a RAW_FIELDS object).
+pub type Point {
+  Point(x: Float, label: String, y: Float)
+}
+
+pub fn record_with_float_fields_keys_test() {
+  let d =
+    dict.from_list([
+      #(Point(1.5, "a", 0.25), 1),
+      #(Point(1.5, "b", 0.25), 2),
+      #(Point(1.5, "a", 0.25), 3),
+    ])
+  assert dict.size(d) == 2
+  assert dict.get(d, Point(1.5, "a", 0.25)) == Ok(3)
+  assert dict.get(d, Point(1.5, "a", 0.5)) == Error(Nil)
+  assert d
+    == dict.from_list([#(Point(1.5, "b", 0.25), 2), #(Point(1.5, "a", 0.25), 3)])
+}
+
 pub fn from_list_duplicate_key_test() {
   assert dict.from_list([#(1, 0), #(1, 1)]) == dict.from_list([#(1, 1)])
 }

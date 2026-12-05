@@ -461,6 +461,133 @@ fn dicts_compiled() {
     );
 }
 
+/// Records with fields declared `Float`, which hold the doubles themselves
+/// (`RAW_FIELDS` objects): printed in declared field order whether the type
+/// is known or not, and generic fields instantiated at `Float` (boxed).
+const RAW_FIELDS: &str = r#"import gleam/string
+
+pub type Particle {
+  Particle(x: Float, name: String, mass: Float)
+}
+
+pub type Box(a) {
+  Box(value: a)
+}
+
+pub type Shape {
+  Circle(r: Float)
+  Ring(r: Float, inner: Float, label: String)
+}
+
+@external(native, "./inspect_ffi.c", "inspect_ffi_untyped")
+fn untyped(value: a) -> String
+
+fn generic(x: a) -> a {
+  echo x
+}
+
+pub fn main() {
+  let p = Particle(1.5, "p", 3.0)
+  echo p
+  echo [Circle(1.0), Ring(2.5, 1.0e20, "r")]
+  echo Box(2.5)
+  echo Box(p)
+  echo #(p, 0.5)
+  echo string.inspect(Particle(..p, x: 0.1))
+  echo untyped(p)
+  let _ = generic(p)
+  let _ = generic(Ring(0.1, 0.2, "x"))
+}
+"#;
+
+const RAW_FIELDS_ECHOES: &[(u32, Option<&str>, &str)] = &[
+    (25, None, "Particle(1.5, \"p\", 3.0)"),
+    (26, None, "[Circle(1.0), Ring(2.5, 1.0e20, \"r\")]"),
+    (27, None, "Box(2.5)"),
+    (28, None, "Box(Particle(1.5, \"p\", 3.0))"),
+    (29, None, "#(Particle(1.5, \"p\", 3.0), 0.5)"),
+    (30, None, "\"Particle(0.1, \\\"p\\\", 3.0)\""),
+    // Untyped, a record of tag 0 is shown as a tuple.
+    (31, None, "\"#(1.5, \\\"p\\\", 3.0)\""),
+    (20, None, "#(1.5, \"p\", 3.0)"),
+    (20, None, "//native(#1(0.1, 0.2, \"x\"))"),
+];
+
+#[test]
+fn raw_float_fields_interpreted() {
+    let modules = compile_modules(&[("gleam/string", STRING), ("my/raw", RAW_FIELDS)]);
+    assert_eq!(
+        interpret(&modules, "my/raw"),
+        Ok(echoes("my/raw", RAW_FIELDS_ECHOES))
+    );
+}
+
+#[test]
+fn raw_float_fields_compiled() {
+    let modules = compile_modules(&[("gleam/string", STRING), ("my/raw", RAW_FIELDS)]);
+    check_compiled(
+        "inspect-raw-fields",
+        &modules,
+        "my/raw",
+        &echoes("my/raw", RAW_FIELDS_ECHOES),
+    );
+}
+
+/// Records with raw `Float` fields as dict keys: hashed, compared and
+/// ordered by their fields (Floats numerically), like on Erlang.
+const RAW_FIELD_DICTS: &str = r#"import gleam/dict
+
+pub type Particle {
+  Particle(x: Float, name: String, mass: Float)
+}
+
+pub type Pair(a) {
+  Pair(a, Float)
+}
+
+pub fn main() {
+  echo dict.from_list([
+    #(Particle(2.5, "a", 1.0), 1),
+    #(Particle(0.5, "b", 1.0), 2),
+    #(Particle(0.5, "a", 1.0), 3),
+    #(Particle(-1.0, "z", 1.0), 4),
+    #(Particle(0.5, "b", 1.0), 5),
+  ])
+  echo dict.from_list([#(Pair("x", 1.5), Nil), #(Pair("x", 1.25), Nil)])
+  echo dict.from_list([#(Particle(1.0, "p", 2.0), 1), #(Particle(1.0, "q", 2.0), 2)])
+    == dict.from_list([#(Particle(1.0, "q", 2.0), 2), #(Particle(1.0, "p", 2.0), 1)])
+  echo dict.from_list([#(Particle(1.0, "p", 2.0), 1)])
+    == dict.from_list([#(Particle(1.0, "p", 2.5), 1)])
+}
+"#;
+
+const RAW_FIELD_DICT_ECHOES: &[(u32, Option<&str>, &str)] = &[
+    (
+        12,
+        None,
+        "dict.from_list([#(Particle(-1.0, \"z\", 1.0), 4), #(Particle(0.5, \"a\", 1.0), 3), \
+         #(Particle(0.5, \"b\", 1.0), 5), #(Particle(2.5, \"a\", 1.0), 1)])",
+    ),
+    (
+        19,
+        None,
+        "dict.from_list([#(Pair(\"x\", 1.25), Nil), #(Pair(\"x\", 1.5), Nil)])",
+    ),
+    (20, None, "True"),
+    (22, None, "False"),
+];
+
+#[test]
+fn raw_float_field_dicts_compiled() {
+    let modules = compile_modules(&[("gleam/dict", DICT), ("my/raw_dicts", RAW_FIELD_DICTS)]);
+    check_compiled(
+        "inspect-raw-field-dicts",
+        &modules,
+        "my/raw_dicts",
+        &echoes("my/raw_dicts", RAW_FIELD_DICT_ECHOES),
+    );
+}
+
 /// Bit arrays made in C (bit array expressions are not supported yet).
 const BITS: &str = r#"@external(native, "./inspect_ffi.c", "inspect_ffi_bits")
 fn bits(bytes: List(Int), bit_length: Int) -> BitArray

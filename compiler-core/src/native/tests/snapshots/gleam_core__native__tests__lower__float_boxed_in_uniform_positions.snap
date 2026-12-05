@@ -31,30 +31,29 @@ private fn "my/mod.identity"(v0:x) {
 }
 
 fn "my/mod.main"(v0:p*, v1:f%) {
-  let v2% = v0:p*.0 (fields/2)
+  let v2% = v0:p*.0 (fields/2 raw[0, 1])
   let v3:sum% = float_add(v2%, v1:f%)
   let v4% = 2.0
-  let v5* = float_box(v3:sum%)
-  let v6* = 2.0
-  let v7:q* = #0(v5*, v6*)
-  let v8! = #0
-  let v9* = float_box(v1:f%)
-  let v10* = #1(v9*, v8!)
-  let v11:list* = #1(v5*, v10*)
-  let v12* = call "my/mod.identity"(v5*)
-  let v13:back% = float_unbox(v12*)
-  switch tag v11:list* {
+  let v5:q* = #0 raw[0, 1](v3:sum%, v4%)
+  let v6! = #0
+  let v7* = float_box(v1:f%)
+  let v8* = #1(v7*, v6!)
+  let v9* = float_box(v3:sum%)
+  let v10:list* = #1(v9*, v8*)
+  let v11* = call "my/mod.identity"(v9*)
+  let v12:back% = float_unbox(v11*)
+  switch tag v10:list* {
     0 ->
       let_assert in main line 13
     _ ->
-      let v14:first% = v11:list*.0 (fields/2)
-      let v15* = inspect(v12*) as Float
-      let v16* = "\u{1b}[90msrc/my/mod.gleam:14\u{1b}[39m"
-      let v17! = echo(v16*, v15*)
-      let v18% = v7:q*.1 (fields/2)
-      let v19% = float_add(v14:first%, v18%)
-      let v20% = float_add(v19%, v13:back%)
-      return v20%
+      let v13:first% = v10:list*.0 (fields/2)
+      let v14* = inspect(v11*) as Float
+      let v15* = "\u{1b}[90msrc/my/mod.gleam:14\u{1b}[39m"
+      let v16! = echo(v15*, v14*)
+      let v17% = v5:q*.1 (fields/2 raw[0, 1])
+      let v18% = float_add(v13:first%, v17%)
+      let v19% = float_add(v18%, v12:back%)
+      return v19%
   }
 }
 

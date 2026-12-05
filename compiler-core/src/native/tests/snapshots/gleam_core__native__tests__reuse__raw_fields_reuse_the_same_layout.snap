@@ -1,0 +1,74 @@
+---
+source: compiler-core/src/native/tests/reuse.rs
+expression: "\nmodule t\n\nfn \"t.step\"(v0:p*) {\n  let v1:x% = v0.0 (fields/3 raw[0, 2])\n  let v2:name* = v0.1 (fields/3 raw[0, 2])\n  let v3:mass% = v0.2 (fields/3 raw[0, 2])\n  let v4% = 0.5\n  let v5% = float_add(v1, v4)\n  let v6* = #0 raw[0, 2](v5, v2, v3)\n  return v6\n}\n\nfn \"t.main\"() {\n  let v0% = 1.0\n  let v1* = \"p\"\n  let v2% = 2.0\n  let v3* = #0 raw[0, 2](v0, v1, v2)\n  let v4* = call \"t.step\"(v3)\n  let v5* = call \"t.step\"(v4)\n  return v5\n}\n"
+snapshot_kind: text
+---
+----- BEFORE
+module t
+
+fn "t.step"(v0:p*) {
+  let v1:x% = v0.0 (fields/3 raw[0, 2])
+  let v2:name* = v0.1 (fields/3 raw[0, 2])
+  let v3:mass% = v0.2 (fields/3 raw[0, 2])
+  let v4% = 0.5
+  let v5% = float_add(v1, v4)
+  let v6* = #0 raw[0, 2](v5, v2, v3)
+  return v6
+}
+
+fn "t.main"() {
+  let v0% = 1.0
+  let v1* = "p"
+  let v2% = 2.0
+  let v3* = #0 raw[0, 2](v0, v1, v2)
+  let v4* = call "t.step"(v3)
+  let v5* = call "t.step"(v4)
+  return v5
+}
+----- AFTER REUSE
+module t
+
+fn "t.step"(v0:p*) {
+  let v1:x% = v0:p*.0 (fields/3 raw[0, 2])
+  let v2:name* = v0:p*.1 (fields/3 raw[0, 2])
+  let v3:mass% = v0:p*.2 (fields/3 raw[0, 2])
+  let v7 = reset v0:p*
+  let v4% = 0.5
+  let v5% = float_add(v1:x%, v4%)
+  let v6* = #0@v7 raw[0, 2](v5%, v2:name*, v3:mass%)
+  return v6*
+}
+
+fn "t.main"() {
+  let v0% = 1.0
+  let v1* = "p"
+  let v2% = 2.0
+  let v3* = #0 raw[0, 2](v0%, v1*, v2%)
+  let v4* = call "t.step"(v3*)
+  let v5* = call "t.step"(v4*)
+  return v5*
+}
+
+----- AFTER RC
+module t
+
+fn "t.step"(v0:p*) {
+  let v1:x% = v0:p*.0 (fields/3 raw[0, 2])
+  let v2:name* = v0:p*.1 (fields/3 raw[0, 2])
+  let v3:mass% = v0:p*.2 (fields/3 raw[0, 2])
+  let v7 = reset v0:p* keep(1 v2:name*)
+  let v4% = 0.5
+  let v5% = float_add(v1:x%, v4%)
+  let v6* = #0@v7 raw[0, 2](v5%, v2:name*, v3:mass%)
+  return v6*
+}
+
+fn "t.main"() {
+  let v0% = 1.0
+  let v1* = "p"
+  let v2% = 2.0
+  let v3* = #0 raw[0, 2](v0%, v1*, v2%)
+  let v4* = call "t.step"(v3*)
+  let v5* = call "t.step"(v4*)
+  return v5*
+}

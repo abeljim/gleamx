@@ -3,8 +3,9 @@
  *
  * It keeps SLOTS owned values and replaces random ones with new objects of
  * every kind and of sizes on both sides of the small-object limit: Floats,
- * Strings, bit arrays and their slices, Ints, records, closures, lists and
- * dicts, sharing parts of the other slots' values. Each slot's deep hash
+ * Strings, bit arrays and their slices, Ints, records (with and without raw
+ * Float fields), closures, lists and dicts, sharing parts of the other
+ * slots' values. Each slot's deep hash
  * (`gleam_rt_hash`) is recorded when it is made and checked when it is
  * dropped, and all of them now and then, so two live objects sharing memory
  * are noticed even where AddressSanitizer cannot see (inside the
@@ -123,11 +124,20 @@ static gleam_value make_int(void) {
 }
 
 static gleam_value make_fields(void) {
-  /* Mostly small (1 to 6 fields), sometimes up to 40 (328 bytes). */
-  uint8_t count = (uint8_t)(below(4) == 0 ? 1 + below(40) : 1 + below(6));
-  gleam_value object = gleam_object_new((uint16_t)below(4), count);
+  /* Mostly small (1 to 6 fields), sometimes up to 40 (328 bytes), or 70
+   * with raw fields only among the first 64. A third are RAW_FIELDS. */
+  uint8_t count = (uint8_t)(below(4) == 0 ? 1 + below(below(8) == 0 ? 70 : 40) : 1 + below(6));
+  uint64_t raw = 0;
+  if (below(3) == 0) {
+    raw = random_next() & (count >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << count) - 1);
+  }
+  gleam_value object = gleam_record_new((uint16_t)below(4), count, raw);
   for (uint8_t i = 0; i < count; i++) {
-    gleam_set_field(object, i, some_field());
+    if (gleam_field_is_raw(object, i)) {
+      gleam_set_raw_field(object, i, (double)(int64_t)random_next() / 7.0);
+    } else {
+      gleam_set_field(object, i, some_field());
+    }
   }
   return object;
 }

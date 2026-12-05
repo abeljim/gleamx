@@ -179,10 +179,13 @@ pub enum ConstantValue {
     Nullary {
         tag: u32,
     },
-    /// A `FIELDS` object: a constructor with fields, a tuple or a list cell.
+    /// A `FIELDS` object: a constructor with fields, a tuple or a list cell;
+    /// a `RAW_FIELDS` object when `raw` is not 0 (see [`ObjectLayout`]),
+    /// whose raw fields are [`ConstantValue::Float`]s.
     Object {
         tag: u32,
         fields: Vec<ConstantValue>,
+        raw: u64,
     },
     /// A top-level Gleam function used as a value.
     FunctionRef {
@@ -343,10 +346,38 @@ impl PanicKind {
 /// does not change the field's offset (see the design document).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectLayout {
-    /// A `FIELDS` object with this many fields.
-    Fields(u32),
+    /// A `FIELDS` object with `count` fields, or a `RAW_FIELDS` object when
+    /// `raw` is not 0: field `i` is a raw double (an unboxed `Float`, not a
+    /// word) when bit `i` of `raw` is set. Exactly the fields whose declared
+    /// type in their constructor is `Float` are raw, if their index is below
+    /// [`MAX_RAW_FIELDS`] (see "Float boxing" in the design document).
+    Fields { count: u32, raw: u64 },
     /// A `CLOSURE` object with this many captured values.
     Closure(u32),
+}
+
+impl ObjectLayout {
+    /// A `FIELDS` object without raw fields.
+    pub fn fields(count: u32) -> Self {
+        ObjectLayout::Fields { count, raw: 0 }
+    }
+
+    /// Whether field `index` is a raw double.
+    pub fn is_raw(self, index: u32) -> bool {
+        match self {
+            ObjectLayout::Fields { raw, .. } => is_raw(raw, index),
+            ObjectLayout::Closure(_) => false,
+        }
+    }
+}
+
+/// Only fields of index below this can be raw doubles: the mask of an
+/// object's raw fields is one word.
+pub const MAX_RAW_FIELDS: u32 = 64;
+
+/// Whether bit `index` of the raw field mask `raw` is set.
+pub fn is_raw(raw: u64, index: u32) -> bool {
+    index < MAX_RAW_FIELDS && (raw >> index) & 1 == 1
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -377,7 +408,13 @@ pub enum Expr {
     /// A primitive operation. Arguments are borrowed, the result is owned.
     Prim { op: PrimOp, args: Vec<Var> },
     /// Allocate a `FIELDS` object. Fields are owned (moved in); at least one.
-    Construct { tag: u32, fields: Vec<Var> },
+    /// When `raw` is not 0 it is a `RAW_FIELDS` object, whose fields with
+    /// their bit set in `raw` are unboxed `Float`s (see [`ObjectLayout`]).
+    Construct {
+        tag: u32,
+        fields: Vec<Var>,
+        raw: u64,
+    },
     /// Allocate a closure for the anonymous function `code`. Captures are
     /// owned.
     MakeClosure { code: Symbol, captures: Vec<Var> },
@@ -395,16 +432,20 @@ pub enum Expr {
     /// object each of them is dupped. They own a reference afterwards.
     Reset { object: Var, kept: Vec<(u32, Var)> },
     /// [`Expr::Construct`] in the memory of `token` (owned), a token from
-    /// [`Expr::Reset`], when it holds an object with as many fields, else in
-    /// newly allocated memory (freeing the token's).
+    /// [`Expr::Reset`], when it holds an object of the same size (the same
+    /// kind and field count), else in newly allocated memory (freeing the
+    /// token's).
     Reuse {
         token: Var,
         tag: u32,
         fields: Vec<Var>,
+        raw: u64,
     },
     /// Read field `index` of `object` (borrowed). The result is borrowed
-    /// from `object`: `rc` dups it. Read into a [`Repr::Float`] variable, the
-    /// field is a boxed `Float` and the result is its unboxed double.
+    /// from `object`: `rc` dups it. A raw field (see [`ObjectLayout`]) is
+    /// read into a [`Repr::Float`] variable as it is; any other field read
+    /// into a [`Repr::Float`] variable is a boxed `Float`, and the result is
+    /// its unboxed double.
     Field {
         object: Var,
         index: u32,
@@ -769,8 +810,8 @@ impl fmt::Display for DisplayConstant<'_> {
             ConstantValue::Float(x) => write!(f, "{x:?}"),
             ConstantValue::String(s) => write!(f, "{s:?}"),
             ConstantValue::Nullary { tag } => write!(f, "#{tag}"),
-            ConstantValue::Object { tag, fields } => {
-                write!(f, "#{tag}(")?;
+            ConstantValue::Object { tag, fields, raw } => {
+                write!(f, "#{tag}{}(", DisplayRaw(*raw))?;
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
@@ -783,6 +824,26 @@ impl fmt::Display for DisplayConstant<'_> {
             ConstantValue::ConstantRef(symbol) => write!(f, "const \"{symbol}\""),
             ConstantValue::BitArray { bytes, size } => write_bits(f, bytes, *size),
         }
+    }
+}
+
+/// ` raw[0, 2]`: the raw fields of an object; nothing when it has none.
+struct DisplayRaw(u64);
+
+impl fmt::Display for DisplayRaw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == 0 {
+            return Ok(());
+        }
+        f.write_str(" raw[")?;
+        let indexes = (0..MAX_RAW_FIELDS).filter(|index| is_raw(self.0, *index));
+        for (i, index) in indexes.enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{index}")?;
+        }
+        f.write_str("]")
     }
 }
 
@@ -1015,7 +1076,12 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
             write!(out, "call_external \"{symbol}\"({})", vars(function, args))
         }
         Expr::Prim { op, args } => write!(out, "{}({})", op.name(), vars(function, args)),
-        Expr::Construct { tag, fields } => write!(out, "#{tag}({})", vars(function, fields)),
+        Expr::Construct { tag, fields, raw } => write!(
+            out,
+            "#{tag}{}({})",
+            DisplayRaw(*raw),
+            vars(function, fields)
+        ),
         Expr::MakeClosure { code, captures } => {
             write!(out, "closure \"{code}\"[{}]", vars(function, captures))
         }
@@ -1030,10 +1096,16 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
             }
             Ok(())
         }
-        Expr::Reuse { token, tag, fields } => write!(
+        Expr::Reuse {
+            token,
+            tag,
+            fields,
+            raw,
+        } => write!(
             out,
-            "#{tag}@{}({})",
+            "#{tag}@{}{}({})",
             DisplayVar(function, *token),
+            DisplayRaw(*raw),
             vars(function, fields)
         ),
         Expr::Field {
@@ -1042,7 +1114,9 @@ fn print_expr(function: &Function, expr: &Expr, out: &mut String) -> fmt::Result
             layout,
         } => {
             let layout = match layout {
-                ObjectLayout::Fields(n) => format!("fields/{n}"),
+                ObjectLayout::Fields { count, raw } => {
+                    format!("fields/{count}{}", DisplayRaw(*raw))
+                }
                 ObjectLayout::Closure(n) => format!("closure/{n}"),
             };
             write!(out, "{}.{index} ({layout})", DisplayVar(function, *object))

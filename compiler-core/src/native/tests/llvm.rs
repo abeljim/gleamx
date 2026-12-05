@@ -195,6 +195,7 @@ impl F {
             Expr::Construct {
                 tag,
                 fields: fields.to_vec(),
+                raw: 0,
             },
         )
     }
@@ -205,7 +206,7 @@ impl F {
             Expr::Field {
                 object,
                 index,
-                layout: ObjectLayout::Fields(count),
+                layout: ObjectLayout::fields(count),
             },
         )
     }
@@ -856,6 +857,7 @@ fn bigint_constants_and_equality() {
             ConstantValue::Object {
                 tag: 0,
                 fields: vec![ConstantValue::BigInt(big.clone()), ConstantValue::Int(1)],
+                raw: 0,
             },
         ),
     ];
@@ -1555,9 +1557,11 @@ fn constants_across_modules() {
                     ConstantValue::Object {
                         tag: 1,
                         fields: vec![ConstantValue::Int(3), ConstantValue::Nullary { tag: 0 }],
+                        raw: 0,
                     },
                     ConstantValue::ConstantRef("consts_lib.greeting".into()),
                 ],
+                raw: 0,
             },
         ),
         Constant {
@@ -1599,6 +1603,7 @@ fn constants_across_modules() {
                         ConstantValue::ConstantRef("consts.base".into()),
                         ConstantValue::ConstantRef("consts.base".into()),
                     ],
+                    raw: 0,
                 },
             )
         },

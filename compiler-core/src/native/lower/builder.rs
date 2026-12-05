@@ -41,7 +41,8 @@ pub enum FloatWord {
     Literal(f64),
     /// The variable holding the boxed `Float` it was unboxed from.
     Var(Var),
-    /// The field it was read from, which can be read again as a word.
+    /// The field it was read from (not a raw one), which can be read again
+    /// as a word.
     Field {
         object: Var,
         index: u32,

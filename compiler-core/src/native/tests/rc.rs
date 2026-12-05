@@ -1256,7 +1256,14 @@ mod random {
                             .collect();
                         let shapes = fields.iter().map(|var| self.shape(*var)).collect();
                         let tag = self.rng.below(3) as u32;
-                        return (Expr::Construct { tag, fields }, Shape::Object(shapes));
+                        return (
+                            Expr::Construct {
+                                tag,
+                                fields,
+                                raw: 0,
+                            },
+                            Shape::Object(shapes),
+                        );
                     }
                     3 if !objects.is_empty() => {
                         let object = self.rng.pick(&objects);
@@ -1267,7 +1274,7 @@ mod random {
                         let expr = Expr::Field {
                             object,
                             index: index as u32,
-                            layout: ObjectLayout::Fields(fields.len() as u32),
+                            layout: ObjectLayout::fields(fields.len() as u32),
                         };
                         return (expr, fields[index].clone());
                     }
@@ -1500,12 +1507,14 @@ fn "t.pair_via_closure"(v0:captured, v1:x) {
                 expr: Expr::Construct {
                     tag: 0,
                     fields: vec![a],
+                    raw: 0,
                 },
                 body: Box::new(Stmt::Let {
                     var: c,
                     expr: Expr::Construct {
                         tag: 1,
                         fields: vec![b, a],
+                        raw: 0,
                     },
                     body: Box::new(body),
                 }),

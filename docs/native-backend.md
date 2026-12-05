@@ -40,8 +40,8 @@ needed it is boxed in a `FLOAT` object; see [Float boxing](#float-boxing).
 | `Int` | fixnum `(n << 1) \| 1` for n in [-2^62, 2^62), else pointer to an `INT` object (see [Ints](#ints)) |
 | `UtfCodepoint` | fixnum of the code point |
 | constructor without fields (incl. `Nil`, `True`, `False`, `[]`, `#()`) | immediate `(tag << 1) \| 1` |
-| constructor with fields, tuple, `[x, ..y]` | pointer to a `FIELDS` object |
-| `Float` | unboxed: the double's bits; boxed (in fields, closures, generic code): pointer to a `FLOAT` object |
+| constructor with fields, tuple, `[x, ..y]` | pointer to a `FIELDS` object (`RAW_FIELDS` for a constructor with fields declared `Float`) |
+| `Float` | unboxed: the double's bits; in a field declared `Float`: the double itself; boxed (in other fields, closures, generic code): pointer to a `FLOAT` object |
 | `String` | pointer to a `STRING` object (UTF-8) |
 | `BitArray` | pointer to a `BITS` object |
 | function value | pointer to a `CLOSURE` object |
@@ -65,15 +65,16 @@ Every heap object starts with an 8-byte header:
 ```c
 typedef struct {
   uint32_t rc;      // reference count; 0 = immortal (static data)
-  uint16_t tag;     // constructor tag (FIELDS), bit offset (BITS), 0 otherwise
+  uint16_t tag;     // constructor tag (FIELDS, RAW_FIELDS), bit offset (BITS), 0 otherwise
   uint8_t kind;     // GLEAM_KIND_*
-  uint8_t count;    // number of value fields (FIELDS, CLOSURE, BITS), 0 otherwise
+  uint8_t count;    // number of fields (FIELDS, RAW_FIELDS, CLOSURE, BITS), 0 otherwise
 } gleam_header;
 ```
 
 | kind | layout after the header |
 | --- | --- |
 | `FIELDS` = 0 | `count` value words |
+| `RAW_FIELDS` = 7 | `count` fields, each a value word or a raw double, then the `uint64_t` mask of the raw ones; see [Float boxing](#float-boxing) |
 | `CLOSURE` = 1 | code pointer, then `count` captured value words |
 | `FLOAT` = 2 | `double` |
 | `STRING` = 3 | `uint64_t byte_length`, the bytes, a NUL byte (not counted) |
@@ -81,8 +82,8 @@ typedef struct {
 | `INT` = 5 | `uint64_t` limb count n, then n `uint64_t` limbs of the magnitude, least significant first; `tag` 1 when negative; see [Ints](#ints) |
 | `DICT` = 6 | a node of a `Dict`'s trie; see [Dicts](#dicts) |
 
-Fields start at offset 8: field `i` of a `FIELDS` object is at `8 + 8 * i`,
-and capture `i` of a closure at `16 + 8 * i`. An object has at most 255 value
+Fields start at offset 8: field `i` of a `FIELDS` or `RAW_FIELDS` object is
+at `8 + 8 * i`, and capture `i` of a closure at `16 + 8 * i`. An object has at most 255 value
 fields; a constructor, tuple or closure needing more is a compile error
 (`native::Error::Unsupported`) for now.
 
@@ -120,20 +121,23 @@ so a long list does not overflow the C stack.
 ### Reuse
 
 `native::reuse` (before `rc`) implements Perceus reuse: when an object read
-with `Field` (so a `FIELDS` object) dies on a path that then constructs an
-object with as many fields, `let w = reset x` goes right after `x`'s last use
-(a use that only reads it) and the first such construct on each path
-becomes `Reuse { token: w, .. }`. `reset` (`gleam_rt_reset`) drops a unique
-object's fields, overwriting them with `Nil`, and hands over its memory as
-the token; a shared object loses a reference and the token is `Nil`. `Reuse`
-writes the new object over the token's when it has as many fields (checked
-at run time: a `Field` layout is a lower bound for other modules' records),
-else frees it and allocates. Tokens are counted like any value, so an unused
+with `Field` (so a `FIELDS` or `RAW_FIELDS` object) dies on a path that then
+constructs an object of the same layout (as many fields, the same raw
+fields), `let w = reset x` goes right after `x`'s last use (a use that only
+reads it) and the first such construct on each path becomes
+`Reuse { token: w, .. }`. `reset` (`gleam_rt_reset`) drops a unique object's
+fields (not its raw ones), overwriting them with `Nil`, and hands over its
+memory as the token; a shared object loses a reference and the token is
+`Nil`. `Reuse` writes the new object (header, fields and mask) over the
+token's when it has the same kind and field count, so the same size
+(checked at run time: a `Field` layout is a lower bound for a field shared
+by variants of different layouts), else frees it and allocates. Tokens are counted like any value, so an unused
 one is dropped, freeing the memory. `list.map`, `list.reverse` or a tree
 insert on unique data thus rewrite cells in place.
 
 After `rc`, fields read from the object and dupped right away, then unused
-until the reset, are not dupped: the reset keeps them (`Reset { kept }`),
+until the reset, are not dupped (raw fields are never dupped, as they are not
+counted): the reset keeps them (`Reset { kept }`),
 handing them the field's reference when unique and dupping them when shared
 (Lean's `ExpandResetReuse`), so a unique reset changes no other counts.
 
@@ -187,7 +191,8 @@ cell or 2-field record 24, a 4-field record 40).
   `gleam_rt_live_objects` itself.
 - Freeing needs to know whether an object is small. It computes the
   object's size from its header and length fields (`object_size`): 8 + 8 *
-  count for `FIELDS`, 16 + 8 * count for `CLOSURE`, 16 for `FLOAT`, 16 +
+  count for `FIELDS`, 16 + 8 * count for `CLOSURE` and `RAW_FIELDS`, 16 for
+  `FLOAT`, 16 +
   length + 1 for `STRING`, 24 + ceil(bits / 8) for a `BITS` holding its
   bytes and 32 for a slice, 16 + 8 * limbs for `INT`, 24 + 8 * value words
   for `DICT`. So an object must be allocated with exactly that size (the
@@ -435,15 +440,19 @@ for arithmetic, for free). It is not reference counted. Float primitives
 segments) take and give unboxed `Float`s, so a loop over `Float`s allocates
 nothing.
 
-Some positions hold a uniform word whatever the value's type: there a
-`Float` is a `FLOAT` object (`header`, `double`), made by the primitive
-`float_box` (which allocates, rc 1) and read by `float_unbox`. Lowering
-boxes and unboxes (`Lowerer::coerce`) at these boundaries:
+A field whose *declared* type in its constructor is exactly `Float` holds
+the double itself (a *raw* field, see below). Other positions hold a
+uniform word whatever the value's type: there a `Float` is a `FLOAT` object
+(`header`, `double`), made by the primitive `float_box` (which allocates,
+rc 1) and read by `float_unbox`. Lowering boxes and unboxes
+(`Lowerer::coerce`) at these boundaries:
 
-- Object fields: constructor, tuple and list cell fields, and closure
-  captures hold boxed `Float`s. Reading a field at type `Float` reads the
-  double out of the box: an `Expr::Field` into a `Repr::Float` variable is
-  an unboxing read (no dup, no drop).
+- Other object fields: a field whose declared type is a type variable (even
+  when instantiated at `Float`, as in `Box(1.5)` or `Ok(1.5)`), tuple and
+  list cell fields, and closure captures hold boxed `Float`s. Reading such a
+  field at type `Float` reads the double out of the box: an `Expr::Field`
+  of a field that is not raw into a `Repr::Float` variable is an unboxing
+  read (no dup, no drop).
 - Generic code: a direct call to a Gleam function passes unboxed `Float`s
   exactly for the parameters whose *declared* (generalised) type is `Float`,
   and gets an unboxed result when the declared result is `Float`; the
@@ -464,16 +473,17 @@ boxes and unboxes (`Lowerer::coerce`) at these boundaries:
   C function directly.
 - `echo` and `string.inspect` inspect a boxed `Float`.
 - Module constants are words: a `Float` constant is inlined as a literal,
-  and a constant holding `Float`s holds static `FLOAT` objects.
+  and a constant holding `Float`s holds static `FLOAT` objects (or the
+  doubles themselves, in raw fields).
 - The entry module calls the `$boxed` wrapper of a `main` or test function
   returning a `Float`, as it drops a word.
 
 Boxing allocates only when no word holding the `Float` is at hand: a literal
-is a static object; a `Float` read from a field is boxed by reading the field
-again as a word (so `Body(..b, x: x)` and `Point(p.y, p.x)` copy the other
-fields' boxes); a `Float` unboxed from a word (an argument of a closure, a
-generic function's result) is boxed in that word; and a `Float` boxed once
-in a scope is not boxed again there.
+is a static object; a `Float` read from a boxed field is boxed by reading the
+field again as a word; a `Float` unboxed from a word (an argument of a
+closure, a generic function's result) is boxed in that word; and a `Float`
+boxed once in a scope is not boxed again there. A `Float` read from a raw
+field has no word: boxing it allocates.
 
 Tail calls stay tail calls when the caller and the callee return the same
 representation, which is the case for self-recursive `Float` functions (the
@@ -482,15 +492,73 @@ before it is returned (a closure returning a direct call's `Float`, a
 `Float` function returning a generic function's result) is not a tail call.
 
 The validator checks that unboxed `Float`s and words are not mixed up: what
-each primitive takes and gives, words in fields, closure and external calls,
-switches and conditions, jump arguments matching their parameters, calls to
-functions of the module matching their parameters, and one representation
-for all of a function's results. The interpreter keeps an unboxed `Float` as
-its bits too, and does not check it as a word.
+each primitive takes and gives, unboxed `Float`s in raw fields and words in
+the others, closure and external calls, switches and conditions, jump
+arguments matching their parameters, calls to functions of the module
+matching their parameters, and one representation for all of a function's
+results. The interpreter keeps an unboxed `Float` as its bits too, and does
+not check it as a word.
 
-Records still store boxed `Float`s: computing a new field allocates its box
-(n-body style code allocates a `FLOAT` per updated field). Unboxed fields
-would need objects to say which of their fields are not words.
+### Raw `Float` fields
+
+A constructor's field whose declared type is `Float`, among its first 64
+fields, is *raw*: it holds the double itself, not a word. So a record of
+`Float`s is one object (n-body's `Body`, with 7 `Float` fields, was 8
+objects: the record and 7 boxes), and reading, updating and matching its
+`Float`s neither boxes nor counts them. A field whose type is a type
+variable stays a word whatever it is instantiated with (generic code reads
+it without knowing the instantiation), and so do tuple and list cell
+fields and closure captures. A constructor's raw field mask is a function
+of its declaration alone, which every module computes the same way: from
+the type's constructors in this module or in the module interfaces of the
+build (which have every type's constructors, private and opaque ones
+included).
+
+A constructor with raw fields makes `RAW_FIELDS` objects:
+
+```text
+offset 0              header: tag, kind RAW_FIELDS (7), count = the number of fields
+offset 8 + 8 * i      field i: a word, or a raw double when bit i of the mask is set
+offset 8 + 8 * count  uint64_t mask: bit i set when field i is raw (never 0)
+```
+
+A constructor without raw fields keeps the `FIELDS` layout. Fields keep
+their declared order and offsets, and the mask goes after them rather than
+before: a field shared by variants (`shape.r`, read without knowing the
+variant) has the same declared type, so the same rawness, in every variant,
+and is at the same offset whether a variant has raw fields or not. So code
+reading a field only needs to know whether that field is raw, which the
+declaration says.
+
+In NIR, `ObjectLayout::Fields { count, raw }` (printed `fields/3 raw[0, 2]`)
+says which fields a `Field` reads are raw, and `Construct`, `Reuse` and
+constant `Object`s carry their constructor's mask (printed
+`#0 raw[0, 2](..)`). A raw field is constructed from an unboxed `Float`
+variable, and read into one as it is. Lowering computes masks from the
+declared types (`variant_raw`): constructors, record updates, patterns,
+record access and guards, constructor functions (whose wrapper, taking
+words like any closure, unboxes the raw fields' arguments), and constants
+(a raw field of a static object holds the double; a `Float` constant is
+always a literal).
+
+Runtime code that does not know the type reads the mask from the object:
+freeing, `gleam_rt_reset`, `==` (raw fields compare as doubles, like
+`FLOAT` objects: `0.0 == -0.0`), hashing (raw fields hashed like `FLOAT`s),
+`gleam_rt_compare` (raw fields ordered numerically), and untyped and typed
+inspection (a raw field prints as a `Float`, in declared order). A new kind
+rather than a flag on `FIELDS` means that code checking for `FIELDS`
+objects (list cells, tuples, Dynamic atoms) cannot mistake a raw double for
+a word. C externals read records with `gleam_is_fields`,
+`gleam_field_is_raw`, `gleam_raw_field` and `gleam_field_value` (any field
+as an owned word, boxing a raw one), and build them with `gleam_record_new`
+and `gleam_set_raw_field` (`gleam_rt.h`). `gleam/dynamic` treats a
+`RAW_FIELDS` object as a tuple, boxing its raw fields when decoding them.
+
+Measured on x86_64 (the executables of `native/bench/run.sh`, run in
+turn, best of 15), `nbody` (whose `Body` records are rebuilt at every
+interaction and move, besides the tuples, lists and `float.square_root`
+results it allocates) took 436 ms with boxed fields and takes 348 ms;
+`tree`, without `Float`s, is unchanged.
 
 ## String prefix patterns
 
@@ -550,7 +618,8 @@ the use site, however deeply generic types nest. The interpreter
 When the type is `Unknown` (inside a generic function), or the value does not
 fit its descriptor, the value is printed from its word alone: an immediate or
 an `INT` object as an Int, a `FIELDS` object as a list if it is a chain of list cells, else as a
-tuple when its tag is 0, else `//native(#tag(fields))`; a closure as
+tuple when its tag is 0, else `//native(#tag(fields))` (so is a `RAW_FIELDS`
+object, its raw fields printed as Floats); a closure as
 `//fn(...) { ... }` (closures do not record their arity). C externals that
 only receive a word can call `gleam_inspect_untyped(value)` for this.
 
@@ -828,10 +897,12 @@ closely to the Erlang target as that allows:
   `dynamic.int(1)` decodes as `True` (Erlang: an error); `decode.list`
   accepts `0` as `[]`.
 - A `FIELDS` object of tag 1 with two fields is a list cell; any other is a
-  tuple (`"Array"`): `dynamic.array` builds one (at most 255 elements; an
-  empty one is `#()`, the word of `0`), and `decode.at([i], ..)` indexes its
-  fields. A record is a tuple of its fields, where on Erlang it is a tuple
-  starting with the constructor's atom, so indexes differ by one.
+  tuple (`"Array"`), and so is a `RAW_FIELDS` object (whose raw fields
+  decode as new `FLOAT`s): `dynamic.array` builds one (at most 255
+  elements; an empty one is `#()`, the word of `0`), and `decode.at([i], ..)`
+  indexes its fields. A record is a tuple of its fields, where on Erlang it
+  is a tuple starting with the constructor's atom, so indexes differ by
+  one.
 - Strings and byte-aligned bit arrays are both binaries on Erlang:
   `decode.string` accepts a bit array holding UTF-8 (copying it into a
   `String`), `decode.bit_array` accepts a `String` (copying its bytes), and
@@ -873,7 +944,7 @@ the expected output unchanged.
    `echo` and `string.inspect` (type descriptors, done), the `test/language`
    suite on native, a `gleam_stdlib` with native externals.
 3. Performance: Perceus reuse, borrow inference, unboxed `Float`s, a
-   size-class allocator, arbitrary precision `Int`s with fixnum fast paths
-   (done); unboxed `Int`s, unboxed `Float` record fields, cross-module
+   size-class allocator, arbitrary precision `Int`s with fixnum fast paths,
+   unboxed `Float` record fields (done); unboxed `Int`s, cross-module
    inlining (LTO) remain. `native/bench` measures them.
 4. DWARF debug info, cross-compilation (target triples), wasm.

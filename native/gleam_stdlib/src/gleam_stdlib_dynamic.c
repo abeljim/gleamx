@@ -5,7 +5,9 @@
  * immediate is an Int, but also `True` (3), `False`, `Nil` and `[]` (all 1)
  * or a constructor without fields; a FIELDS object of tag 1 with 2 fields
  * is a list cell; other FIELDS objects are tuples (records are tuples on
- * Erlang too). `dynamic.nil()` is the runtime's distinct Dynamic nil.
+ * Erlang too), and so are RAW_FIELDS objects, records with unboxed Float
+ * fields, whose Floats are read as new Float objects. `dynamic.nil()` is the
+ * runtime's distinct Dynamic nil.
  * These functions follow the Erlang target's `gleam_stdlib.erl` as closely
  * as that allows.
  *
@@ -23,11 +25,11 @@ static int is_list_cell(gleam_value value) {
          gleam_header_of(value)->count == 2;
 }
 
-/* A FIELDS object other than a list cell or a Dynamic atom: a tuple or a
- * record. */
+/* A FIELDS object other than a list cell or a Dynamic atom, or a
+ * RAW_FIELDS object: a tuple or a record. Read its fields with
+ * `gleam_field_value`. */
 static int is_tuple(gleam_value value) {
-  return object_kind(value, GLEAM_KIND_FIELDS) && !is_list_cell(value) &&
-         !gleam_is_dynamic_atom(value);
+  return gleam_is_fields(value) && !is_list_cell(value) && !gleam_is_dynamic_atom(value);
 }
 
 static int is_int(gleam_value value) {
@@ -118,6 +120,8 @@ static const char *classify(gleam_value data) {
     return "Function";
   case GLEAM_KIND_FIELDS:
     return is_list_cell(data) ? "List" : "Array";
+  case GLEAM_KIND_RAW_FIELDS:
+    return "Array";
   default:
     return "Unknown";
   }
@@ -249,9 +253,10 @@ gleam_value gleam_stdlib_dynamic_decode_key_to_string(gleam_value key) {
 /* The Lookup constructors, by tag. */
 enum { LOOKUP_FOUND = 0, LOOKUP_MISSING = 1, LOOKUP_INVALID_INDEX = 2, LOOKUP_INVALID_KEY = 3 };
 
+/* `Found(value)` (owned value). */
 static gleam_value found(gleam_value value) {
   gleam_value lookup = gleam_object_new(LOOKUP_FOUND, 1);
-  gleam_set_field(lookup, 0, gleam_dup(value));
+  gleam_set_field(lookup, 0, value);
   return lookup;
 }
 
@@ -268,19 +273,19 @@ gleam_value gleam_stdlib_dynamic_decode_lookup_field(gleam_value data, gleam_val
       cell = gleam_list_tail(cell);
     }
     if (is_list_cell(cell)) {
-      return found(gleam_list_head(cell));
+      return found(gleam_dup(gleam_list_head(cell)));
     }
     return gleam_nullary(LOOKUP_INVALID_INDEX);
   }
   if (int_key && is_tuple(data)) {
     if (fits && index >= 0 && index < gleam_header_of(data)->count) {
-      return found(gleam_field(data, (size_t)index));
+      return found(gleam_field_value(data, (size_t)index));
     }
     return gleam_nullary(LOOKUP_MISSING);
   }
   if (gleam_is_dict(data)) {
     gleam_value value = gleam_rt_dict_get(data, key);
-    return value == 0 ? gleam_nullary(LOOKUP_MISSING) : found(value);
+    return value == 0 ? gleam_nullary(LOOKUP_MISSING) : found(gleam_dup(value));
   }
   return gleam_nullary(int_key ? LOOKUP_INVALID_INDEX : LOOKUP_INVALID_KEY);
 }
@@ -298,11 +303,12 @@ gleam_value gleam_stdlib_dynamic_decode_decode_list(gleam_value data, gleam_valu
   gleam_value reversed = GLEAM_EMPTY_LIST;
   gleam_value cell = data;
   for (size_t index = 0; tuple ? index < count : is_list_cell(cell); index++) {
-    gleam_value element = tuple ? gleam_field(data, index) : gleam_list_head(cell);
+    gleam_value element =
+        tuple ? gleam_field_value(data, index) : gleam_dup(gleam_list_head(cell));
     if (!tuple) {
       cell = gleam_list_tail(cell);
     }
-    gleam_value result = gleam_rt_call1(gleam_dup(decode), gleam_dup(element));
+    gleam_value result = gleam_rt_call1(gleam_dup(decode), element);
     gleam_value errors = gleam_field(result, 1);
     if (errors != GLEAM_EMPTY_LIST) {
       gleam_value prefix = gleam_rt_int_to_string(gleam_int((int64_t)index));

@@ -414,6 +414,25 @@ impl Parser {
         }
     }
 
+    /// ` raw[0, 2]`, an object's raw field mask: 0 when absent.
+    fn raw(&mut self) -> u64 {
+        if !matches!(self.peek(), Some(Token::Word(word)) if word == "raw") {
+            return 0;
+        }
+        self.position += 1;
+        self.expect("[");
+        let mut raw = 0;
+        while !self.at_punct("]") {
+            if raw != 0 {
+                self.expect(",");
+            }
+            let index: u32 = self.int();
+            raw |= 1u64 << index;
+        }
+        self.position += 1;
+        raw
+    }
+
     fn constant_value(&mut self) -> ConstantValue {
         match self.next() {
             Token::Number(number) => match int_literal(&number) {
@@ -424,6 +443,7 @@ impl Parser {
             Token::String(string) => ConstantValue::String(string),
             Token::Punct("#") => {
                 let tag = self.int();
+                let raw = self.raw();
                 if !self.at_punct("(") {
                     return ConstantValue::Nullary { tag };
                 }
@@ -436,7 +456,7 @@ impl Parser {
                     fields.push(self.constant_value());
                 }
                 self.position += 1;
-                ConstantValue::Object { tag, fields }
+                ConstantValue::Object { tag, fields, raw }
             }
             Token::Word(word) if word == "fn" => {
                 let symbol = self.string();
@@ -878,9 +898,10 @@ impl Parser {
             let kind = self.word();
             self.expect("/");
             let count = self.int();
+            let raw = self.raw();
             self.expect(")");
             let layout = match kind.as_str() {
-                "fields" => ObjectLayout::Fields(count),
+                "fields" => ObjectLayout::Fields { count, raw },
                 "closure" => ObjectLayout::Closure(count),
                 _ => panic!("bad layout {kind}"),
             };
@@ -902,17 +923,23 @@ impl Parser {
                 if self.at_punct("@") {
                     self.position += 1;
                     let token = self.var();
+                    let raw = self.raw();
                     self.expect("(");
                     Expr::Reuse {
                         token,
                         tag,
                         fields: self.vars_until(")"),
+                        raw,
                     }
-                } else if self.at_punct("(") {
-                    self.position += 1;
+                } else if self.at_punct("(")
+                    || matches!(self.peek(), Some(Token::Word(word)) if word == "raw")
+                {
+                    let raw = self.raw();
+                    self.expect("(");
                     Expr::Construct {
                         tag,
                         fields: self.vars_until(")"),
+                        raw,
                     }
                 } else {
                     Expr::Nullary { tag }

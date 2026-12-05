@@ -36,9 +36,9 @@ typedef uint64_t gleam_value;
 
 typedef struct {
   uint32_t rc;   /* reference count; 0 = immortal (static data) */
-  uint16_t tag;  /* constructor tag (FIELDS), bit offset (BITS), 0 otherwise */
+  uint16_t tag;  /* constructor tag (FIELDS, RAW_FIELDS), bit offset (BITS), 0 otherwise */
   uint8_t kind;  /* GLEAM_KIND_* */
-  uint8_t count; /* number of value fields (FIELDS, CLOSURE, BITS), 0 otherwise */
+  uint8_t count; /* number of fields (FIELDS, RAW_FIELDS, CLOSURE, BITS), 0 otherwise */
 } gleam_header;
 
 enum {
@@ -48,7 +48,8 @@ enum {
   GLEAM_KIND_STRING = 3,  /* uint64_t byte length, bytes, NUL */
   GLEAM_KIND_BITS = 4,    /* bit length, data pointer, bytes or owner (below) */
   GLEAM_KIND_INT = 5,     /* an Int outside the fixnum range (below) */
-  GLEAM_KIND_DICT = 6     /* a node of a Dict's trie (see "Dicts" below) */
+  GLEAM_KIND_DICT = 6,    /* a node of a Dict's trie (see "Dicts" below) */
+  GLEAM_KIND_RAW_FIELDS = 7 /* count fields, some raw doubles, then their mask (below) */
 };
 
 /* The most fields an object can have. */
@@ -75,9 +76,10 @@ enum {
  * running out of memory exits. Freeing finds an object's size from its
  * header and length fields, so `size` must be exactly the size they imply
  * (the helpers below, such as `gleam_string_new` and `gleam_bits_alloc`,
- * take care of it): 8 + 8 * count for FIELDS, 16 + 8 * count for CLOSURE,
- * 16 for FLOAT, 16 + length + 1 for STRING, 24 + ceil(bits / 8) for BITS
- * holding its bytes and 32 for a slice, 16 + 8 * limbs for INT. */
+ * take care of it): 8 + 8 * count for FIELDS, 16 + 8 * count for CLOSURE
+ * and RAW_FIELDS, 16 for FLOAT, 16 + length + 1 for STRING, 24 + ceil(bits
+ * / 8) for BITS holding its bytes and 32 for a slice, 16 + 8 * limbs for
+ * INT. */
 void *gleam_rt_alloc(size_t size);
 
 /* Frees the object `value` points to, whose reference count is 1 (the last
@@ -87,12 +89,13 @@ void gleam_rt_free(gleam_value value);
 /* Drops any value (immediates and static objects are left alone). */
 void gleam_rt_drop(gleam_value value);
 
-/* Perceus reuse: consumes `object`, a FIELDS object, and returns a reuse
- * token. When `object` is unique, its fields are dropped and set to `Nil`,
- * and the token is `object` (its memory, to be reused or freed); otherwise a
- * reference is dropped and the token is `Nil`. The fields whose bits are set
- * in `kept` are not dropped: the caller read them and takes over their
- * references (and dups them itself when the token is `Nil`). */
+/* Perceus reuse: consumes `object`, a FIELDS or RAW_FIELDS object, and
+ * returns a reuse token. When `object` is unique, its fields are dropped and
+ * set to `Nil` (raw fields are left as they are), and the token is `object`
+ * (its memory, to be reused or freed); otherwise a reference is dropped and
+ * the token is `Nil`. The fields whose bits are set in `kept` are not
+ * dropped: the caller read them and takes over their references (and dups
+ * them itself when the token is `Nil`). */
 gleam_value gleam_rt_reset(gleam_value object, uint64_t kept);
 
 /* Structural equality (borrowed arguments). Returns a Gleam Bool. */
@@ -558,7 +561,25 @@ gleam_value gleam_rt_bits_put_bits(gleam_value bits, uint64_t cursor, gleam_valu
 gleam_value gleam_rt_bits_read_int(gleam_value bits, uint64_t offset, uint64_t size,
                                    uint64_t flags);
 
-/* FIELDS objects: custom type values with fields, tuples, list cells. */
+/* FIELDS objects: custom type values with fields, tuples, list cells.
+ *
+ * A custom type's constructor with a field whose declared type is `Float`,
+ * among its first GLEAM_MAX_RAW_FIELDS fields, makes RAW_FIELDS objects
+ * instead (see "Float boxing" in docs/native-backend.md): such fields hold
+ * the double itself, not a word. A field whose type is a type parameter is
+ * a word whatever the type is instantiated with, and tuples, list cells and
+ * closures only hold words.
+ *
+ *   offset 0               header: tag, kind RAW_FIELDS, count fields
+ *   offset 8 + 8 * i       field i: a word, or a raw double
+ *   offset 8 + 8 * count   uint64_t mask: bit i is set when field i is a
+ *                          raw double (never 0)
+ *
+ * A field is at the same offset in both kinds. Code that does not know the
+ * type of an object must not read a raw field as a word: it can test
+ * `gleam_field_is_raw`, or read any field as a word with
+ * `gleam_field_value`, which boxes a raw one. */
+#define GLEAM_MAX_RAW_FIELDS 64
 
 /* A new FIELDS object with rc 1 and `count` (1 to 255) fields, all to be
  * set with `gleam_set_field` before the value is used. */
@@ -567,13 +588,63 @@ static inline gleam_value gleam_object_new(uint16_t tag, uint8_t count) {
       gleam_object_alloc(GLEAM_KIND_FIELDS, tag, count, sizeof(gleam_value) * count);
   return gleam_from_pointer(header);
 }
-/* Field `index` of a FIELDS object (borrowed from it). */
+/* Whether `value` is a FIELDS or RAW_FIELDS object. */
+static inline int gleam_is_fields(gleam_value value) {
+  return !gleam_is_immediate(value) && (gleam_header_of(value)->kind == GLEAM_KIND_FIELDS ||
+                                        gleam_header_of(value)->kind == GLEAM_KIND_RAW_FIELDS);
+}
+/* The raw field mask of a FIELDS or RAW_FIELDS object: 0 for FIELDS. */
+static inline uint64_t gleam_raw_mask(gleam_value object) {
+  gleam_header *header = gleam_header_of(object);
+  if (header->kind != GLEAM_KIND_RAW_FIELDS) {
+    return 0;
+  }
+  uint64_t mask;
+  memcpy(&mask, (gleam_value *)(header + 1) + header->count, sizeof(mask));
+  return mask;
+}
+/* Whether field `index` of a FIELDS or RAW_FIELDS object is a raw double. */
+static inline int gleam_field_is_raw(gleam_value object, size_t index) {
+  return index < GLEAM_MAX_RAW_FIELDS && ((gleam_raw_mask(object) >> index) & 1) != 0;
+}
+/* Field `index` of a FIELDS object (borrowed from it), which is not raw. */
 static inline gleam_value gleam_field(gleam_value object, size_t index) {
   return ((gleam_value *)(gleam_header_of(object) + 1))[index];
+}
+/* The raw field `index` of a RAW_FIELDS object. */
+static inline double gleam_raw_field(gleam_value object, size_t index) {
+  double x;
+  memcpy(&x, (gleam_value *)(gleam_header_of(object) + 1) + index, sizeof(x));
+  return x;
+}
+/* Field `index` of a FIELDS or RAW_FIELDS object as a word (owned): a new
+ * Float for a raw field. */
+static inline gleam_value gleam_field_value(gleam_value object, size_t index) {
+  if (gleam_field_is_raw(object, index)) {
+    return gleam_float(gleam_raw_field(object, index));
+  }
+  return gleam_dup(gleam_field(object, index));
 }
 /* Sets field `index` of a new object to `field` (owned, moved in). */
 static inline void gleam_set_field(gleam_value object, size_t index, gleam_value field) {
   ((gleam_value *)(gleam_header_of(object) + 1))[index] = field;
+}
+/* A new object of a constructor whose raw field mask is `raw` (see above):
+ * a RAW_FIELDS object, or a FIELDS object when `raw` is 0. Its fields are to
+ * be set with `gleam_set_field` and `gleam_set_raw_field` before the value
+ * is used. */
+static inline gleam_value gleam_record_new(uint16_t tag, uint8_t count, uint64_t raw) {
+  if (raw == 0) {
+    return gleam_object_new(tag, count);
+  }
+  gleam_header *header = gleam_object_alloc(GLEAM_KIND_RAW_FIELDS, tag, count,
+                                            sizeof(gleam_value) * ((size_t)count + 1));
+  memcpy((gleam_value *)(header + 1) + count, &raw, sizeof(raw));
+  return gleam_from_pointer(header);
+}
+/* Sets the raw field `index` of a new RAW_FIELDS object to `x`. */
+static inline void gleam_set_raw_field(gleam_value object, size_t index, double x) {
+  memcpy((gleam_value *)(gleam_header_of(object) + 1) + index, &x, sizeof(x));
 }
 
 /* Tuples (owned fields, owned result). */
