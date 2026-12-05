@@ -26,6 +26,9 @@ const CLANG_ENVIRONMENT_VARIABLES: [&str; 2] = ["GLEAM_CLANG", "CLANG"];
 /// The programs tried, in order, when no environment variable names one.
 const CLANG_PROGRAMS: [&str; 2] = ["clang", "clang-22"];
 
+/// Set to `0` to link without link-time optimisation.
+const LTO_ENVIRONMENT_VARIABLE: &str = "GLEAM_NATIVE_LTO";
+
 /// Links the module `module`, whose `main` function is run, and returns the
 /// command running the executable with `arguments`.
 pub fn link_and_run_command(
@@ -78,6 +81,7 @@ fn link(
     let executable = executable_directory.join(&name);
 
     let mut args = vec!["-O2".into(), "-Wno-override-module".into()];
+    args.extend(lto_flags(clang)?);
     args.extend(
         bitcode_files(paths, built)
             .into_iter()
@@ -214,6 +218,54 @@ fn artefact_directory(paths: &ProjectPaths, package: &str) -> Utf8PathBuf {
         .join(paths::ARTEFACT_DIRECTORY_NAME)
 }
 
+/// The flags for link-time optimisation: `-flto -fuse-ld=lld` when the lld
+/// clang would use reports LLVM 22 or newer, as it must read the bitcode,
+/// and nothing otherwise. Optimising the whole program at once inlines
+/// across modules and into the runtime, and only compiles the code that is
+/// reachable from the entry module. `GLEAM_NATIVE_LTO=0` turns it off and
+/// `GLEAM_NATIVE_LTO=1` makes a missing lld an error.
+fn lto_flags(clang: &str) -> Result<Vec<String>, Error> {
+    let setting = std::env::var(LTO_ENVIRONMENT_VARIABLE).unwrap_or_default();
+    if setting == "0" {
+        return Ok(vec![]);
+    }
+    let lld = match std::process::Command::new(clang)
+        .arg(format!("-print-prog-name={}", lld_program()))
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        }
+        _ => None,
+    };
+    let version = match &lld {
+        Some(lld) => version_output(lld)?.and_then(|output| ToolVersion::parse(&output)),
+        None => None,
+    };
+    tracing::trace!(?lld, ?version, "checking_lld_version");
+    match version {
+        Some(version) if version.major >= MIN_LLVM_MAJOR => {
+            Ok(vec!["-flto".into(), "-fuse-ld=lld".into()])
+        }
+        _ if setting == "1" => Err(Error::ShellProgramNotFound {
+            program: format!("{} (LLVM {MIN_LLVM_MAJOR} or newer)", lld_program()),
+            os: fs::get_os(),
+        }),
+        _ => Ok(vec![]),
+    }
+}
+
+/// The name of the lld clang runs for `-fuse-ld=lld` on this platform.
+fn lld_program() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "ld64.lld"
+    } else if cfg!(windows) {
+        "lld-link"
+    } else {
+        "ld.lld"
+    }
+}
+
 /// Finds a clang that can compile LLVM 22 bitcode: the one named by
 /// `GLEAM_CLANG` or `CLANG`, or else the first of `clang` and `clang-22` on
 /// `PATH`, checking its `--version`.
@@ -257,7 +309,7 @@ fn find_clang() -> Result<String, Error> {
 
 /// The output of `program --version`, or `None` if there is no such program.
 fn version_output(program: &str) -> Result<Option<String>, Error> {
-    tracing::trace!(program, "checking_clang_version");
+    tracing::trace!(program, "checking_version");
     match std::process::Command::new(program)
         .arg("--version")
         .output()

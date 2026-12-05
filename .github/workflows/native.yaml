@@ -57,15 +57,15 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install clang and LLVM 22
+      - name: Install clang, lld and LLVM 22
         run: |
           . /etc/os-release
           curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
           echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "llvm-$LLVM_MAJOR"
-          # `clang` and `opt` (which the tests use to verify bitcode) are
-          # LLVM 22's.
+          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR"
+          # `clang`, `ld.lld` (for link-time optimisation) and `opt` (which
+          # the tests use to verify bitcode) are LLVM 22's.
           echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Install Erlang
         uses: erlef/setup-beam@v1
@@ -74,6 +74,7 @@ jobs:
       - name: Tool versions
         run: |
           clang --version
+          ld.lld --version
           opt --version | head -n 3
           erl -noshell -eval 'io:format("OTP ~s~n", [erlang:system_info(otp_release)]), halt().'
 
@@ -102,13 +103,18 @@ jobs:
         working-directory: test/language
         env:
           GLEAM_RT_CHECK_LEAKS: "1"
-        run: "$GITHUB_WORKSPACE/target/debug/gleam test --target native"
+        run: |
+          gleam="$GITHUB_WORKSPACE/target/debug/gleam"
+          GLEAM_NATIVE_LTO=1 "$gleam" test --target native
+          # Also linked without link-time optimisation, as when there is no
+          # LLVM 22 lld.
+          GLEAM_NATIVE_LTO=0 "$gleam" test --target native
 
       - name: The native gleam_stdlib's tests, natively (leak-checked) and on Erlang
         working-directory: native/gleam_stdlib
         run: |
           gleam="$GITHUB_WORKSPACE/target/debug/gleam"
-          GLEAM_RT_CHECK_LEAKS=1 "$gleam" test --target native
+          GLEAM_NATIVE_LTO=1 GLEAM_RT_CHECK_LEAKS=1 "$gleam" test --target native
           "$gleam" test --target erlang
 
       - name: Execution tests' expected output still matches the Erlang target

@@ -9,4 +9,7 @@ string trees (`strings`), and dicts (`dicts`).
 `./run.sh [benchmark ...]` times each natively (the linked executable) and on
 Erlang (`erl` directly), best of 3 wall-clock runs, and checks they print the
 same. Erlang's times include its start-up, about 0.25 s. It needs the
-compiler built (`cargo build --bin gleam`, or `$GLEAM`), clang 22 and `erl`.
+compiler built (`cargo build --bin gleam`, or `$GLEAM`), clang 22 and `erl`;
+with lld 22 the programs are linked with link-time optimisation, which
+the numbers in `docs/native-backend.md` use (`GLEAM_NATIVE_LTO=0` turns it
+off).

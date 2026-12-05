@@ -276,6 +276,26 @@ Cost: a loop of fixnum arithmetic pays a tag test per operation and per
 plain words), `fib(35)` 71 ms (57 ms), and a loop of `acc + n % 7 * 3` over
 10^8 values 248 ms (121 ms).
 
+Fixnums are the unboxed representation of `Int`: an `Int` in a variable,
+a field or a list never allocates unless it leaves the fixnum range, and
+`Drop` of one costs a tag test. There is no separate raw `Repr` for `Int`s
+as there is for `Float`s, because a raw word cannot hold a bignum, so every
+operation would still need its overflow check and a way back to the tagged
+form. What a raw form would save is the tag tests, shifts and retagging
+between operations. Measured against C at `-O2`, with link-time
+optimisation, best of 7 (2026-12):
+
+| loop over 10^8 values | Gleam | C (`int64_t`) |
+|---|---|---|
+| `acc + n % 7 * 3` | 260 ms | 114 ms |
+| `acc + n` | 86 ms | 4 ms (LLVM computes the sum in closed form) |
+| `(acc + i * 3) % 1_000_000_007` (`native/bench` `int_loop`, 5 * 10^7) | 270 ms | 230 ms |
+
+The loop body is one tag test, the overflow checks (well predicted), and
+`%` by a literal as a multiplication; closing the rest of the gap would
+take speculative versions of loops whose `Int`s are known fixnums,
+falling back to the tagged version on overflow, which is not done.
+
 The runtime's bignums are sign and magnitude with 64-bit limbs: schoolbook
 addition, subtraction and multiplication, and Knuth's algorithm D for
 division, so operations are O(n * m) in the operands' sizes. Printing
@@ -625,10 +645,21 @@ and returns 0 if it panics. The panic is still reported on stderr, then
   and link the `.bc` of every module in the build (every package's, found
   from the build's module interfaces, so stale files are ignored), every
   copied `.c` file and `gleam_rt.c` with
-  `clang -O2 -Wno-override-module ... -I build/dev/native -o build/dev/native/<root package>/_exe/<module> -lm`,
+  `clang -O2 -Wno-override-module [-flto -fuse-ld=lld] ... -I build/dev/native -o build/dev/native/<root package>/_exe/<module> -lm`,
   then run the executable with the program's arguments and exit with its
   status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
   and `clang-22` on `PATH` reporting LLVM 22 or newer.
+- Link-time optimisation (`-flto -fuse-ld=lld`) is used when the lld clang
+  would run (`clang -print-prog-name=ld.lld`; `ld64.lld` on macOS,
+  `lld-link` on Windows) reports LLVM 22 or newer, as it must read the
+  bitcode. Every module is compiled on its own, so without it nothing is
+  inlined across modules or from the runtime into Gleam code. With it the
+  whole program is optimised at once, and only the code reachable from the
+  entry module is compiled, which halves the time to link a benchmark
+  (about 4 s instead of 9 s, most of it the standard library) and adds a
+  few seconds to the standard library's test suite, which reaches
+  everything. `GLEAM_NATIVE_LTO=0` links without it, and
+  `GLEAM_NATIVE_LTO=1` makes a missing lld an error (CI sets it).
 - The entry module also defines `gleam_rt_tests`, an array of `{ module,
   function, run }` naming the public functions without arguments of the root
   package's test modules (those under `test/`, found by path because the

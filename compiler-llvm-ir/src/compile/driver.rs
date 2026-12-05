@@ -132,13 +132,15 @@ pub struct ToolVersion {
 }
 
 impl ToolVersion {
-    /// Reads the version from `clang --version` (`clang version 22.1.8`) or
-    /// `llc --version` (`LLVM version 22.1.8`) output.
+    /// Reads the version from `clang --version` (`clang version 22.1.8`),
+    /// `llc --version` (`LLVM version 22.1.8`) or `ld.lld --version`
+    /// (`LLD 22.1.8 (compatible with GNU linkers)`) output.
     pub fn parse(output: &str) -> Option<ToolVersion> {
         output.lines().find_map(|line| {
             let (_, rest) = line
                 .split_once("clang version ")
-                .or_else(|| line.split_once("LLVM version "))?;
+                .or_else(|| line.split_once("LLVM version "))
+                .or_else(|| line.split_once("LLD "))?;
             let mut parts = rest.split_whitespace().next()?.split('.').map(|part| {
                 let digits =
                     part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -616,6 +618,15 @@ mod tests {
         let output = "LLVM (http://llvm.org/):\n  LLVM version 22.1.0git\n  Optimized build.\n";
         let version = ToolVersion::parse(output).unwrap();
         assert_eq!((version.major, version.minor, version.patch), (22, 1, 0));
+    }
+
+    #[test]
+    fn parses_lld_version() {
+        let output = "LLD 22.1.8 (compatible with GNU linkers)\n";
+        let version = ToolVersion::parse(output).unwrap();
+        assert_eq!((version.major, version.minor, version.patch), (22, 1, 8));
+        let homebrew = "Homebrew LLD 22.1.0\n";
+        assert_eq!(ToolVersion::parse(homebrew).unwrap().major, 22);
     }
 
     #[test]
