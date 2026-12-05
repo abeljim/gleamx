@@ -72,6 +72,10 @@ impl Lowerer<'_> {
     }
 
     fn statement(&mut self, statement: &TypedStatement) -> Result<Var> {
+        self.at(statement.location(), |this| this.statement_here(statement))
+    }
+
+    fn statement_here(&mut self, statement: &TypedStatement) -> Result<Var> {
         match statement {
             Statement::Expression(expression) => self.expr(expression),
             Statement::Assignment(assignment) => self.assignment(assignment),
@@ -93,6 +97,12 @@ impl Lowerer<'_> {
 
     /// An expression in tail position: its value goes to `cont`.
     pub(super) fn tail(&mut self, expression: &TypedExpr, cont: Cont) -> Result<Stmt> {
+        self.at(expression.location(), |this| {
+            this.tail_here(expression, cont)
+        })
+    }
+
+    fn tail_here(&mut self, expression: &TypedExpr, cont: Cont) -> Result<Stmt> {
         match expression {
             TypedExpr::Block { statements, .. } => {
                 let scope = self.ctx().scope.clone();
@@ -239,6 +249,10 @@ impl Lowerer<'_> {
     /// An expression in non-tail position: returns the variable holding its
     /// value.
     pub(super) fn expr(&mut self, expression: &TypedExpr) -> Result<Var> {
+        self.at(expression.location(), |this| this.expr_here(expression))
+    }
+
+    fn expr_here(&mut self, expression: &TypedExpr) -> Result<Var> {
         match expression {
             TypedExpr::Int {
                 int_value: value, ..
@@ -817,6 +831,7 @@ impl Lowerer<'_> {
         );
 
         let mut ctx = FnCtx::new();
+        ctx.location = self.location(location);
         let closure = ctx.new_var(None, Repr::Boxed);
         ctx.closure = Some(closure);
         ctx.params.push(closure);

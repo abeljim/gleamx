@@ -1225,7 +1225,7 @@ mod random {
                 Shape::Object(_) if self.rng.chance(50) => Repr::Any,
                 Shape::Object(_) => Repr::Boxed,
             };
-            self.vars.push(VarInfo { name: None, repr });
+            self.vars.push(VarInfo::new(None, repr));
             self.shapes.push(shape);
             var
         }

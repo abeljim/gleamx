@@ -57,15 +57,16 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install clang, lld and LLVM 22
+      - name: Install clang, lld, LLVM 22 and gdb
         run: |
           . /etc/os-release
           curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
           echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR"
-          # `clang`, `ld.lld` (for link-time optimisation) and `opt` (which
-          # the tests use to verify bitcode) are LLVM 22's.
+          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" gdb
+          # `clang`, `ld.lld` (for link-time optimisation), `opt` (which the
+          # tests use to verify bitcode) and `llvm-dwarfdump` (to verify
+          # debug info) are LLVM 22's. gdb runs the debug info test.
           echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Install Erlang
         uses: erlef/setup-beam@v1
@@ -76,6 +77,8 @@ jobs:
           clang --version
           ld.lld --version
           opt --version | head -n 3
+          llvm-dwarfdump --version | head -n 2
+          gdb --version | head -n 1
           erl -noshell -eval 'io:format("OTP ~s~n", [erlang:system_info(otp_release)]), halt().'
 
       - name: Native tests (lowering, rc, codegen, execution)

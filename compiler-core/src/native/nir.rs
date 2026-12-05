@@ -169,6 +169,38 @@ pub struct VarInfo {
     /// The Gleam name this variable came from, if any.
     pub name: Option<EcoString>,
     pub repr: Repr,
+    /// Where in the source the variable is defined: the expression a `let`
+    /// computes, or the function, for a parameter. The code of its `let`
+    /// has this location in the debug info (see "Debug info" in the design
+    /// document).
+    pub location: Location,
+}
+
+impl VarInfo {
+    /// A variable without a source location, such as one added by a pass.
+    pub fn new(name: Option<EcoString>, repr: Repr) -> Self {
+        VarInfo {
+            name,
+            repr,
+            location: Location::NONE,
+        }
+    }
+}
+
+/// A position in the module's source: a 1-based line and column (in bytes),
+/// or [`Location::NONE`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Location {
+    pub line: u32,
+    pub column: u32,
+}
+
+impl Location {
+    pub const NONE: Location = Location { line: 0, column: 0 };
+
+    pub fn is_none(self) -> bool {
+        self.line == 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

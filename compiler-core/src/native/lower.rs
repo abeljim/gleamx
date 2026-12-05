@@ -135,6 +135,30 @@ impl Lowerer<'_> {
         self.config.line_numbers.line_number(location.start)
     }
 
+    /// The line and (byte) column where `span` starts.
+    fn location(&self, span: SrcSpan) -> nir::Location {
+        let line_numbers = self.config.line_numbers;
+        let line = line_numbers.line_number(span.start);
+        let line_start = line_numbers
+            .line_starts
+            .get(line as usize - 1)
+            .copied()
+            .unwrap_or_default();
+        nir::Location {
+            line,
+            column: span.start.saturating_sub(line_start) + 1,
+        }
+    }
+
+    /// Runs `lower` with the variables it defines located at `span`.
+    fn at<T>(&mut self, span: SrcSpan, lower: impl FnOnce(&mut Self) -> T) -> T {
+        let location = self.location(span);
+        let outer = std::mem::replace(&mut self.ctx().location, location);
+        let result = lower(self);
+        self.ctx().location = outer;
+        result
+    }
+
     fn symbol(&self, module: &str, name: &str) -> Symbol {
         super::function_symbol(module, name)
     }
@@ -160,6 +184,7 @@ impl Lowerer<'_> {
         self.current_function = name.clone();
         self.closure_counter = 0;
         self.fns.push(FnCtx::new());
+        self.ctx().location = self.location(function.location);
         self.ctx().returns_float = is_float(&function.return_type);
         for argument in &function.arguments {
             let repr = self.repr(&argument.type_);

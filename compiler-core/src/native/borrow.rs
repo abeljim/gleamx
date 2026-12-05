@@ -87,17 +87,11 @@ fn wrapper(function: &Function, worker: &Symbol) -> Function {
                 .vars
                 .get(param.0 as usize)
                 .cloned()
-                .unwrap_or(VarInfo {
-                    name: None,
-                    repr: super::nir::Repr::Any,
-                })
+                .unwrap_or(VarInfo::new(None, super::nir::Repr::Any))
         })
         .collect();
     let params: Vec<Var> = (0..vars.len() as u32).map(Var).collect();
-    vars.push(VarInfo {
-        name: None,
-        repr: return_repr(function),
-    });
+    vars.push(VarInfo::new(None, return_repr(function)));
     let result = Var(params.len() as u32);
     Function {
         symbol: function.symbol.clone(),

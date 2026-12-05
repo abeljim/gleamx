@@ -21,7 +21,7 @@ TypedModule (with CompiledCase decision trees)
   native::rc      -> nir::Module   explicit Dup / Drop, owned calling convention
   native::unique  -> nir::Module   unchecked resets, unique-argument variants
   native::llvm    -> bitcode       one .bc per Gleam module
-link (compiler-cli): clang -O2 *.bc runtime/gleam_rt.c <ffi .c files> -o <exe>
+link (compiler-cli): clang -O2 -g *.bc runtime/gleam_rt.c <ffi .c files> -o <exe>
 ```
 
 Each stage is in `compiler-core/src/native/`. `nir.rs` defines the IR and its
@@ -778,6 +778,54 @@ and returns 0 if it panics. The panic is still reported on stderr, then
 `longjmp`s back. The objects that the abandoned frames owned are leaked, so
 `GLEAM_RT_CHECK_LEAKS` does not report at exit after a caught panic.
 
+## Debug info
+
+Every module's bitcode has DWARF debug info (`native::llvm::debug`), and
+the link passes `-g` so the runtime and FFI files have it too. gdb and lldb
+stop at `file.gleam:line` breakpoints, backtraces show Gleam functions
+with their arguments, and `info locals` shows the Gleam variables:
+
+```text
+Breakpoint 1, main.add (a=41, b=45) at main.gleam:4
+4	  let sum = a + b
+#0  main.add (a=41, b=45) at main.gleam:4
+#1  0x0000555555556e70 in main.main () at main.gleam:9
+```
+
+- A compile unit per module, for its source file (relative to the
+  package's root, which is the compilation directory, so debuggers find the
+  sources). The `Dwarf Version` module flag is clang's default for the host
+  (5, or 4 on Apple platforms): a module without one gets DWARF 4, and GNU
+  ld garbles a program mixing DWARF 4 and 5.
+- A subprogram per function, named after the Gleam function
+  (`module.function`, or `module.function$1` for an anonymous function),
+  without the suffixes of its compiled variants (`$borrow`, `$unique<mask>`,
+  `$boxed`): a debugger shows them all as the Gleam function and breaks on
+  all of them. They have no linkage name, which gdb would show instead; the
+  symbol table has the symbols.
+- Lowering records where each NIR variable is defined
+  (`nir::VarInfo::location`, the line and byte column where the expression
+  computing it starts; a parameter's is the function's). Passes that add
+  variables leave theirs unknown. Code generation gives a `let`'s
+  instructions its variable's location, and the code after it keeps it
+  until the next known one; a branch's statement does not leak its location
+  into the code emitted after it. A panic has its own line.
+- Parameters and named locals are described with `#dbg_value` records, as
+  `gleam_value` (an unsigned word, so an `Int` shows as its fixnum `2n + 1`
+  or a pointer) or `Float` for unboxed Floats. Locals are one variable per
+  name and function: a shadowing `let x` updates `x`. A variable per
+  definition made LLVM's variable location analysis take two minutes on a
+  function with 6000 `let x` (the `very_long_function` test).
+
+Debug info does not change the generated code (the benchmarks' machine code
+is the same, but for addresses), but it makes the standard library's test
+suite take about 10% longer to link and its executable 70% larger
+(2.2 MB). `native::tests::debug_info` checks the DWARF of a program's
+objects with `llvm-dwarfdump --verify`, and with gdb, when installed, that
+it stops at a Gleam line and shows the backtrace above; the execution tests
+compile every case with debug info, so clang would drop invalid debug info
+with a warning they fail on.
+
 ## Building, running, testing
 
 - `gleam build --target native` writes `build/<mode>/native/<package>/_gleam_artefacts/<module>.bc`
@@ -790,7 +838,7 @@ and returns 0 if it panics. The panic is still reported on stderr, then
   and link the `.bc` of every module in the build (every package's, found
   from the build's module interfaces, so stale files are ignored), every
   copied `.c` file and `gleam_rt.c` with
-  `clang -O2 -Wno-override-module [-flto -fuse-ld=lld] ... -I build/dev/native -o build/dev/native/<root package>/_exe/<module> -lm`,
+  `clang -O2 -g -Wno-override-module [-flto -fuse-ld=lld] ... -I build/dev/native -o build/dev/native/<root package>/_exe/<module> -lm`,
   then run the executable with the program's arguments and exit with its
   status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
   and `clang-22` on `PATH` reporting LLVM 22 or newer.
@@ -1002,8 +1050,10 @@ closely to the Erlang target as that allows:
   program is lowered against fresh and cache-decoded module interfaces (the
   NIR must be the same), runs in the NIR interpreter (no leaks, no use after
   free), and, with clang 22, is linked with the runtime and
-  `exec/support/exec_ffi.c` at `-O0` and `-O2` and run with
-  `GLEAM_RT_CHECK_LEAKS=1`.
+  `exec/support/exec_ffi.c` at `-O0` and `-O2` (with debug info and `-g`)
+  and run with `GLEAM_RT_CHECK_LEAKS=1`.
+- `debug_info.rs`: the DWARF of a program, with `llvm-dwarfdump` and gdb
+  (see "Debug info").
 
 Tests needing clang 22 print `skipped:` without it, unless
 `GLEAM_NATIVE_REQUIRE_TOOLS=1`. `.github/workflows/native.yaml` runs them with
@@ -1024,4 +1074,5 @@ the expected output unchanged.
    `Int`s whose fixnums are their unboxed form (see "Ints" for why there is
    no raw `Int` representation), link-time optimisation. `native/bench`
    measures them.
-4. DWARF debug info, cross-compilation (target triples), wasm.
+4. DWARF debug info (done, see "Debug info"), cross-compilation (target
+   triples), wasm.

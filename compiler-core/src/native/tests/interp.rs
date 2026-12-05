@@ -108,10 +108,7 @@ fn bigint_in_fixnum_range_is_malformed() {
                 symbol: "t.main".into(),
                 linkage: nir::Linkage::Public,
                 params: vec![],
-                vars: vec![nir::VarInfo {
-                    name: None,
-                    repr: nir::Repr::Any,
-                }],
+                vars: vec![nir::VarInfo::new(None, nir::Repr::Any)],
                 body: nir::Stmt::Let {
                     var: nir::Var(0),
                     expr: nir::Expr::BigInt(5.into()),

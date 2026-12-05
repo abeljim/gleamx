@@ -523,12 +523,7 @@ impl Parser {
         self.expect("}");
         let vars = std::mem::take(&mut self.vars)
             .into_iter()
-            .map(|info| {
-                info.unwrap_or(VarInfo {
-                    name: None,
-                    repr: Repr::Any,
-                })
-            })
+            .map(|info| info.unwrap_or(VarInfo::new(None, Repr::Any)))
             .collect();
         Function {
             symbol,
@@ -551,10 +546,7 @@ impl Parser {
                     self.vars.resize(slot + 1, None);
                 }
                 // Hand-written NIR may give the name and repr only once.
-                let info = self.vars[slot].get_or_insert(VarInfo {
-                    name: None,
-                    repr: Repr::Any,
-                });
+                let info = self.vars[slot].get_or_insert(VarInfo::new(None, Repr::Any));
                 if info.name.is_none() {
                     info.name = name;
                 }

@@ -80,7 +80,9 @@ fn link(
     )?;
     let executable = executable_directory.join(&name);
 
-    let mut args = vec!["-O2".into(), "-Wno-override-module".into()];
+    // `-g`: the C runtime and FFI files get debug info like the modules
+    // (see "Debug info" in the design document).
+    let mut args = vec!["-O2".into(), "-g".into(), "-Wno-override-module".into()];
     args.extend(lto_flags(clang)?);
     args.extend(
         bitcode_files(paths, built)

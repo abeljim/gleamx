@@ -155,7 +155,7 @@ struct Builder {
 
 impl Builder {
     fn let_(&mut self, repr: Repr, expr: Expr) -> Var {
-        self.vars.push(VarInfo { name: None, repr });
+        self.vars.push(VarInfo::new(None, repr));
         let var = Var(self.vars.len() as u32 - 1);
         self.lets.push((var, expr));
         var

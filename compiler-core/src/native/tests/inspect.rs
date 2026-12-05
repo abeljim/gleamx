@@ -67,6 +67,7 @@ pub(super) fn compile_modules(modules: &[(&str, &str)]) -> Vec<nir::Module> {
             line_numbers: &line_numbers,
             path: Utf8Path::new(&path),
             modules: &interfaces,
+            root: None,
         })
         .expect("should lower");
         lowered.push(nir);
@@ -96,7 +97,7 @@ pub(super) fn check_compiled(name: &str, modules: &[nir::Module], main_module: &
     let dir = TestDir::new(name);
     let mut inputs = vec![];
     for (index, module) in modules.iter().enumerate() {
-        let path = dir.write(&format!("module{index}.bc"), llvm::module(module));
+        let path = dir.write(&format!("module{index}.bc"), llvm::module(module, None));
         verify(&path);
         inputs.push(path);
     }

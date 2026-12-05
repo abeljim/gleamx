@@ -34,7 +34,10 @@
 //! ([`nir::Expr::Constant`]) is fine: it is a load from the declared global.
 
 mod body;
+mod debug;
 mod descriptor;
+
+pub use debug::SourceFile;
 
 use std::collections::HashMap;
 
@@ -105,9 +108,12 @@ const PRODUCER: Producer<'static> = Producer {
 ///
 /// Panics on a [`nir::ConstantValue::ConstantRef`] to a constant of another
 /// module (see the module documentation).
-pub fn module(module: &nir::Module) -> Vec<u8> {
-    let mut b = new_builder(&module.name);
+///
+/// With `source`, the module has debug info describing that file.
+pub fn module(module: &nir::Module, source: Option<&SourceFile>) -> Vec<u8> {
+    let mut b = new_builder(&module.name, source.is_none());
     let mut state = State::new(module);
+    state.debug = source.map(|source| debug::DebugInfo::new(&mut b, source));
     state.declare_functions(&mut b);
     state.define_constants(&mut b);
     state.define_custom_types(&mut b);
@@ -132,7 +138,7 @@ pub const MAX_C_CLOSURE_CALL_ARITY: usize = 8;
 /// arguments and returning a word) for test runners.
 pub fn entry(main: &nir::Symbol, tests: &[(EcoString, EcoString, nir::Symbol)]) -> Vec<u8> {
     let main_symbol = main;
-    let mut b = new_builder("gleam_entry");
+    let mut b = new_builder("gleam_entry", true);
     let main_type = b.fn_type(Type::I64, &[], TypeFunctionKind::Normal);
     let main = add_function(&mut b, main, main_type);
     main.set_call_conv(CallConv::TAILCC, &mut b);
@@ -143,7 +149,7 @@ pub fn entry(main: &nir::Symbol, tests: &[(EcoString, EcoString, nir::Symbol)]) 
 
     let main_value = main.to_value(&b);
     let drop_value = drop.to_value(&b);
-    let mut wip = start_body(&mut b, gleam_main);
+    let mut wip = start_body(&mut b, gleam_main, true);
     let result = wip.call(
         FunctionInstructionCallKind::Normal,
         CallConv::TAILCC,
@@ -181,7 +187,7 @@ fn define_c_closure_call(b: &mut Builder, arity: usize) {
     let ty = b.fn_type(Type::I64, &params, TypeFunctionKind::Normal);
     let function = add_function(b, &format!("gleam_rt_call{arity}"), ty);
     let code_type = ty;
-    let mut wip = start_body(b, function);
+    let mut wip = start_body(b, function, true);
     let args: Vec<_> = (0..=arity as u32).map(|i| wip.arg(i)).collect();
     let closure = wip.arg(0);
     let pointer = wip.cast(
@@ -245,7 +251,7 @@ fn define_tests(
         let wrapper = add_function(b, &format!("gleam_rt_test${index}"), gleam_type);
         wrapper.set_linkage(Linkage::Private, b);
         let target_value = target.to_value(b);
-        let mut wip = start_body(b, wrapper);
+        let mut wip = start_body(b, wrapper, true);
         let result = wip.call(
             FunctionInstructionCallKind::Normal,
             CallConv::TAILCC,
@@ -292,10 +298,12 @@ fn c_string_global(b: &mut Builder, name: &str, text: &str) -> Constant {
     variable.to_const(b)
 }
 
-fn new_builder(name: &str) -> Builder {
+/// A builder for a module, keeping debug info unless `strip`.
+fn new_builder(name: &str, strip: bool) -> Builder {
     let target = Target::x86_64_linux_gnu();
     let mut b = Builder::init(Options {
         name: name.as_bytes(),
+        strip,
         ..Options::new(&target)
     });
     b.target_triple = IrString::NONE;
@@ -312,15 +320,10 @@ fn add_function(b: &mut Builder, name: &str, ty: Type) -> FunctionIndex {
     b.add_function(ty, name, AddrSpace::DEFAULT)
 }
 
-/// A `WipFunction` for `function`, positioned in a fresh entry block.
-pub(crate) fn start_body(b: &mut Builder, function: FunctionIndex) -> WipFunction<'_> {
-    let mut wip = WipFunction::init(
-        b,
-        WipFunctionInitOptions {
-            function,
-            strip: true,
-        },
-    );
+/// A `WipFunction` for `function`, positioned in a fresh entry block,
+/// keeping debug locations unless `strip`.
+pub(crate) fn start_body(b: &mut Builder, function: FunctionIndex, strip: bool) -> WipFunction<'_> {
+    let mut wip = WipFunction::init(b, WipFunctionInitOptions { function, strip });
     let entry = wip.block(0, b"entry");
     wip.cursor = WipFunctionCursor {
         block: entry,
@@ -520,6 +523,8 @@ pub(crate) struct State<'m> {
     custom_type_descs: HashMap<nir::Symbol, VariableIndex>,
     /// For unique names of private globals.
     next_private: u32,
+    /// The module's debug info, unless it has none.
+    debug: Option<debug::DebugInfo>,
 }
 
 impl<'m> State<'m> {
@@ -552,6 +557,7 @@ impl<'m> State<'m> {
             type_descs: HashMap::new(),
             custom_type_descs: HashMap::new(),
             next_private: 0,
+            debug: None,
         }
     }
 
@@ -774,7 +780,7 @@ impl<'m> State<'m> {
     fn define_closure_codes(&mut self, b: &mut Builder) {
         for pending in std::mem::take(&mut self.pending_closure_codes) {
             let target_value = pending.target.function.to_value(b);
-            let mut wip = start_body(b, pending.code);
+            let mut wip = start_body(b, pending.code, true);
             let args: Vec<_> = (1..=pending.arity).map(|i| wip.arg(i)).collect();
             let result = wip.call(
                 FunctionInstructionCallKind::Tail,

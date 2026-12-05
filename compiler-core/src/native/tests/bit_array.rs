@@ -75,6 +75,7 @@ fn compile(src: &str, deps: &[(&str, &str)]) -> Result<Vec<nir::Module>, Error> 
             line_numbers: &line_numbers,
             path: Utf8Path::new(&path),
             modules: &modules,
+            root: None,
         })?;
         let _ = modules.insert(name.into(), module.type_info);
         nir_modules.push(nir);
@@ -208,6 +209,7 @@ fn lowered(src: &str) -> nir::Module {
         line_numbers: &line_numbers,
         path: Utf8Path::new("src/my/mod.gleam"),
         modules: &modules,
+        root: None,
     })
     .expect("should lower")
 }

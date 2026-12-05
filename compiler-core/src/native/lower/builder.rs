@@ -8,7 +8,7 @@
 //! statements with a hole. A statement without a hole (a panic) makes the rest
 //! of the block dead: it is discarded when folding.
 
-use crate::native::nir::{Expr, JoinId, ObjectLayout, Repr, Stmt, Var, VarInfo};
+use crate::native::nir::{Expr, JoinId, Location, ObjectLayout, Repr, Stmt, Var, VarInfo};
 use ecow::EcoString;
 
 /// The join point standing for "the rest of the block" inside a
@@ -82,6 +82,9 @@ pub struct FnCtx {
     /// For unboxed `Float` variables boxed earlier in the current scope:
     /// the box.
     pub float_boxes: im::HashMap<Var, Var>,
+    /// The source location of the expression being lowered, where new
+    /// variables are defined.
+    pub location: Location,
     next_join: u32,
 }
 
@@ -97,13 +100,19 @@ impl FnCtx {
             returns_float: false,
             float_words: im::HashMap::new(),
             float_boxes: im::HashMap::new(),
+            location: Location::NONE,
             next_join: 0,
         }
     }
 
+    /// A new variable, defined at the current [`FnCtx::location`].
     pub fn new_var(&mut self, name: Option<EcoString>, repr: Repr) -> Var {
         let var = Var(self.vars.len() as u32);
-        self.vars.push(VarInfo { name, repr });
+        self.vars.push(VarInfo {
+            name,
+            repr,
+            location: self.location,
+        });
         var
     }
 

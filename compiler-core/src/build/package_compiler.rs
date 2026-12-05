@@ -404,6 +404,7 @@ where
                     .strip_prefix(self.root)
                     .unwrap_or(&module.input_path),
                 modules: interfaces,
+                root: Some(self.root),
             };
             let bitcode = native::module_bitcode(&config).map_err(|error| match error {
                 native::Error::Unsupported { feature, location } => Error::NativeUnsupported {

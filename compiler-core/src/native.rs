@@ -38,6 +38,9 @@ pub struct ModuleConfig<'a> {
     /// imported types. Values copied from other modules' constants (read from
     /// the build cache) name their constructors only by name.
     pub modules: &'a im::HashMap<EcoString, ModuleInterface>,
+    /// The directory `path` is relative to (the package's root), for debug
+    /// info: the bitcode has none without it.
+    pub root: Option<&'a Utf8Path>,
 }
 
 /// Why a module cannot be compiled for the native target.
@@ -79,7 +82,11 @@ fn check(module: &nir::Module, phase: validate::Phase) {
 
 /// The bitcode of a module.
 pub fn module_bitcode(config: &ModuleConfig<'_>) -> Result<Vec<u8>, Error> {
-    Ok(llvm::module(&module_nir(config)?))
+    let source = config.root.map(|root| llvm::SourceFile {
+        path: config.path.to_string(),
+        directory: root.to_string(),
+    });
+    Ok(llvm::module(&module_nir(config)?, source.as_ref()))
 }
 
 /// The bitcode of the entry module: a C `main` calls `gleam_main`, which this

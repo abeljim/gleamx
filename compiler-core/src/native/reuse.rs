@@ -73,10 +73,7 @@ struct Reuse<'a> {
 
 impl Reuse<'_> {
     fn new_token(&mut self) -> Var {
-        self.vars.push(VarInfo {
-            name: None,
-            repr: Repr::Any,
-        });
+        self.vars.push(VarInfo::new(None, Repr::Any));
         Var(self.vars.len() as u32 - 1)
     }
 

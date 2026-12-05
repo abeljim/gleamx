@@ -73,7 +73,7 @@ impl F {
     }
 
     fn var(&mut self, repr: Repr) -> Var {
-        self.vars.push(VarInfo { name: None, repr });
+        self.vars.push(VarInfo::new(None, repr));
         Var(self.vars.len() as u32 - 1)
     }
 
@@ -390,7 +390,7 @@ fn run_with_tests(
     let dir = TestDir::new(name);
     let mut inputs = Vec::new();
     for (index, module) in modules.iter().enumerate() {
-        let path = dir.write(&format!("module{index}.bc"), llvm::module(module));
+        let path = dir.write(&format!("module{index}.bc"), llvm::module(module, None));
         verify(&path);
         inputs.push(path);
     }
@@ -474,7 +474,7 @@ fn check_failure(name: &str, modules: &[Module], status: i32, stdout: &str, stde
 fn bitcode_has_magic() {
     let mut f = F::new("magic.main");
     let last = f.return_nil();
-    let bitcode = llvm::module(&module("magic", vec![f.finish(last)]));
+    let bitcode = llvm::module(&module("magic", vec![f.finish(last)]), None);
     assert!(bitcode.starts_with(b"BC\xC0\xDE"));
     assert!(llvm::entry(&"magic.main".into(), &[]).starts_with(b"BC\xC0\xDE"));
 }
@@ -487,7 +487,7 @@ fn external_constant_ref_in_constant_is_rejected() {
         "bad.x",
         ConstantValue::ConstantRef("other.y".into()),
     ));
-    let _ = llvm::module(&m);
+    let _ = llvm::module(&m, None);
 }
 
 // --- Runtime -------------------------------------------------------------
@@ -1763,7 +1763,10 @@ fn tail_calls_are_marked() {
     let result = f.call(I, "tail.loop", &[x]);
     let function = f.finish(Stmt::Return(result));
     let dir = TestDir::new("tail");
-    let path = dir.write("tail.bc", llvm::module(&module("tail", vec![function])));
+    let path = dir.write(
+        "tail.bc",
+        llvm::module(&module("tail", vec![function]), None),
+    );
     let output = command_output(Command::new(llvm_dis).arg(&path).arg("-o").arg("-"));
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(

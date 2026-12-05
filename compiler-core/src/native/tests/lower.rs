@@ -94,6 +94,7 @@ fn lower_module(src: &str, deps: Vec<(&str, &str, &str)>) -> Result<nir::Module,
         line_numbers: &line_numbers,
         path: Utf8Path::new("src/my/mod.gleam"),
         modules: &modules,
+        root: None,
     })
 }
 

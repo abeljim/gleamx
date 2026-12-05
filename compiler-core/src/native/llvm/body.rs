@@ -23,7 +23,7 @@ use gleam_llvm_ir::builder::{
 
 use super::{
     Callee, FALSE, KIND_CLOSURE, KIND_FLOAT, RuntimeFunction, RuntimeVariable, SMALL_WORDS, State,
-    TRUE, fields_object, fixnum, header_word, immediate, start_body,
+    TRUE, debug, fields_object, fixnum, header_word, immediate, start_body,
 };
 use crate::native::nir::{self, Expr, ObjectLayout, PrimOp, Repr, Stmt, SwitchOn, Var};
 
@@ -32,11 +32,16 @@ type Block = WipFunctionBlockIndex;
 /// Defines `function`, which [`State::declare_functions`] has declared.
 pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Function) {
     let callee = state.gleam_function(b, &function.symbol, function.params.len());
-    let wip = start_body(b, callee.function);
+    let scope = state
+        .debug
+        .as_ref()
+        .map(|debug| debug.subprogram(b, function, callee.function));
+    let wip = start_body(b, callee.function, scope.is_none());
     let mut body = Body {
         wip,
         state,
         function,
+        scope,
         vars: vec![None; function.vars.len()],
         uncounted: vec![false; function.vars.len()],
         joins: HashMap::new(),
@@ -44,9 +49,11 @@ pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Fun
         slow_drops: Vec::new(),
         unique_tokens: HashSet::new(),
     };
+    body.locate(nir::Location::NONE);
     for (index, param) in function.params.iter().enumerate() {
         let value = body.wip.arg(index as u32);
         body.bind(*param, value);
+        body.describe(*param, value, Some(index as u32 + 1));
     }
     body.stmt(&function.body);
     body.finish();
@@ -63,6 +70,8 @@ struct Body<'s, 'm, 'b> {
     wip: WipFunction<'b>,
     state: &'s mut State<'m>,
     function: &'s nir::Function,
+    /// The function's subprogram, when the module has debug info.
+    scope: Option<gleam_llvm_ir::builder::Metadata>,
     vars: Vec<Option<Value>>,
     /// Variables known to hold an immediate or a static object (a literal, a
     /// constant, a function reference): `Dup` and `Drop` do nothing for them.
@@ -89,6 +98,22 @@ impl Body<'_, '_, '_> {
     }
 
     // --- Helpers ---------------------------------------------------------
+
+    /// Gives the instructions emitted next `location`, or the function's
+    /// line when it is not known.
+    fn locate(&mut self, location: nir::Location) {
+        if let Some(scope) = self.scope {
+            self.wip.debug_location = debug::location(scope, location, self.function.line);
+        }
+    }
+
+    /// Describes `var` in the debug info, if it is a Gleam variable (see
+    /// [`debug::DebugInfo::variable`]).
+    fn describe(&mut self, var: Var, value: Value, argument: Option<u32>) {
+        if let (Some(scope), Some(debug)) = (self.scope, &self.state.debug) {
+            debug.variable(&mut self.wip, scope, self.function, var, value, argument);
+        }
+    }
 
     fn bind(&mut self, var: Var, value: Value) {
         *self
@@ -390,14 +415,24 @@ impl Body<'_, '_, '_> {
 
     // --- Statements ------------------------------------------------------
 
+    /// Emits `stmt`, then restores the debug location, so the code after a
+    /// branch's statement (another branch, a join point's body) does not
+    /// get its locations.
     fn stmt(&mut self, stmt: &Stmt) {
-        nir::with_stack(|| self.stmt_unguarded(stmt))
+        let location = self.wip.debug_location;
+        nir::with_stack(|| self.stmt_unguarded(stmt));
+        self.wip.debug_location = location;
     }
 
     fn stmt_unguarded(&mut self, mut stmt: &Stmt) {
         loop {
             match stmt {
                 Stmt::Let { var, expr, body } => {
+                    if let Some(info) = self.function.vars.get(var.0 as usize)
+                        && !info.location.is_none()
+                    {
+                        self.locate(info.location);
+                    }
                     if let Stmt::Return(returned) = &**body
                         && returned == var
                         && let Some(result) = self.tail_call(expr)
@@ -433,6 +468,7 @@ impl Body<'_, '_, '_> {
                         self.drop(dropped);
                     }
                     self.bind(*var, value);
+                    self.describe(*var, value, None);
                     if let Expr::Reset { unique: true, .. } = expr {
                         let _ = self.unique_tokens.insert(*var);
                     }
@@ -523,6 +559,10 @@ impl Body<'_, '_, '_> {
                     function,
                     line,
                 } => {
+                    self.locate(nir::Location {
+                        line: *line,
+                        column: 0,
+                    });
                     let message = match message {
                         Some(message) => self.var(*message),
                         None => self.int(0),

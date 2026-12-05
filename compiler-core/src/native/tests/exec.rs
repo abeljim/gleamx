@@ -120,9 +120,9 @@ cases!(
     use_expressions,
 );
 
-const ENTRY_MODULE: &str = "main";
-const EXEC_IO_GLEAM: &str = include_str!("exec/support/exec_io.gleam");
-const EXEC_FFI_C: &str = include_str!("exec/support/exec_ffi.c");
+pub(super) const ENTRY_MODULE: &str = "main";
+pub(super) const EXEC_IO_GLEAM: &str = include_str!("exec/support/exec_io.gleam");
+pub(super) const EXEC_FFI_C: &str = include_str!("exec/support/exec_ffi.c");
 
 fn cases_dir() -> Utf8PathBuf {
     Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/native/tests/exec/cases")
@@ -257,7 +257,7 @@ fn very_long_function() {
 /// twice: against the interfaces of the modules it imports as the type checker
 /// made them, and as read back from the build cache (in which constants lack
 /// some information), and both must give the same NIR.
-fn compile(sources: &[(EcoString, String)]) -> Vec<nir::Module> {
+pub(super) fn compile(sources: &[(EcoString, String)]) -> Vec<nir::Module> {
     let fresh = compile_with(sources, Interfaces::Fresh);
     let cached = compile_with(sources, Interfaces::Cached);
     for (fresh, cached) in fresh.iter().zip(&cached) {
@@ -342,6 +342,7 @@ fn compile_with(sources: &[(EcoString, String)], interfaces_kind: Interfaces) ->
             line_numbers: &line_numbers,
             path: &path,
             modules: &interfaces,
+            root: None,
         };
         nir.push(
             module_nir(&module_config)
@@ -488,12 +489,12 @@ fn c_scientific(x: f64) -> String {
 
 // --- Native executables --------------------------------------------------------
 
-fn tools_required() -> bool {
+pub(super) fn tools_required() -> bool {
     std::env::var("GLEAM_NATIVE_REQUIRE_TOOLS").is_ok_and(|value| value == "1")
 }
 
 /// clang 22 or newer, or `None` (after printing `skipped:`).
-fn clang() -> Option<&'static Path> {
+pub(super) fn clang() -> Option<&'static Path> {
     static CLANG: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let found = CLANG.get_or_init(|| match Tool::find(ToolKind::Clang) {
         Ok(tool) => Ok(tool.path().to_path_buf()),
@@ -513,10 +514,10 @@ fn clang() -> Option<&'static Path> {
 }
 
 /// A fresh directory, removed when dropped.
-struct TestDir(PathBuf);
+pub(super) struct TestDir(pub(super) PathBuf);
 
 impl TestDir {
-    fn new(name: &str) -> TestDir {
+    pub(super) fn new(name: &str) -> TestDir {
         let dir =
             std::env::temp_dir().join(format!("gleam-native-exec-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -524,7 +525,7 @@ impl TestDir {
         TestDir(dir)
     }
 
-    fn write(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+    pub(super) fn write(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, contents).expect("write test file");
         path
@@ -541,9 +542,16 @@ fn check_native(case: &Case, modules: &[nir::Module]) {
     let Some(clang) = clang() else { return };
     let dir = TestDir::new(&case.name);
     let mut inputs = vec![];
+    // With debug info, so every case also checks it is valid (clang drops
+    // invalid debug info with a warning).
+    let case_dir = cases_dir().join(&case.name);
     for module in modules {
         let file = crate::native::bitcode_file_name(&module.name);
-        inputs.push(dir.write(&file, llvm::module(module)));
+        let source = llvm::SourceFile {
+            path: format!("{}.gleam", module.name),
+            directory: case_dir.to_string(),
+        };
+        inputs.push(dir.write(&file, llvm::module(module, Some(&source))));
     }
     // `main` returning a `Float` is called through its `$boxed` wrapper.
     let mut main = crate::native::function_symbol(ENTRY_MODULE, "main");
@@ -563,18 +571,19 @@ fn check_native(case: &Case, modules: &[nir::Module]) {
         let exe = dir.0.join(format!("program{opt_level}"));
         let output = Command::new(clang)
             .arg(opt_level)
-            .arg("-w")
+            .arg("-g")
+            .arg("-Wno-override-module")
             .args(&inputs)
             .arg("-lm")
             .arg("-o")
             .arg(&exe)
             .output()
             .expect("run clang");
+        let clang_stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            output.status.success(),
-            "{}: clang {opt_level} failed:\n{}",
+            output.status.success() && !clang_stderr.contains("debug info"),
+            "{}: clang {opt_level} failed or dropped the debug info:\n{clang_stderr}",
             case.name,
-            String::from_utf8_lossy(&output.stderr)
         );
         let output = Command::new(&exe)
             .env("GLEAM_RT_CHECK_LEAKS", "1")

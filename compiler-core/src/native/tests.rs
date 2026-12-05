@@ -3,6 +3,7 @@
 mod bigint;
 mod bit_array;
 mod borrow;
+mod debug_info;
 mod exec;
 mod inspect;
 mod interp;
