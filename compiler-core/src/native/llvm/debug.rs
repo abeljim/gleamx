@@ -50,14 +50,13 @@ impl DebugInfo {
         let name = b.string(b"llvm.dbg.cu");
         b.add_named_metadata(name, &[unit]);
 
-        // The DWARF version clang uses for the C runtime and FFI files: a
-        // module without one gets DWARF 4, and GNU ld garbles the string
-        // offsets of a program mixing DWARF 4 and 5. Modules are compiled
-        // for the host (there is no cross-compilation yet).
-        let dwarf_version = if cfg!(target_vendor = "apple") { 4 } else { 5 };
+        // DWARF 4, which every target supports: the bitcode is the same for
+        // every target. With link-time optimisation the program gets the
+        // largest version of its modules, the one clang uses for the target
+        // (in the C runtime's and FFI files' modules).
         let flags = [
             module_flag(b, MODULE_FLAG_WARNING, b"Debug Info Version", 3),
-            module_flag(b, MODULE_FLAG_MAX, b"Dwarf Version", dwarf_version),
+            module_flag(b, MODULE_FLAG_MAX, b"Dwarf Version", 4),
         ];
         let name = b.string(b"llvm.module.flags");
         b.add_named_metadata(name, &flags);

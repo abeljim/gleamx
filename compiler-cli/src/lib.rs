@@ -237,6 +237,9 @@ enum Command {
         #[clap(long)]
         no_print_progress: bool,
 
+        #[command(flatten)]
+        native: NativeOptions,
+
         arguments: Vec<String>,
     },
 
@@ -251,6 +254,9 @@ enum Command {
         #[arg(long, ignore_case = true, help = runtime_doc())]
         runtime: Option<Runtime>,
 
+        #[command(flatten)]
+        native: NativeOptions,
+
         arguments: Vec<String>,
     },
 
@@ -264,6 +270,9 @@ enum Command {
 
         #[arg(long, ignore_case = true, help = runtime_doc())]
         runtime: Option<Runtime>,
+
+        #[command(flatten)]
+        native: NativeOptions,
 
         arguments: Vec<String>,
     },
@@ -340,6 +349,42 @@ pub enum ExportTarget {
         /// The path to write the JSON file to
         output: Utf8PathBuf,
     },
+    /// An executable for the native target, running a module's `main`
+    /// function
+    NativeExecutable {
+        /// The module whose `main` function the executable runs (default: the
+        /// project's main module)
+        #[arg(short, long)]
+        module: Option<String>,
+
+        #[command(flatten)]
+        native: NativeOptions,
+
+        /// The path to write the executable to (default:
+        /// `build/native-executable/[<triple>/]<module>`)
+        #[arg(long = "out")]
+        output: Option<Utf8PathBuf>,
+    },
+}
+
+/// How executables for the native target are linked.
+#[derive(Args, Debug, Clone, Default)]
+pub struct NativeOptions {
+    /// The target triple to link native executables for, such as
+    /// `aarch64-linux-gnu` (default: the host's). Implies `--target native`
+    #[arg(long)]
+    pub triple: Option<String>,
+
+    /// The sysroot to link native executables against (passed to clang)
+    #[arg(long)]
+    pub sysroot: Option<Utf8PathBuf>,
+}
+
+impl NativeOptions {
+    /// Whether any option is given, which requires the native target.
+    pub fn is_set(&self) -> bool {
+        self.triple.is_some() || self.sysroot.is_some()
+    }
 }
 
 #[derive(Args, Debug, Clone)]
@@ -622,6 +667,7 @@ fn parse_and_run_command() -> Result<(), Error> {
             runtime,
             module,
             no_print_progress,
+            native,
         } => {
             let paths = find_project_paths()?;
             run::command(
@@ -632,6 +678,7 @@ fn parse_and_run_command() -> Result<(), Error> {
                 module,
                 run::Which::Src,
                 no_print_progress,
+                &native,
             )
         }
 
@@ -639,6 +686,7 @@ fn parse_and_run_command() -> Result<(), Error> {
             target,
             arguments,
             runtime,
+            native,
         } => {
             let paths = find_project_paths()?;
             run::command(
@@ -649,6 +697,7 @@ fn parse_and_run_command() -> Result<(), Error> {
                 None,
                 run::Which::Test,
                 false,
+                &native,
             )
         }
 
@@ -656,6 +705,7 @@ fn parse_and_run_command() -> Result<(), Error> {
             target,
             arguments,
             runtime,
+            native,
         } => {
             let paths = find_project_paths()?;
             run::command(
@@ -666,6 +716,7 @@ fn parse_and_run_command() -> Result<(), Error> {
                 None,
                 run::Which::Dev,
                 false,
+                &native,
             )
         }
 
@@ -739,6 +790,14 @@ fn parse_and_run_command() -> Result<(), Error> {
         Command::Export(ExportTarget::PackageInformation { output }) => {
             let paths = find_project_paths()?;
             export::package_information(&paths, output)
+        }
+        Command::Export(ExportTarget::NativeExecutable {
+            module,
+            native,
+            output,
+        }) => {
+            let paths = find_project_paths()?;
+            export::native_executable(&paths, module, &native, output)
         }
     }
 }

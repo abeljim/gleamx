@@ -2,8 +2,9 @@
 //!
 //! See `docs/native-backend.md` for the value representation, object layout
 //! and calling convention. A module has no target triple or data layout:
-//! clang compiles it for its own (64-bit little-endian) target. Every value is
-//! an `i64` word.
+//! clang compiles it for the target it links for, any 64-bit little-endian
+//! one (see "Cross-compilation" in the design document). Every value is an
+//! `i64` word.
 //!
 //! - Gleam functions are `tailcc` with `i64` parameters and result; a call
 //!   whose result is returned straight away is a `tail call`, which LLVM

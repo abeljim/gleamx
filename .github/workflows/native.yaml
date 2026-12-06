@@ -10,6 +10,8 @@ on:
       - "compiler-core/src/native.rs"
       - "compiler-core/src/native/**"
       - "compiler-cli/src/native.rs"
+      - "compiler-cli/src/run.rs"
+      - "compiler-cli/src/export.rs"
       - "compiler-llvm-ir/**"
       - "docs/native-backend.md"
       - "test/project_native/**"
@@ -20,6 +22,8 @@ on:
       - "compiler-core/src/native.rs"
       - "compiler-core/src/native/**"
       - "compiler-cli/src/native.rs"
+      - "compiler-cli/src/run.rs"
+      - "compiler-cli/src/export.rs"
       - "compiler-llvm-ir/**"
       - "docs/native-backend.md"
       - "test/project_native/**"
@@ -63,10 +67,13 @@ jobs:
           curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
           echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" gdb
+          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" gdb \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
           # `clang`, `ld.lld` (for link-time optimisation), `opt` (which the
           # tests use to verify bitcode) and `llvm-dwarfdump` (to verify
-          # debug info) are LLVM 22's. gdb runs the debug info test.
+          # debug info) are LLVM 22's. gdb runs the debug info test. The
+          # aarch64 cross toolchain (whose C library and startup files clang
+          # finds by itself) and qemu run the cross-compilation steps.
           echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Install Erlang
         uses: erlef/setup-beam@v1
@@ -79,6 +86,7 @@ jobs:
           opt --version | head -n 3
           llvm-dwarfdump --version | head -n 2
           gdb --version | head -n 1
+          qemu-aarch64 --version | head -n 1
           erl -noshell -eval 'io:format("OTP ~s~n", [erlang:system_info(otp_release)]), halt().'
 
       - name: Native tests (lowering, rc, codegen, execution)
@@ -112,6 +120,24 @@ jobs:
           # Also linked without link-time optimisation, as when there is no
           # LLVM 22 lld.
           GLEAM_NATIVE_LTO=0 "$gleam" test --target native
+
+      - name: Cross-compiled to aarch64 and run under qemu
+        env:
+          GLEAM_NATIVE_RUNNER: "qemu-aarch64 -L /usr/aarch64-linux-gnu"
+          GLEAM_RT_CHECK_LEAKS: "1"
+          GLEAM_NATIVE_LTO: "1"
+        run: |
+          gleam="$GITHUB_WORKSPACE/target/debug/gleam"
+          triple=aarch64-linux-gnu
+          (cd test/language && "$gleam" test --triple "$triple")
+          cd test/project_native
+          "$gleam" export native-executable --triple "$triple"
+          executable="build/native-executable/$triple/project_native"
+          file "$executable" | tee /dev/stderr | grep -q "ARM aarch64"
+          output="$($GLEAM_NATIVE_RUNNER "$executable")"
+          [ "$output" = "Hello, from the native target!" ]
+          # Unsupported architectures are rejected.
+          if "$gleam" run --triple riscv64-linux-gnu; then exit 1; fi
 
       - name: The native gleam_stdlib's tests, natively (leak-checked) and on Erlang
         working-directory: native/gleam_stdlib

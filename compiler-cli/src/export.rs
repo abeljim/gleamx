@@ -6,6 +6,8 @@ use gleam_core::{
     paths::ProjectPaths,
 };
 
+use crate::NativeOptions;
+
 static ENTRYPOINT_FILENAME_POWERSHELL: &str = "entrypoint.ps1";
 static ENTRYPOINT_FILENAME_POSIX_SHELL: &str = "entrypoint.sh";
 
@@ -114,6 +116,52 @@ fn write_entrypoint_script(
     let text = entrypoint_template_path.replace("$PACKAGE_NAME_FROM_GLEAM", package_name);
     crate::fs::write(entrypoint_output_path, &text)?;
     crate::fs::make_executable(entrypoint_output_path)?;
+    Ok(())
+}
+
+/// Links an executable for the native target running `module`'s `main`
+/// function (the project's main module by default), for `native`'s target,
+/// and copies it to `out` (`build/native-executable/[<triple>/]<module>` by
+/// default).
+pub fn native_executable(
+    paths: &ProjectPaths,
+    module: Option<String>,
+    native: &NativeOptions,
+    out: Option<Utf8PathBuf>,
+) -> Result<()> {
+    let prepared = crate::run::prepare(
+        paths,
+        Some(Target::Native),
+        module,
+        crate::run::Which::Src,
+        false,
+        native,
+    )?;
+    let executable = crate::native::link_executable(
+        paths,
+        &prepared.built,
+        &prepared.root_config.name,
+        &prepared.module,
+        native,
+    )?;
+    let out = match out {
+        Some(out) => out,
+        None => {
+            let directory = paths.build_directory().join("native-executable");
+            let directory = match &native.triple {
+                Some(triple) => directory.join(crate::native::triple_directory(triple)),
+                None => directory,
+            };
+            directory.join(prepared.module.replace('/', "@"))
+        }
+    };
+    if let Some(parent) = out.parent() {
+        crate::fs::mkdir(parent)?;
+    }
+    crate::fs::copy(&executable, &out)?;
+
+    crate::cli::print_exported(&prepared.root_config.name);
+    println!("\nYour native executable has been generated to {out}.");
     Ok(())
 }
 

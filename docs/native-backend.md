@@ -27,9 +27,10 @@ link (compiler-cli): clang -O2 -g *.bc runtime/gleam_rt.c <ffi .c files> -o <exe
 Each stage is in `compiler-core/src/native/`. `nir.rs` defines the IR and its
 printer (snapshot tests print NIR before and after `rc`).
 
-Modules carry no target triple or data layout: clang compiles them for its own
-target. Only 64-bit little-endian targets are supported for now (x86_64,
-aarch64, riscv64).
+Modules carry no target triple or data layout: clang compiles them for the
+target it links for, so the same bitcode serves every target (see
+[Cross-compilation](#cross-compilation)). The supported architectures are
+x86_64 and aarch64.
 
 ## Values
 
@@ -792,9 +793,11 @@ Breakpoint 1, main.add (a=41, b=45) at main.gleam:4
 
 - A compile unit per module, for its source file (relative to the
   package's root, which is the compilation directory, so debuggers find the
-  sources). The `Dwarf Version` module flag is clang's default for the host
-  (5, or 4 on Apple platforms): a module without one gets DWARF 4, and GNU
-  ld garbles a program mixing DWARF 4 and 5.
+  sources). The `Dwarf Version` module flag is 4, which every target
+  supports, as the bitcode is the same for every target; it takes the
+  largest version of the linked modules, so with link-time optimisation the
+  program gets the version clang uses for the target in the C files' modules
+  (5 on Linux).
 - A subprogram per function, named after the Gleam function
   (`module.function`, or `module.function$1` for an anonymous function),
   without the suffixes of its compiled variants (`$borrow`, `$unique<mask>`,
@@ -824,6 +827,44 @@ it stops at a Gleam line and shows the backtrace above; the execution tests
 compile every case with debug info, so clang would drop invalid debug info
 with a warning they fail on.
 
+## Cross-compilation
+
+The bitcode has no target triple, so cross-compiling is linking it for
+another target:
+
+```sh
+gleam run --triple aarch64-linux-gnu          # implies --target native
+gleam export native-executable --triple aarch64-linux-gnu [--sysroot DIR] [--out PATH]
+```
+
+- `--triple` (on `gleam run`, `gleam test`, `gleam dev` and
+  `gleam export native-executable`) is passed to clang as `--target=` and
+  `--sysroot` as `--sysroot=`. clang needs the target's C library headers
+  and startup files: a sysroot, the cross toolchain it finds by itself
+  (Debian's `gcc-aarch64-linux-gnu`), or a clang wrapper for the target
+  (`GLEAM_CLANG=aarch64-unknown-linux-gnu-clang`, as from nixpkgs'
+  `pkgsCross`).
+- Link-time optimisation uses the lld for the target's object format
+  (`ld.lld`, `ld64.lld` for Apple triples, `lld-link` for MSVC ones).
+- Executables for a triple go to `_exe/<triple>/<module>`, next to the
+  host's `_exe/<module>`; the entry module's bitcode is shared.
+- `GLEAM_NATIVE_RUNNER`, a command line, runs executables through it:
+  `GLEAM_NATIVE_RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu" gleam test
+  --triple aarch64-linux-gnu` runs the tests in an emulator.
+- `gleam export native-executable` links without running, and copies the
+  executable to `--out`, or `build/native-executable/[<triple>/]<module>`.
+- Only x86_64 and aarch64 are supported (`gleam` rejects other
+  architectures): words hold pointers and object headers are stored as
+  little-endian words, so the target must be 64-bit and little-endian
+  (`gleam_rt.h` also checks), and Gleam calls rely on `tailcc` tail calls,
+  which LLVM 22 does not guarantee elsewhere: RISC-V rejects `tailcc`, and
+  LoongArch, PowerPC and MIPS compile tail calls needing more stack
+  arguments than the caller has as ordinary calls. wasm is a later phase.
+
+The language suite and the standard library's suite pass on aarch64 Linux
+under qemu, with and without link-time optimisation, and CI runs the
+language suite that way. Apple and Windows targets are untested.
+
 ## Building, running, testing
 
 - `gleam build --target native` writes `build/<mode>/native/<package>/_gleam_artefacts/<module>.bc`
@@ -836,9 +877,9 @@ with a warning they fail on.
   and link the `.bc` of every module in the build (every package's, found
   from the build's module interfaces, so stale files are ignored), every
   copied `.c` file and `gleam_rt.c` with
-  `clang -O2 -g -Wno-override-module [-flto -fuse-ld=lld] ... -I build/dev/native -o build/dev/native/<root package>/_exe/<module> -lm`,
-  then run the executable with the program's arguments and exit with its
-  status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
+  `clang -O2 -g -Wno-override-module [--target=<triple>] [--sysroot=<dir>] [-flto -fuse-ld=lld] ... -I build/dev/native -o build/dev/native/<root package>/_exe/[<triple>/]<module> -lm`,
+  then run the executable (through `$GLEAM_NATIVE_RUNNER` if set) with the
+  program's arguments and exit with its status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
   and `clang-22` on `PATH` reporting LLVM 22 or newer.
 - Link-time optimisation (`-flto -fuse-ld=lld`) is used when the lld clang
   would run (`clang -print-prog-name=ld.lld`; `ld64.lld` on macOS,
@@ -1072,5 +1113,5 @@ the expected output unchanged.
    `Int`s whose fixnums are their unboxed form (see "Ints" for why there is
    no raw `Int` representation), link-time optimisation. `native/bench`
    measures them.
-4. DWARF debug info (done, see "Debug info"), cross-compilation (target
-   triples), wasm.
+4. DWARF debug info (done, see "Debug info"), cross-compilation (done, see
+   "Cross-compilation"), wasm.

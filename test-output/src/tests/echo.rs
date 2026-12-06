@@ -8,7 +8,7 @@ use gleam_core::{
 };
 
 use gleam_cli::{
-    fs,
+    NativeOptions, fs,
     run::{self, Which},
 };
 
@@ -60,6 +60,7 @@ fn run_and_capture_output(
         Some(main_module.into()),
         Which::Src,
         true,
+        &NativeOptions::default(),
     )
     .expect("run setup");
 

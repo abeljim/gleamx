@@ -18,6 +18,15 @@
 #ifndef GLEAM_RT_H
 #define GLEAM_RT_H
 
+/* Words hold pointers and object headers are stored as little-endian
+ * words (see "Cross-compilation" in the design document). */
+#if !defined(__SIZEOF_POINTER__) || __SIZEOF_POINTER__ != 8
+#error "the Gleam native target needs a 64-bit platform"
+#endif
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "the Gleam native target needs a little-endian platform"
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>

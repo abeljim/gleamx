@@ -12,7 +12,7 @@ use gleam_core::{
     type_::ModuleFunction,
 };
 
-use crate::{config::PackageKind, fs::ProjectIO};
+use crate::{NativeOptions, config::PackageKind, fs::ProjectIO};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Which {
@@ -22,6 +22,7 @@ pub enum Which {
 }
 
 // TODO: test
+#[allow(clippy::too_many_arguments)]
 pub fn command(
     paths: &ProjectPaths,
     arguments: Vec<String>,
@@ -30,6 +31,7 @@ pub fn command(
     module: Option<String>,
     which: Which,
     no_print_progress: bool,
+    native: &NativeOptions,
 ) -> Result<(), Error> {
     // Don't exit on ctrl+c as it is used by child erlang shell
     ctrlc::set_handler(move || {}).expect("Error setting Ctrl-C handler");
@@ -41,11 +43,13 @@ pub fn command(
         module,
         which,
         no_print_progress,
+        native,
     )?;
     let status = ProjectIO::new().exec(command)?;
     std::process::exit(status);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn setup(
     paths: &ProjectPaths,
     arguments: Vec<String>,
@@ -54,79 +58,22 @@ pub fn setup(
     module: Option<String>,
     which: Which,
     no_print_progress: bool,
+    native: &NativeOptions,
 ) -> Result<Command, Error> {
-    // Validate the module path
-    if let Some(mod_path) = &module
-        && !is_gleam_module(mod_path)
-    {
-        return Err(Error::InvalidModuleName {
-            module: mod_path.to_owned(),
-        });
-    };
+    let Prepared {
+        built,
+        module,
+        target,
+        mod_config,
+        root_config,
+        main_function,
+    } = prepare(paths, target, module, which, no_print_progress, native)?;
 
     let telemetry: &'static dyn Telemetry = if no_print_progress {
         &NullTelemetry
     } else {
         &crate::cli::Reporter
     };
-
-    // Download dependencies
-    let manifest = if no_print_progress {
-        crate::build::download_dependencies(paths, NullTelemetry)?
-    } else {
-        crate::build::download_dependencies(paths, crate::cli::Reporter::new())?
-    };
-
-    // Get the config for the module that is being run to check the target.
-    // Also get the kind of the package the module belongs to: wether the module
-    // belongs to a dependency or to the root package.
-    let (mod_config, package_kind) = match &module {
-        Some(mod_path) => {
-            crate::config::find_package_config_for_module(mod_path, &manifest, paths)?
-        }
-        _ => (crate::config::root_config(paths)?, PackageKind::Root),
-    };
-
-    // The root config is required to run the project.
-    let root_config = crate::config::root_config(paths)?;
-
-    // Determine which module to run
-    let module = module.unwrap_or(match which {
-        Which::Src => root_config.name.to_string(),
-        Which::Test => format!("{}_test", &root_config.name),
-        Which::Dev => format!("{}_dev", &root_config.name),
-    });
-
-    let target = target.unwrap_or(mod_config.target);
-
-    let options = Options {
-        warnings_as_errors: false,
-        compile: match package_kind {
-            // If we're trying to run a dependecy module we do not compile and
-            // check the root package. So we can run the main function from a
-            // dependency's module even if the root package doesn't compile.
-            PackageKind::Dependency => Compile::DepsOnly,
-            PackageKind::Root => Compile::All,
-        },
-        codegen: Codegen::All,
-        mode: Mode::Dev,
-        target: Some(target),
-        root_target_support: match package_kind {
-            // The module we want to run is in the root package, so we make sure that the package
-            // can compile successfully for the current target.
-            PackageKind::Root => TargetSupport::Enforced,
-            // On the other hand, if we're trying to run a module that belongs to a dependency, we
-            // only care if the dependency can compile for the current target.
-            PackageKind::Dependency => TargetSupport::NotEnforced,
-        },
-        no_print_progress,
-    };
-
-    let built = crate::build::main(paths, options, manifest)?;
-
-    // A module can not be run if it does not exist or does not have a public main function.
-    let main_function = get_or_suggest_main_function(&built, &module, target)?;
-
     telemetry.running(&format!("{module}.main"));
 
     // Get the command to run the project.
@@ -164,9 +111,116 @@ pub fn setup(
                 &root_config.name,
                 &module,
                 arguments,
+                native,
             ),
         },
     }
+}
+
+/// A built project and the module to run.
+pub(crate) struct Prepared {
+    pub built: Built,
+    pub module: String,
+    pub target: Target,
+    /// The config of the package `module` belongs to.
+    pub mod_config: PackageConfig,
+    pub root_config: PackageConfig,
+    pub main_function: ModuleFunction,
+}
+
+/// Builds the project for running `module` (the default for `which` when
+/// `None`) on `target` (the native target when `native` options are given,
+/// else the module's package's), and checks it has a `main` function.
+pub(crate) fn prepare(
+    paths: &ProjectPaths,
+    target: Option<Target>,
+    module: Option<String>,
+    which: Which,
+    no_print_progress: bool,
+    native: &NativeOptions,
+) -> Result<Prepared, Error> {
+    // Validate the module path
+    if let Some(mod_path) = &module
+        && !is_gleam_module(mod_path)
+    {
+        return Err(Error::InvalidModuleName {
+            module: mod_path.to_owned(),
+        });
+    };
+
+    // Download dependencies
+    let manifest = if no_print_progress {
+        crate::build::download_dependencies(paths, NullTelemetry)?
+    } else {
+        crate::build::download_dependencies(paths, crate::cli::Reporter::new())?
+    };
+
+    // Get the config for the module that is being run to check the target.
+    // Also get the kind of the package the module belongs to: wether the module
+    // belongs to a dependency or to the root package.
+    let (mod_config, package_kind) = match &module {
+        Some(mod_path) => {
+            crate::config::find_package_config_for_module(mod_path, &manifest, paths)?
+        }
+        _ => (crate::config::root_config(paths)?, PackageKind::Root),
+    };
+
+    // The root config is required to run the project.
+    let root_config = crate::config::root_config(paths)?;
+
+    // Determine which module to run
+    let module = module.unwrap_or(match which {
+        Which::Src => root_config.name.to_string(),
+        Which::Test => format!("{}_test", &root_config.name),
+        Which::Dev => format!("{}_dev", &root_config.name),
+    });
+
+    let target = match target {
+        Some(target) => target,
+        None if native.is_set() => Target::Native,
+        None => mod_config.target,
+    };
+    if native.is_set() && target != Target::Native {
+        return Err(Error::NativeLinkOptionsForOtherTarget { target });
+    }
+    crate::native::check_options(native)?;
+
+    let options = Options {
+        warnings_as_errors: false,
+        compile: match package_kind {
+            // If we're trying to run a dependecy module we do not compile and
+            // check the root package. So we can run the main function from a
+            // dependency's module even if the root package doesn't compile.
+            PackageKind::Dependency => Compile::DepsOnly,
+            PackageKind::Root => Compile::All,
+        },
+        codegen: Codegen::All,
+        mode: Mode::Dev,
+        target: Some(target),
+        root_target_support: match package_kind {
+            // The module we want to run is in the root package, so we make sure that the package
+            // can compile successfully for the current target.
+            PackageKind::Root => TargetSupport::Enforced,
+            // On the other hand, if we're trying to run a module that belongs to a dependency, we
+            // only care if the dependency can compile for the current target.
+            PackageKind::Dependency => TargetSupport::NotEnforced,
+        },
+        no_print_progress,
+    };
+
+    let built = crate::build::main(paths, options, manifest)?;
+
+    // A module can not be run if it does not exist or does not have a public main function.
+    let main_function = get_or_suggest_main_function(&built, &module, target)?;
+
+    Ok(Prepared {
+        built,
+        module,
+        target,
+        mod_config,
+        root_config,
+        main_function,
+    })
 }
 
 fn run_erlang_command(

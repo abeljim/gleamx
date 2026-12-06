@@ -4,7 +4,12 @@
 //! packages' C FFI files and the C runtime into the build directory (see
 //! `PackageCompiler::perform_native_codegen`). `gleam run` and `gleam test`
 //! then write an entry module calling the main function, link everything into
-//! an executable with clang, and run it.
+//! an executable with clang, and run it; `gleam export native-executable`
+//! links it without running it.
+//!
+//! The bitcode has no target triple, so it is linked for any supported
+//! target: the host's, or `--triple`'s (see "Cross-compilation" in the design
+//! document).
 
 use camino::Utf8PathBuf;
 use ecow::EcoString;
@@ -18,7 +23,10 @@ use gleam_core::{
 };
 use gleam_llvm_ir::compile::{MIN_LLVM_MAJOR, driver::ToolVersion};
 
-use crate::fs::{self, ProjectIO};
+use crate::{
+    NativeOptions,
+    fs::{self, ProjectIO},
+};
 
 /// Environment variables naming the clang to link with, checked in order.
 const CLANG_ENVIRONMENT_VARIABLES: [&str; 2] = ["GLEAM_CLANG", "CLANG"];
@@ -29,45 +37,72 @@ const CLANG_PROGRAMS: [&str; 2] = ["clang", "clang-22"];
 /// Set to `0` to link without link-time optimisation.
 const LTO_ENVIRONMENT_VARIABLE: &str = "GLEAM_NATIVE_LTO";
 
+/// A command line running executables, which `gleam run` and `gleam test`
+/// put before the executable and its arguments: an emulator for another
+/// target's, such as `qemu-aarch64 -L /usr/aarch64-linux-gnu`.
+const RUNNER_ENVIRONMENT_VARIABLE: &str = "GLEAM_NATIVE_RUNNER";
+
 /// Links the module `module`, whose `main` function is run, and returns the
-/// command running the executable with `arguments`.
+/// command running the executable with `arguments`, through
+/// `GLEAM_NATIVE_RUNNER` if set.
 pub fn link_and_run_command(
     paths: &ProjectPaths,
     built: &Built,
     root_package: &str,
     module: &str,
     arguments: Vec<String>,
+    native: &NativeOptions,
 ) -> Result<Command, Error> {
-    let clang = find_clang()?;
-    let executable = link(paths, built, &clang, root_package, module)?;
+    let executable = link_executable(paths, built, root_package, module, native)?;
+    let runner = std::env::var(RUNNER_ENVIRONMENT_VARIABLE).unwrap_or_default();
+    let (program, args) = run_command(&runner, executable.to_string(), arguments);
     Ok(Command {
-        program: executable.to_string(),
-        args: arguments,
+        program,
+        args,
         env: vec![],
         cwd: None,
         stdio: Stdio::Inherit,
     })
 }
 
-/// Writes the entry module and links the program running `module.main`,
-/// returning the path of the executable:
-/// `build/dev/native/<root package>/_exe/<module>`, with `/` in the module
-/// name replaced by `@`.
-fn link(
+/// The program and arguments running `executable` with `arguments` through
+/// `runner`, a whitespace-separated command line (none when empty).
+fn run_command(runner: &str, executable: String, arguments: Vec<String>) -> (String, Vec<String>) {
+    let mut runner = runner.split_whitespace().map(String::from);
+    match runner.next() {
+        Some(program) => {
+            let args = runner.chain([executable]).chain(arguments).collect();
+            (program, args)
+        }
+        None => (executable, arguments),
+    }
+}
+
+/// Writes the entry module and links the program running `module.main` for
+/// `native`'s target, returning the path of the executable:
+/// `build/dev/native/<root package>/_exe/[<triple>/]<module>`, with `/` in
+/// the module name replaced by `@`.
+pub fn link_executable(
     paths: &ProjectPaths,
     built: &Built,
-    clang: &str,
     root_package: &str,
     module: &str,
+    native: &NativeOptions,
 ) -> Result<Utf8PathBuf, Error> {
+    let clang = find_clang()?;
     let target_directory = paths.build_directory_for_target(Mode::Dev, Target::Native);
-    let executable_directory = paths
+    let entry_directory = paths
         .build_directory_for_package(Mode::Dev, Target::Native, root_package)
         .join("_exe");
+    let executable_directory = match &native.triple {
+        Some(triple) => entry_directory.join(triple_directory(triple)),
+        None => entry_directory.clone(),
+    };
     fs::mkdir(&executable_directory)?;
 
+    // The entry module is the same for every target.
     let name = module.replace('/', "@");
-    let entry = executable_directory.join(format!("{name}.entry.bc"));
+    let entry = entry_directory.join(format!("{name}.entry.bc"));
     let tests = test_functions(paths, built, root_package);
     let main_returns_float = built
         .module_interfaces
@@ -83,7 +118,8 @@ fn link(
     // `-g`: the C runtime and FFI files get debug info like the modules
     // (see "Debug info" in the design document).
     let mut args = vec!["-O2".into(), "-g".into(), "-Wno-override-module".into()];
-    args.extend(lto_flags(clang)?);
+    args.extend(target_flags(native));
+    args.extend(lto_flags(&clang, native.triple.as_deref())?);
     args.extend(
         bitcode_files(paths, built)
             .into_iter()
@@ -106,7 +142,7 @@ fn link(
     args.push("-lm".into());
 
     let status = ProjectIO::new().exec(Command {
-        program: clang.into(),
+        program: clang.clone(),
         args,
         env: vec![],
         cwd: None,
@@ -114,11 +150,61 @@ fn link(
     })?;
     if status != 0 {
         return Err(Error::ShellCommand {
-            program: clang.into(),
+            program: clang,
             reason: ShellCommandFailureReason::Unknown,
         });
     }
     Ok(executable)
+}
+
+/// clang's flags for linking for `native`'s target and sysroot.
+fn target_flags(native: &NativeOptions) -> Vec<String> {
+    let triple = native
+        .triple
+        .iter()
+        .map(|triple| format!("--target={triple}"));
+    let sysroot = native
+        .sysroot
+        .iter()
+        .map(|sysroot| format!("--sysroot={sysroot}"));
+    triple.chain(sysroot).collect()
+}
+
+/// Checks that the native target supports `native`'s triple, before
+/// building anything.
+pub fn check_options(native: &NativeOptions) -> Result<(), Error> {
+    match &native.triple {
+        Some(triple) if !supported_triple(triple) => Err(Error::UnsupportedNativeTriple {
+            triple: triple.clone(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the native target supports `triple`'s architecture: x86_64 or
+/// aarch64. Words hold pointers and object headers are stored as
+/// little-endian words, so it must be 64-bit and little-endian, and Gleam
+/// functions rely on `tailcc` tail calls, which LLVM's other 64-bit backends
+/// do not guarantee (RISC-V rejects `tailcc`, LoongArch, PowerPC and MIPS
+/// compile such calls as ordinary calls).
+fn supported_triple(triple: &str) -> bool {
+    let architecture = triple.split('-').next().unwrap_or_default();
+    matches!(
+        architecture,
+        "x86_64" | "amd64" | "aarch64" | "arm64" | "arm64e"
+    )
+}
+
+/// The directory of `triple`'s executables: the triple, keeping only the
+/// characters of a triple.
+pub fn triple_directory(triple: &str) -> String {
+    triple
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' if triple != ".." => c,
+            _ => '_',
+        })
+        .collect()
 }
 
 /// Whether a function type returns a `Float`: such a function returns an
@@ -226,13 +312,14 @@ fn artefact_directory(paths: &ProjectPaths, package: &str) -> Utf8PathBuf {
 /// across modules and into the runtime, and only compiles the code that is
 /// reachable from the entry module. `GLEAM_NATIVE_LTO=0` turns it off and
 /// `GLEAM_NATIVE_LTO=1` makes a missing lld an error.
-fn lto_flags(clang: &str) -> Result<Vec<String>, Error> {
+fn lto_flags(clang: &str, triple: Option<&str>) -> Result<Vec<String>, Error> {
     let setting = std::env::var(LTO_ENVIRONMENT_VARIABLE).unwrap_or_default();
     if setting == "0" {
         return Ok(vec![]);
     }
+    let lld_program = lld_program(triple);
     let lld = match std::process::Command::new(clang)
-        .arg(format!("-print-prog-name={}", lld_program()))
+        .arg(format!("-print-prog-name={lld_program}"))
         .output()
     {
         Ok(output) if output.status.success() => {
@@ -250,18 +337,35 @@ fn lto_flags(clang: &str) -> Result<Vec<String>, Error> {
             Ok(vec!["-flto".into(), "-fuse-ld=lld".into()])
         }
         _ if setting == "1" => Err(Error::ShellProgramNotFound {
-            program: format!("{} (LLVM {MIN_LLVM_MAJOR} or newer)", lld_program()),
+            program: format!("{lld_program} (LLVM {MIN_LLVM_MAJOR} or newer)"),
             os: fs::get_os(),
         }),
         _ => Ok(vec![]),
     }
 }
 
-/// The name of the lld clang runs for `-fuse-ld=lld` on this platform.
-fn lld_program() -> &'static str {
-    if cfg!(target_os = "macos") {
+/// The name of the lld clang runs for `-fuse-ld=lld` when linking for
+/// `triple` (the host when `None`).
+fn lld_program(triple: Option<&str>) -> &'static str {
+    let (apple, windows_msvc) = match triple {
+        Some(triple) => {
+            let os = triple.split('-').skip(1).collect::<Vec<_>>();
+            let apple = os.iter().any(|part| {
+                ["apple", "darwin", "macos", "ios"]
+                    .iter()
+                    .any(|name| part.starts_with(name))
+            });
+            // `x86_64-pc-windows` is MSVC, like `...-windows-msvc`;
+            // `...-windows-gnu` (MinGW) uses ld.lld.
+            let windows_msvc =
+                os.contains(&"windows") && !os.iter().any(|part| part.starts_with("gnu"));
+            (apple, windows_msvc)
+        }
+        None => (cfg!(target_os = "macos"), cfg!(windows)),
+    };
+    if apple {
         "ld64.lld"
-    } else if cfg!(windows) {
+    } else if windows_msvc {
         "lld-link"
     } else {
         "ld.lld"
@@ -322,5 +426,97 @@ fn version_output(program: &str) -> Result<Option<String>, Error> {
             program: program.into(),
             reason: ShellCommandFailureReason::IoError(error.kind()),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(triple: Option<&str>, sysroot: Option<&str>) -> NativeOptions {
+        NativeOptions {
+            triple: triple.map(String::from),
+            sysroot: sysroot.map(Utf8PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn target_flags_for_the_host() {
+        assert!(target_flags(&options(None, None)).is_empty());
+    }
+
+    #[test]
+    fn target_flags_for_a_triple_and_sysroot() {
+        assert_eq!(
+            target_flags(&options(Some("aarch64-linux-gnu"), Some("/sysroot"))),
+            vec!["--target=aarch64-linux-gnu", "--sysroot=/sysroot"]
+        );
+    }
+
+    #[test]
+    fn lld_programs() {
+        assert_eq!(lld_program(Some("aarch64-linux-gnu")), "ld.lld");
+        assert_eq!(lld_program(Some("x86_64-unknown-linux-musl")), "ld.lld");
+        assert_eq!(lld_program(Some("arm64-apple-macos")), "ld64.lld");
+        assert_eq!(lld_program(Some("x86_64-apple-darwin23")), "ld64.lld");
+        assert_eq!(lld_program(Some("aarch64-unknown-freebsd")), "ld.lld");
+        assert_eq!(lld_program(Some("x86_64-pc-windows-msvc")), "lld-link");
+        assert_eq!(lld_program(Some("x86_64-pc-windows")), "lld-link");
+        assert_eq!(lld_program(Some("x86_64-w64-windows-gnu")), "ld.lld");
+    }
+
+    #[test]
+    fn supported_triples() {
+        assert!(supported_triple("x86_64-linux-gnu"));
+        assert!(supported_triple("aarch64-apple-macos"));
+        assert!(supported_triple("arm64-apple-macos"));
+        assert!(supported_triple("arm64e-apple-ios"));
+        assert!(!supported_triple("riscv64gc-unknown-linux-gnu"));
+        assert!(!supported_triple("loongarch64-unknown-linux-gnu"));
+        assert!(!supported_triple("powerpc64le-linux-gnu"));
+        assert!(!supported_triple("i686-linux-gnu"));
+        assert!(!supported_triple("armv7-unknown-linux-gnueabihf"));
+        assert!(!supported_triple("arm64_32-apple-watchos"));
+        assert!(!supported_triple("aarch64_be-linux-gnu"));
+        assert!(!supported_triple("powerpc64-linux-gnu"));
+        assert!(!supported_triple("s390x-linux-gnu"));
+        assert!(!supported_triple("wasm32-wasi"));
+    }
+
+    #[test]
+    fn triple_directories() {
+        assert_eq!(triple_directory("aarch64-linux-gnu"), "aarch64-linux-gnu");
+        assert_eq!(
+            triple_directory("x86_64-apple-macos14.0"),
+            "x86_64-apple-macos14.0"
+        );
+        assert_eq!(triple_directory("../x"), ".._x");
+        assert_eq!(triple_directory(".."), "__");
+    }
+
+    #[test]
+    fn run_commands() {
+        let arguments = vec!["a".to_string(), "b c".to_string()];
+        assert_eq!(
+            run_command("", "exe".into(), arguments.clone()),
+            ("exe".to_string(), arguments.clone())
+        );
+        assert_eq!(
+            run_command(
+                " qemu-aarch64  -L /usr/aarch64-linux-gnu ",
+                "exe".into(),
+                arguments
+            ),
+            (
+                "qemu-aarch64".to_string(),
+                vec![
+                    "-L".to_string(),
+                    "/usr/aarch64-linux-gnu".to_string(),
+                    "exe".to_string(),
+                    "a".to_string(),
+                    "b c".to_string(),
+                ]
+            )
+        );
     }
 }

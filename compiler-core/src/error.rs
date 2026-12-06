@@ -352,6 +352,15 @@ file_names.iter().map(|x| x.as_str()).join(", "))]
         /// The `--version` line, or `None` if no version could be read.
         version: Option<String>,
     },
+
+    /// `--triple` or `--sysroot`, which configure linking native
+    /// executables, given for another target.
+    #[error("--triple and --sysroot are only for the native target, not {target}")]
+    NativeLinkOptionsForOtherTarget { target: Target },
+
+    /// A `--triple` whose architecture the native target does not support.
+    #[error("the native target does not support {triple}")]
+    UnsupportedNativeTriple { triple: String },
 }
 
 // A wrapper that ignores the inner value for equality:
@@ -4639,6 +4648,32 @@ environment variable to the path of a newer clang."
                     location: None,
                 }]
             }
+
+            Error::UnsupportedNativeTriple { triple } => vec![Diagnostic {
+                title: "Unsupported target triple".into(),
+                text: wrap_format!(
+                    "The native target supports the x86_64 and aarch64 \
+architectures, and not `{triple}`."
+                ),
+                hint: Some(
+                    "Other architectures are 32-bit, big-endian, or have no \
+guaranteed tail calls in LLVM."
+                        .into(),
+                ),
+                level: Level::Error,
+                location: None,
+            }],
+
+            Error::NativeLinkOptionsForOtherTarget { target } => vec![Diagnostic {
+                title: "Native options for another target".into(),
+                text: format!(
+                    "`--triple` and `--sysroot` configure linking native executables, \
+but the target is {target}."
+                ),
+                hint: Some("Remove the `--target` flag, or use `--target native`.".into()),
+                level: Level::Error,
+                location: None,
+            }],
 
             Error::JavaScriptPreludeRequired => vec![Diagnostic {
                 title: "JavaScript prelude required".into(),
