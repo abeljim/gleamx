@@ -301,13 +301,12 @@ uint64_t gleam_rt_hash(gleam_value value) {
 
 static work_list order_list;
 
-/* Erlang's term order puts numbers before atoms, references, functions,
- * pids, tuples, maps, lists and binaries. Immediates are Ints, Bools, Nil,
+/* Erlang's term order puts numbers before references, functions, pids,
+ * tuples, maps, lists and binaries. Immediates are Ints, Bools, Nil,
  * `[]` or constructors without fields, which cannot be told apart: they all
  * count as numbers. */
 enum {
   RANK_NUMBER,
-  RANK_ATOM,
   RANK_REFERENCE,
   RANK_CLOSURE,
   RANK_PID,
@@ -332,9 +331,7 @@ static int order_rank(gleam_value value) {
   case GLEAM_KIND_BITS:
     return RANK_BYTES;
   case GLEAM_KIND_ID:
-    return gleam_id_which(value) == GLEAM_ID_ATOM        ? RANK_ATOM
-           : gleam_id_which(value) == GLEAM_ID_REFERENCE ? RANK_REFERENCE
-                                                         : RANK_PID;
+    return gleam_id_which(value) == GLEAM_ID_REFERENCE ? RANK_REFERENCE : RANK_PID;
   default:
     return RANK_NUMBER;
   }
@@ -433,13 +430,6 @@ static int order_shallow(gleam_value a, gleam_value b, int rank) {
     /* By size, then by hash: a total order, but not Erlang's. */
     int order = order_u64(dict_node_of(a)->size, dict_node_of(b)->size);
     return order != 0 ? order : order_u64(hash_value(a), hash_value(b));
-  }
-  case RANK_ATOM: {
-    size_t a_length, b_length;
-    const char *a_name = gleam_rt_atom_name(a, &a_length);
-    const char *b_name = gleam_rt_atom_name(b, &b_length);
-    int order = memcmp(a_name, b_name, a_length < b_length ? a_length : b_length);
-    return order != 0 ? order_sign(order) : order_u64(a_length, b_length);
   }
   case RANK_REFERENCE:
   case RANK_PID:

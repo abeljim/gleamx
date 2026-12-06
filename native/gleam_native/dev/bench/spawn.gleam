@@ -1,10 +1,10 @@
 //// Processes: spawning many short-lived ones, each sending a message back.
 
-import gleam/erlang/process.{type Subject}
+import gleam/native/process.{type Subject}
 import gleam/int
 import gleam/io
 
-const count = 20_000
+const count = 200_000
 
 pub fn main() {
   let parent = process.new_subject()

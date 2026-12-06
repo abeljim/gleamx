@@ -59,7 +59,7 @@ enum {
   GLEAM_KIND_INT = 5,     /* an Int outside the fixnum range (below) */
   GLEAM_KIND_DICT = 6,    /* a node of a Dict's trie (see "Dicts" below) */
   GLEAM_KIND_RAW_FIELDS = 7, /* count fields, some raw doubles, then their mask (below) */
-  GLEAM_KIND_ID = 8          /* a pid, reference or atom (see "Processes" below) */
+  GLEAM_KIND_ID = 8          /* a pid or reference (see "Processes" below) */
 };
 
 /* The most fields an object can have. */
@@ -820,16 +820,27 @@ static inline int gleam_is_dynamic_bool(gleam_value value) {
 /* --- Processes (gleam_rt_process.c) ----------------------------------- */
 
 /* BEAM-style processes, each with its own heap: see "Processes" in
- * docs/native-backend.md. Values sent between processes are copied.
+ * docs/native-backend.md. gleam_native's `gleam/native/process` is built on
+ * this API. Values sent between processes are copied.
  *
- * Pids, references and atoms are ID objects:
+ * Pids and references are ID objects:
  *
  *   offset 0   header: tag = GLEAM_ID_*, kind ID, count 0
  *   offset 8   uint64_t id
  *
- * Atoms are static objects, one per name (so equal atoms are the same
- * word), with their name after the id. */
-enum { GLEAM_ID_PID = 0, GLEAM_ID_REFERENCE = 1, GLEAM_ID_ATOM = 2 };
+ * The runtime makes the values of `gleam/native/process` types it
+ * delivers, so their constructors must stay in this order:
+ *
+ *   ExitReason   Normal (tag 0, no fields), Killed (tag 1, no fields),
+ *                Abnormal(reason: String) (tag 2)
+ *   Down         Down(monitor: Monitor, pid: Pid, reason: ExitReason)
+ *   ExitMessage  ExitMessage(pid: Pid, reason: ExitReason)
+ *
+ * A process's mailbox holds messages of three kinds: a subject's message
+ * (its key the subject's tag), a monitor's Down (its key the monitor's id)
+ * and a trapped exit's ExitMessage (key 0). */
+enum { GLEAM_ID_PID = 0, GLEAM_ID_REFERENCE = 1 };
+enum { GLEAM_MESSAGE_SUBJECT = 0, GLEAM_MESSAGE_DOWN = 1, GLEAM_MESSAGE_EXIT = 2 };
 
 static inline int gleam_is_id(gleam_value value, unsigned which) {
   return !gleam_is_immediate(value) && gleam_header_of(value)->kind == GLEAM_KIND_ID &&
@@ -843,15 +854,8 @@ static inline uint64_t gleam_id_value(gleam_value value) {
   return id;
 }
 
-/* The atom named by `length` bytes of `name` (never freed: owned or
- * borrowed alike), created if needed. */
-gleam_value gleam_rt_atom(const char *name, size_t length);
-/* The atom named `name`, or 0 if there is none yet. */
-gleam_value gleam_rt_atom_existing(const char *name, size_t length);
-/* The name of an atom (NUL-terminated), and its length in `*length`. */
-const char *gleam_rt_atom_name(gleam_value atom, size_t *length);
-
-/* A new unique reference (owned). */
+/* A new unique reference (owned). Subjects' tags, monitors, timers and
+ * names are references. */
 gleam_value gleam_rt_make_reference(void);
 
 /* The running process's Pid (owned). */
@@ -862,17 +866,19 @@ gleam_value gleam_rt_self(void);
  * new process runs once the running one waits or is preempted. */
 gleam_value gleam_rt_spawn(gleam_value function, int link);
 
-/* Sends `message` (owned) to the process `pid` (borrowed): a copy of it, in
- * the receiver's heap. Nothing happens if the process has exited. */
-void gleam_rt_send(gleam_value pid, gleam_value message);
+/* Sends `message` (owned) with `tag` to `destination` (borrowed: a Pid, or
+ * a name, a reference registered with gleam_rt_register): a copy of it, in
+ * the receiver's heap. Returns 0, dropping the message, if there is no such
+ * process. */
+int gleam_rt_send(gleam_value destination, uint64_t tag, gleam_value message);
 
 /* Takes the first message of the running process's mailbox that `match`
- * (called with `context` and the message, borrowed) accepts, waiting for
- * one for up to `timeout` milliseconds (forever if negative). Returns 1 and
- * stores the message (owned) in `*message`, or returns 0 on timeout.
- * `match` must not call Gleam code or receive. */
-int gleam_rt_receive(int (*match)(void *context, gleam_value message), void *context,
-                     int64_t timeout, gleam_value *message);
+ * (called with `context`, the message's GLEAM_MESSAGE_* kind and its key)
+ * accepts, waiting for one for up to `timeout` milliseconds (forever if
+ * negative). Returns 1 and stores the message's kind, key and value (owned)
+ * in `*kind`, `*key` and `*message`, or returns 0 on timeout. */
+int gleam_rt_receive(int (*match)(void *context, unsigned kind, uint64_t key), void *context,
+                     int64_t timeout, unsigned *kind, uint64_t *key, gleam_value *message);
 
 /* Drops every message of the running process's mailbox. */
 void gleam_rt_flush_messages(void);
@@ -887,51 +893,50 @@ int gleam_rt_is_alive(gleam_value pid);
 int gleam_rt_link(gleam_value pid);
 void gleam_rt_unlink(gleam_value pid);
 
-/* Monitors `pid` (borrowed): when it exits (or now, if it is not alive,
- * with reason `noproc`), the running process gets the message
- * `#(DOWN, monitor, process, pid, reason)` (the atoms `DOWN` and
- * `process`). Returns the monitor, a reference (owned). */
+/* Monitors `pid` (borrowed): when it exits (or now, with
+ * Abnormal("not alive"), if it is not alive), the running process gets a
+ * Down message. Returns the monitor, a reference (owned). */
 gleam_value gleam_rt_monitor(gleam_value pid);
-/* Stops a monitor (borrowed), removing its DOWN message if it came. */
+/* Stops a monitor (borrowed), removing its Down message if it came. */
 void gleam_rt_demonitor(gleam_value monitor);
 
-/* Sends an exit signal with `reason` (borrowed) to `pid` (borrowed), like
- * Erlang's `exit/2`: the atom `kill` kills it; a process trapping exits
- * gets the message `#(EXIT, sender, reason)`; others ignore `normal` and
- * exit with any other reason. Exiting processes send their reason to their
- * links the same way (but `kill` arrives as `killed`). */
+/* Sends an exit signal with `reason` (an ExitReason, borrowed) to `pid`
+ * (borrowed): a process trapping exits gets an ExitMessage; others ignore
+ * Normal and exit with any other reason. Exiting processes send their
+ * reason to their links the same way. */
 void gleam_rt_exit(gleam_value pid, gleam_value reason);
-/* Whether exit signals become `EXIT` messages for the running process. */
+/* Ends `pid` (borrowed), trapping exits or not, with reason Killed. */
+void gleam_rt_kill(gleam_value pid);
+/* Whether exit signals become ExitMessages for the running process. */
 void gleam_rt_trap_exits(int trap);
 
-/* Sends `message` (owned) to `destination` (borrowed: a Pid, or a name
- * atom, looked up then) after `delay` milliseconds. Returns the timer, a
- * reference (owned). */
-gleam_value gleam_rt_send_after(gleam_value destination, int64_t delay, gleam_value message);
+/* Sends `message` (owned) with `tag` to `destination` (borrowed, as for
+ * gleam_rt_send, a name being looked up then) after `delay` milliseconds.
+ * Returns the timer, a reference (owned). */
+gleam_value gleam_rt_send_after(gleam_value destination, uint64_t tag, int64_t delay,
+                                gleam_value message);
 /* Cancels a timer (borrowed): the milliseconds it had left, or -1 if it
  * already fired or was cancelled. */
 int64_t gleam_rt_cancel_timer(gleam_value timer);
 
+/* Registers the process `pid` under `name` (a reference; both borrowed): 0
+ * if the name is taken, the process is not alive or already has a name. */
+int gleam_rt_register(gleam_value name, gleam_value pid);
+/* 0 if `name` is not registered. */
+int gleam_rt_unregister(gleam_value name);
+/* The Pid registered under `name` (owned), or 0. */
+gleam_value gleam_rt_whereis(gleam_value name);
+
 /* Calls `closure` (a function without arguments, owned), catching a panic
  * in it: returns 1 and stores its result (owned) in `*result`, or returns 0
- * and stores the panic's reason in `*result` (owned): a dict like the
- * Erlang error of a Gleam panic, of the atoms `gleam_error` (the kind of
- * panic, an atom such as `panic`), `message` (a String), `module`,
- * `function` and `line`. */
+ * and stores the panic's exit reason, Abnormal(message), in `*result`
+ * (owned). */
 int gleam_rt_catch_panic_closure(gleam_value closure, gleam_value *result);
 
 /* Runs `run` in a new process and waits for it to exit: returns 1 if it
  * returned, 0 if it panicked or was killed. For test runners: like eunit,
  * each test runs in a process of its own. */
 int gleam_rt_run_in_process(gleam_value (*run)(void));
-
-/* Registers the process `pid` under `name` (an atom; both borrowed): 0 if
- * the name is taken, the process is not alive or already has a name. */
-int gleam_rt_register(gleam_value name, gleam_value pid);
-/* 0 if `name` is not registered. */
-int gleam_rt_unregister(gleam_value name);
-/* The Pid registered under `name` (owned), or 0. */
-gleam_value gleam_rt_whereis(gleam_value name);
 
 #ifdef __cplusplus
 }

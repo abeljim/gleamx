@@ -1,7 +1,8 @@
 /* The native test runner of gleeunit: runs every public function whose name
  * ends in `_test` in the test modules (the compiler lists them in
- * `gleam_rt_tests`), each in a process of its own, like eunit. Command line arguments, if any, limit
- * the run to the modules whose names contain one of them. */
+ * `gleam_rt_tests`), each in a process of its own, like eunit. Command line
+ * arguments, if any, limit the run to the modules whose names contain one of
+ * them. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

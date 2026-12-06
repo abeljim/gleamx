@@ -12,7 +12,10 @@
  * - Each process allocates in its own heap and only references objects of
  *   its heap (or static ones): a message is copied into the receiver's
  *   heap. When a process exits, its heap is freed all at once.
- * - Pids, references and atoms are ID objects (gleam_rt.h).
+ * - Pids and references are ID objects (gleam_rt.h).
+ * - The runtime makes the values of gleam_native's `gleam/native/process`
+ *   types that it delivers (exit reasons, `Down`, `ExitMessage`), with the
+ *   layouts gleam_rt.h gives.
  */
 #include <errno.h>
 #include <time.h>
@@ -21,7 +24,7 @@
 #include <sys/mman.h>
 #endif
 
-/* --- IDs: pids, references and atoms ------------------------------------ */
+/* --- IDs: pids and references ------------------------------------------- */
 
 static gleam_value id_new(uint16_t which, uint64_t id) {
   gleam_header *header = gleam_object_alloc(GLEAM_KIND_ID, which, 0, sizeof(uint64_t));
@@ -33,100 +36,18 @@ static uint64_t reference_counter;
 
 gleam_value gleam_rt_make_reference(void) { return id_new(GLEAM_ID_REFERENCE, ++reference_counter); }
 
-/* Atoms are static (immortal) ID objects, one per name, in a hash table
- * that only grows (like the BEAM's atom table). */
-typedef struct {
-  gleam_header header;
-  uint64_t id;
-  const char *name; /* NUL-terminated */
-  uint64_t length;
-} atom_object;
+/* --- Exit reasons ---------------------------------------------------------- */
 
-static atom_object **atom_table;
-static size_t atom_capacity; /* a power of 2, or 0 */
-static size_t atom_count;
+/* gleam/native/process.ExitReason: Normal, Killed, Abnormal(String). */
+#define REASON_NORMAL gleam_nullary(0)
+#define REASON_KILLED gleam_nullary(1)
 
-static uint64_t atom_hash(const char *name, size_t length) {
-  uint64_t h = 1469598103934665603u;
-  for (size_t i = 0; i < length; i++) {
-    h = (h ^ (unsigned char)name[i]) * 1099511628211u;
-  }
-  return h;
+/* Abnormal(text) (owned), in the current heap. */
+static gleam_value reason_abnormal(const char *text) {
+  gleam_value reason = gleam_object_new(2, 1);
+  gleam_set_field(reason, 0, gleam_string(text));
+  return reason;
 }
-
-/* The slot of the atom `name`, or of the free slot it would take. */
-static size_t atom_slot(const char *name, size_t length) {
-  size_t mask = atom_capacity - 1;
-  size_t i = (size_t)atom_hash(name, length) & mask;
-  for (;;) {
-    atom_object *atom = atom_table[i];
-    if (atom == NULL ||
-        (atom->length == length && memcmp(atom->name, name, length) == 0)) {
-      return i;
-    }
-    i = (i + 1) & mask;
-  }
-}
-
-static void atom_table_grow(void) {
-  size_t old_capacity = atom_capacity;
-  atom_object **old = atom_table;
-  atom_capacity = old_capacity == 0 ? 256 : 2 * old_capacity;
-  atom_table = (atom_object **)calloc(atom_capacity, sizeof(atom_object *));
-  if (atom_table == NULL) {
-    out_of_memory();
-  }
-  for (size_t i = 0; i < old_capacity; i++) {
-    if (old[i] != NULL) {
-      atom_table[atom_slot(old[i]->name, old[i]->length)] = old[i];
-    }
-  }
-  free(old);
-}
-
-gleam_value gleam_rt_atom_existing(const char *name, size_t length) {
-  if (atom_capacity == 0) {
-    return 0;
-  }
-  atom_object *atom = atom_table[atom_slot(name, length)];
-  return atom == NULL ? 0 : gleam_from_pointer(&atom->header);
-}
-
-gleam_value gleam_rt_atom(const char *name, size_t length) {
-  gleam_value existing = gleam_rt_atom_existing(name, length);
-  if (existing != 0) {
-    return existing;
-  }
-  if (2 * (atom_count + 1) > atom_capacity) {
-    atom_table_grow();
-  }
-  atom_object *atom = (atom_object *)malloc(sizeof(atom_object) + length + 1);
-  if (atom == NULL) {
-    out_of_memory();
-  }
-  char *copy = (char *)(atom + 1);
-  memcpy(copy, name, length);
-  copy[length] = '\0';
-  atom->header = (gleam_header){0, GLEAM_ID_ATOM, GLEAM_KIND_ID, 0};
-  atom->id = atom_count++;
-  atom->name = copy;
-  atom->length = length;
-  atom_table[atom_slot(name, length)] = atom;
-  return gleam_from_pointer(&atom->header);
-}
-
-const char *gleam_rt_atom_name(gleam_value atom, size_t *length) {
-  const atom_object *object = (const atom_object *)(const void *)gleam_header_of(atom);
-  *length = (size_t)object->length;
-  return object->name;
-}
-
-/* An atom from a C string literal. */
-static gleam_value atom_of(const char *name) { return gleam_rt_atom(name, strlen(name)); }
-
-/* The atoms the runtime uses, set by `processes_init`. */
-static gleam_value atom_normal, atom_kill, atom_killed, atom_noproc, atom_down, atom_exit,
-    atom_process;
 
 /* --- Context switches ---------------------------------------------------- */
 
@@ -212,6 +133,8 @@ void gleam_rt_context_switch(void **from, void *to) {
 
 typedef struct message {
   struct message *next;
+  uint32_t kind; /* GLEAM_MESSAGE_* */
+  uint64_t key;  /* a subject's tag, a monitor, or 0 */
   gleam_value value; /* in the receiver's heap */
 } message;
 
@@ -389,7 +312,7 @@ typedef struct gleam_process {
   id_list monitors;
   /* The monitors of it: (reference, watcher) pairs, flattened. */
   id_list watchers;
-  gleam_value name; /* its registered name (an atom), or 0 */
+  uint64_t name; /* its registered name (a reference's id), or 0 */
   struct gleam_process *next_runnable;
   struct gleam_process *previous_runnable;
 } gleam_process;
@@ -611,7 +534,7 @@ static void sleep_until(uint64_t deadline) {
 
 /* --- Timers -------------------------------------------------------------- */
 
-/* A timer wakes a waiting process (`reference` 0) or sends a message
+/* A timer wakes a waiting process (`destination` 0) or sends a message
  * (`gleam_rt_send_after`). The timers are a binary min-heap by deadline,
  * then creation order. */
 typedef struct {
@@ -620,6 +543,7 @@ typedef struct {
   uint64_t process;   /* waking: the process, and its wait */
   uint64_t wait;
   uint64_t reference; /* sending: the timer's reference id */
+  uint64_t tag;       /* sending: the subject's tag */
   gleam_value destination; /* sending: a Pid or a name, in timer_heap */
   gleam_value message;     /* sending: in timer_heap */
 } timer;
@@ -932,8 +856,9 @@ GLEAM_RT_PRESERVE_ALL void gleam_rt_stack_check(void) {
 
 /* --- Messages ---------------------------------------------------------------- */
 
-/* Appends `value` (in `process`'s heap, owned) to `process`'s messages. */
-static void deliver(gleam_process *process, gleam_value value) {
+/* Appends a message of `kind` with `key` and `value` (in `process`'s heap,
+ * owned) to `process`'s messages. */
+static void deliver(gleam_process *process, unsigned kind, uint64_t key, gleam_value value) {
   message *m = free_messages;
   if (m != NULL) {
     free_messages = m->next;
@@ -944,6 +869,8 @@ static void deliver(gleam_process *process, gleam_value value) {
     }
   }
   m->next = NULL;
+  m->kind = kind;
+  m->key = key;
   m->value = value;
   *process->last = m;
   process->last = &m->next;
@@ -952,19 +879,47 @@ static void deliver(gleam_process *process, gleam_value value) {
   }
 }
 
-void gleam_rt_send(gleam_value pid, gleam_value value) {
-  gleam_process *process = pid_process(pid);
+/* Delivers a copy of `value` (borrowed, from the current heap) to
+ * `process`. */
+static void deliver_copy(gleam_process *process, unsigned kind, uint64_t key, gleam_value value) {
+  deliver(process, kind, key, copy_value(process->heap, value));
+}
+
+static int registration_find(uint64_t name, size_t *index);
+
+typedef struct {
+  uint64_t name; /* a reference's id */
+  uint64_t process;
+} registration;
+
+static registration *registrations;
+static size_t registration_count;
+static size_t registration_capacity;
+
+/* The live process a destination (borrowed: a Pid, or a name) names. */
+static gleam_process *destination_process(gleam_value destination) {
+  if (gleam_id_which(destination) == GLEAM_ID_PID) {
+    return pid_process(destination);
+  }
+  size_t index;
+  return registration_find(gleam_id_value(destination), &index)
+             ? process_lookup(registrations[index].process)
+             : NULL;
+}
+
+int gleam_rt_send(gleam_value destination, uint64_t tag, gleam_value value) {
+  gleam_process *process = destination_process(destination);
   if (process == NULL) {
     gleam_drop(value);
-    return;
+    return 0;
   }
   if (process == current) {
-    deliver(process, value);
-    return;
+    deliver(process, GLEAM_MESSAGE_SUBJECT, tag, value);
+  } else {
+    deliver_copy(process, GLEAM_MESSAGE_SUBJECT, tag, value);
+    gleam_drop(value);
   }
-  gleam_value copy = copy_value(process->heap, value);
-  gleam_drop(value);
-  deliver(process, copy);
+  return 1;
 }
 
 /* Waits (sleeping, unless `on_message`) until `deadline` (0: forever) or,
@@ -985,8 +940,8 @@ static void wait_once(uint64_t deadline, int on_message, int *timer_set) {
   schedule();
 }
 
-int gleam_rt_receive(int (*match)(void *context, gleam_value message), void *context,
-                     int64_t timeout, gleam_value *result) {
+int gleam_rt_receive(int (*match)(void *context, unsigned kind, uint64_t key), void *context,
+                     int64_t timeout, unsigned *kind, uint64_t *key, gleam_value *result) {
   gleam_process *self = current;
   message **at = &self->messages;
   uint64_t deadline = timeout > 0 ? deadline_after(timeout) : 0;
@@ -995,11 +950,13 @@ int gleam_rt_receive(int (*match)(void *context, gleam_value message), void *con
   for (;;) {
     for (; *at != NULL; at = &(*at)->next) {
       message *m = *at;
-      if (match(context, m->value)) {
+      if (match(context, m->kind, m->key)) {
         *at = m->next;
         if (self->last == &m->next) {
           self->last = at;
         }
+        *kind = m->kind;
+        *key = m->key;
         *result = m->value;
         message_free(m);
         found = 1;
@@ -1045,30 +1002,11 @@ void gleam_rt_sleep(int64_t milliseconds) {
 
 /* --- Timers: firing, send_after ----------------------------------------- */
 
-static int registration_find(gleam_value name, size_t *index);
-
-typedef struct {
-  gleam_value name; /* an atom */
-  uint64_t process;
-} registration;
-
-static registration *registrations;
-
-/* The process a timer's destination names, if any. */
-static gleam_process *destination_process(gleam_value destination) {
-  if (gleam_id_which(destination) == GLEAM_ID_PID) {
-    return pid_process(destination);
-  }
-  size_t index;
-  return registration_find(destination, &index) ? process_lookup(registrations[index].process)
-                                                : NULL;
-}
-
 static void timers_fire(void) {
   uint64_t now = now_nanoseconds();
   while (timer_count != 0 && timers[0].deadline <= now) {
     timer t = timer_remove_at(0);
-    if (t.reference == 0) {
+    if (t.destination == 0) {
       gleam_process *process = process_lookup(t.process);
       if (process != NULL && process->state == PROCESS_WAITING && process->wait == t.wait) {
         make_runnable(process);
@@ -1077,18 +1015,20 @@ static void timers_fire(void) {
     }
     gleam_process *process = destination_process(t.destination);
     if (process != NULL) {
-      deliver(process, copy_value(process->heap, t.message));
+      deliver_copy(process, GLEAM_MESSAGE_SUBJECT, t.tag, t.message);
     }
     drop_in(&timer_heap, t.message);
     drop_in(&timer_heap, t.destination);
   }
 }
 
-gleam_value gleam_rt_send_after(gleam_value destination, int64_t delay, gleam_value value) {
+gleam_value gleam_rt_send_after(gleam_value destination, uint64_t tag, int64_t delay,
+                                gleam_value value) {
   gleam_value reference = gleam_rt_make_reference();
   timer t = {0};
   t.deadline = deadline_after(delay < 0 ? 0 : delay);
   t.reference = gleam_id_value(reference);
+  t.tag = tag;
   t.destination = copy_value(&timer_heap, destination);
   t.message = copy_value(&timer_heap, value);
   gleam_drop(value);
@@ -1099,7 +1039,7 @@ gleam_value gleam_rt_send_after(gleam_value destination, int64_t delay, gleam_va
 int64_t gleam_rt_cancel_timer(gleam_value reference) {
   uint64_t id = gleam_id_value(reference);
   for (size_t i = 0; i < timer_count; i++) {
-    if (timers[i].reference == id) {
+    if (timers[i].destination != 0 && timers[i].reference == id) {
       timer t = timer_remove_at(i);
       drop_in(&timer_heap, t.message);
       drop_in(&timer_heap, t.destination);
@@ -1112,10 +1052,7 @@ int64_t gleam_rt_cancel_timer(gleam_value reference) {
 
 /* --- Names ----------------------------------------------------------------- */
 
-static size_t registration_count;
-static size_t registration_capacity;
-
-static int registration_find(gleam_value name, size_t *index) {
+static int registration_find(uint64_t name, size_t *index) {
   for (size_t i = 0; i < registration_count; i++) {
     if (registrations[i].name == name) {
       *index = i;
@@ -1128,7 +1065,8 @@ static int registration_find(gleam_value name, size_t *index) {
 int gleam_rt_register(gleam_value name, gleam_value pid) {
   size_t index;
   gleam_process *process = pid_process(pid);
-  if (process == NULL || process->name != 0 || registration_find(name, &index)) {
+  uint64_t id = gleam_id_value(name);
+  if (process == NULL || process->name != 0 || registration_find(id, &index)) {
     return 0;
   }
   if (registration_count == registration_capacity) {
@@ -1139,12 +1077,12 @@ int gleam_rt_register(gleam_value name, gleam_value pid) {
       out_of_memory();
     }
   }
-  registrations[registration_count++] = (registration){name, process->id};
-  process->name = name;
+  registrations[registration_count++] = (registration){id, process->id};
+  process->name = id;
   return 1;
 }
 
-int gleam_rt_unregister(gleam_value name) {
+static int unregister_id(uint64_t name) {
   size_t index;
   if (!registration_find(name, &index)) {
     return 0;
@@ -1157,9 +1095,11 @@ int gleam_rt_unregister(gleam_value name) {
   return 1;
 }
 
+int gleam_rt_unregister(gleam_value name) { return unregister_id(gleam_id_value(name)); }
+
 gleam_value gleam_rt_whereis(gleam_value name) {
   size_t index;
-  if (!registration_find(name, &index)) {
+  if (!registration_find(gleam_id_value(name), &index)) {
     return 0;
   }
   return pid_new(registrations[index].process);
@@ -1167,36 +1107,32 @@ gleam_value gleam_rt_whereis(gleam_value name) {
 
 /* --- Exit signals, links and monitors --------------------------------------- */
 
-/* Delivers `#(EXIT, from, reason)` to `process` (reason borrowed from the
+/* Delivers ExitMessage(pid, reason) to `process` (reason borrowed from the
  * current heap). */
 static void deliver_exit_message(gleam_process *process, uint64_t from, gleam_value reason) {
   gleam_heap *here = current_heap;
   heap_switch(process->heap);
-  gleam_value fields[3] = {atom_exit, pid_new(from), copy_value(current_heap, reason)};
-  gleam_value value = gleam_tuple(3, fields);
+  gleam_value value = gleam_object_new(0, 2);
+  gleam_set_field(value, 0, pid_new(from));
+  gleam_set_field(value, 1, copy_value(current_heap, reason));
   heap_switch(here);
-  deliver(process, value);
+  deliver(process, GLEAM_MESSAGE_EXIT, 0, value);
 }
 
-/* Delivers `#(DOWN, monitor, process, pid, reason)` to `process` (reason
- * borrowed from the current heap). */
+/* Delivers Down(monitor, pid, reason) to `process` (reason borrowed from
+ * the current heap). */
 static void deliver_down(gleam_process *process, uint64_t monitor, uint64_t from,
                          gleam_value reason) {
   gleam_heap *here = current_heap;
   heap_switch(process->heap);
-  gleam_value fields[5] = {atom_down, id_new(GLEAM_ID_REFERENCE, monitor), atom_process,
-                           pid_new(from), copy_value(current_heap, reason)};
-  gleam_value value = gleam_tuple(5, fields);
+  gleam_value value = gleam_object_new(0, 3);
+  gleam_set_field(value, 0, id_new(GLEAM_ID_REFERENCE, monitor));
+  gleam_set_field(value, 1, pid_new(from));
+  gleam_set_field(value, 2, copy_value(current_heap, reason));
   heap_switch(here);
-  deliver(process, value);
+  deliver(process, GLEAM_MESSAGE_DOWN, monitor, value);
 }
 
-/* An exit signal with `reason` (borrowed, from the current heap) from
- * process `from` to `process`: through a link (`linked`) or from
- * `gleam_rt_exit`. Like Erlang's: a process trapping exits gets an `EXIT`
- * message, unless `reason` is `kill` (not through a link), which always
- * kills it (with reason `killed`); others ignore `normal` and exit with any
- * other reason. */
 /* How many processes that were not running are being ended (their exits
  * signal their links, which can end other ones), and the exit reason of a
  * fatal signal to the current process met meanwhile (in its heap), or 0:
@@ -1205,16 +1141,20 @@ static void deliver_down(gleam_process *process, uint64_t monitor, uint64_t from
 static int ending;
 static gleam_value deferred_exit;
 
-static void exit_signal(gleam_process *process, uint64_t from, gleam_value reason, int linked) {
-  int kill = !linked && reason == atom_kill;
+/* An exit signal with `reason` (an ExitReason, borrowed, from the current
+ * heap) from process `from` to `process` (through a link, or from
+ * gleam_rt_exit), or a kill (`kill`), which always ends the process, with
+ * reason Killed. A process trapping exits gets an ExitMessage; others
+ * ignore Normal and exit with any other reason. */
+static void exit_signal(gleam_process *process, uint64_t from, gleam_value reason, int kill) {
   if (!kill && process->trap_exits) {
     deliver_exit_message(process, from, reason);
     return;
   }
-  if (!kill && reason == atom_normal) {
+  if (!kill && reason == REASON_NORMAL) {
     return;
   }
-  gleam_value final = kill ? atom_killed : reason;
+  gleam_value final = kill ? REASON_KILLED : reason;
   if (process == current) {
     if (ending != 0) {
       if (deferred_exit == 0) {
@@ -1258,6 +1198,13 @@ void gleam_rt_exit(gleam_value pid, gleam_value reason) {
   }
 }
 
+void gleam_rt_kill(gleam_value pid) {
+  gleam_process *process = pid_process(pid);
+  if (process != NULL) {
+    exit_signal(process, current->id, REASON_KILLED, 1);
+  }
+}
+
 void gleam_rt_trap_exits(int trap) { current->trap_exits = (uint32_t)(trap != 0); }
 
 int gleam_rt_is_alive(gleam_value pid) { return pid_process(pid) != NULL; }
@@ -1269,18 +1216,16 @@ int gleam_rt_link(gleam_value pid) {
   if (process == NULL) {
     return 0;
   }
-  if (process == current) {
-    return 1;
+  if (process != current) {
+    id_set_add(&current->links, process->id);
+    id_set_add(&process->links, current->id);
   }
-  id_set_add(&current->links, process->id);
-  id_set_add(&process->links, current->id);
   return 1;
 }
 
 void gleam_rt_unlink(gleam_value pid) {
   gleam_process *process = pid_process(pid);
-  uint64_t id = gleam_id_value(pid);
-  id_set_remove(&current->links, id);
+  id_set_remove(&current->links, gleam_id_value(pid));
   if (process != NULL) {
     id_set_remove(&process->links, current->id);
   }
@@ -1306,7 +1251,9 @@ gleam_value gleam_rt_monitor(gleam_value pid) {
   uint64_t id = gleam_id_value(reference);
   gleam_process *process = pid_process(pid);
   if (process == NULL) {
-    deliver_down(current, id, gleam_id_value(pid), atom_noproc);
+    gleam_value reason = reason_abnormal("not alive");
+    deliver_down(current, id, gleam_id_value(pid), reason);
+    gleam_drop(reason);
     return reference;
   }
   id_list_push(&current->monitors, id);
@@ -1316,16 +1263,6 @@ gleam_value gleam_rt_monitor(gleam_value pid) {
   return reference;
 }
 
-/* Whether `value` is the DOWN message of monitor `reference`. */
-static int is_down_of(gleam_value value, uint64_t reference) {
-  if (!gleam_is_fields(value) || gleam_header_of(value)->count != 5 ||
-      gleam_field(value, 0) != atom_down) {
-    return 0;
-  }
-  gleam_value monitor = gleam_field(value, 1);
-  return gleam_is_id(monitor, GLEAM_ID_REFERENCE) && gleam_id_value(monitor) == reference;
-}
-
 void gleam_rt_demonitor(gleam_value monitor) {
   uint64_t reference = gleam_id_value(monitor);
   uint64_t target = pair_remove(&current->monitors, reference);
@@ -1333,10 +1270,10 @@ void gleam_rt_demonitor(gleam_value monitor) {
   if (process != NULL) {
     (void)pair_remove(&process->watchers, reference);
   }
-  /* Like `erlang:demonitor(Monitor, [flush])`. */
+  /* Its Down message, if it came, goes too. */
   for (message **at = &current->messages; *at != NULL;) {
     message *m = *at;
-    if (is_down_of(m->value, reference)) {
+    if (m->kind == GLEAM_MESSAGE_DOWN && m->key == reference) {
       *at = m->next;
       if (current->last == &m->next) {
         current->last = at;
@@ -1361,7 +1298,7 @@ static void process_finish(gleam_process *process, gleam_value reason) {
   process->state = PROCESS_EXITED;
   process_table_remove(process);
   if (process->name != 0) {
-    (void)gleam_rt_unregister(process->name);
+    (void)unregister_id(process->name);
   }
   for (size_t i = 0; i < process->monitors.length; i += 2) {
     gleam_process *target = process_lookup(process->monitors.items[i + 1]);
@@ -1382,7 +1319,7 @@ static void process_finish(gleam_process *process, gleam_value reason) {
     gleam_process *linked = process_lookup(id);
     if (linked != NULL) {
       id_set_remove(&linked->links, process->id);
-      exit_signal(linked, process->id, reason, 1);
+      exit_signal(linked, process->id, reason, 0);
     }
   }
 }
@@ -1438,9 +1375,9 @@ gleam_value gleam_rt_spawn(gleam_value function, int link) {
     fputs("error: processes are not supported on this platform yet\n", stderr);
     exit(1);
   }
-  gleam_process *process = (gleam_process *)calloc(1, sizeof(gleam_process));
   /* `function` is GLEAM_NIL for gleam_rt_run_in_process, which sets
    * `c_entry`. */
+  gleam_process *process = (gleam_process *)calloc(1, sizeof(gleam_process));
   if (process == NULL) {
     out_of_memory();
   }
@@ -1505,7 +1442,21 @@ GLEAM_NORETURN static void process_entry(void) {
     current->entry = 0;
     gleam_drop(gleam_rt_call0(entry));
   }
-  process_exit(atom_normal, 1);
+  process_exit(REASON_NORMAL, 1);
+}
+
+/* Writes an exit reason (borrowed) to stderr. */
+static void reason_print(gleam_value reason) {
+  if (reason == REASON_NORMAL) {
+    fputs("Normal", stderr);
+  } else if (reason == REASON_KILLED) {
+    fputs("Killed", stderr);
+  } else {
+    gleam_value text = gleam_field(reason, 0);
+    fputs("Abnormal(", stderr);
+    fwrite(gleam_string_data(text), 1, gleam_string_length(text), stderr);
+    fputs(")", stderr);
+  }
 }
 
 /* `self` (the current process) ends with its `exit_reason`, after an exit
@@ -1516,13 +1467,11 @@ GLEAM_NORETURN static void process_die(gleam_process *self) {
   if (self != &main_process) {
     longjmp(*self->top_handler, 1);
   }
-  gleam_value text = gleam_inspect_untyped(self->exit_reason);
   fflush(stdout);
   fputs("error: exit\n", stderr);
   fputs("message: The main process got an exit signal: ", stderr);
-  fwrite(gleam_string_data(text), 1, gleam_string_length(text), stderr);
+  reason_print(self->exit_reason);
   fputc('\n', stderr);
-  gleam_drop(text);
   if (panic_handler != NULL) {
     longjmp(*panic_handler, 1);
   }
@@ -1531,21 +1480,11 @@ GLEAM_NORETURN static void process_die(gleam_process *self) {
 
 /* --- Panics in processes ---------------------------------------------------- */
 
-/* The exit reason of a panic, like Erlang's: a dict of `gleam_error` (the
- * kind of panic, an atom), `message`, `module`, `function` and `line`. */
-static gleam_value panic_reason(const char *kind, gleam_value message, const char *module,
-                                size_t module_length, const char *function,
-                                size_t function_length, uint32_t line) {
-  gleam_value dict = gleam_rt_dict_new();
-  dict = gleam_rt_dict_insert(dict, atom_of("gleam_error"), atom_of(kind));
-  dict = gleam_rt_dict_insert(dict, atom_of("message"), message);
-  if (module != NULL) {
-    dict = gleam_rt_dict_insert(dict, atom_of("module"), gleam_string_new(module, module_length));
-    dict = gleam_rt_dict_insert(dict, atom_of("function"),
-                                gleam_string_new(function, function_length));
-    dict = gleam_rt_dict_insert(dict, atom_of("line"), gleam_int((int64_t)line));
-  }
-  return dict;
+/* The exit reason of a panic: Abnormal(message). */
+static gleam_value panic_reason(gleam_value message) {
+  gleam_value reason = gleam_object_new(2, 1);
+  gleam_set_field(reason, 0, message);
+  return reason;
 }
 
 /* Writes the panicking process to stderr, if it is not the main one. */
@@ -1556,7 +1495,6 @@ static void report_process(void) {
     fprintf(stderr, "process: %s\n", pid);
   }
 }
-
 
 /* Sets the exit reason of `process` (in its heap), dropping the one it had
  * (if any). */
@@ -1575,7 +1513,7 @@ static gleam_value process_panic_caught(void) {
   current->panic_caught = 1;
   gleam_value reason = current->exit_reason;
   current->exit_reason = 0;
-  return reason == 0 ? GLEAM_NIL : reason;
+  return reason == 0 ? reason_abnormal("panic") : reason;
 }
 
 int gleam_rt_catch_panic_closure(gleam_value closure, gleam_value *result) {
@@ -1593,10 +1531,9 @@ int gleam_rt_catch_panic_closure(gleam_value closure, gleam_value *result) {
   return 1;
 }
 
-/* Whether a message is the DOWN message of the monitor `context` points
- * to (a reference id). */
-static int match_down(void *context, gleam_value value) {
-  return is_down_of(value, *(uint64_t *)context);
+/* Whether a message is the Down message of the monitor `context` points to. */
+static int match_down(void *context, unsigned kind, uint64_t key) {
+  return kind == GLEAM_MESSAGE_DOWN && key == *(uint64_t *)context;
 }
 
 int gleam_rt_run_in_process(gleam_value (*run)(void)) {
@@ -1612,9 +1549,11 @@ int gleam_rt_run_in_process(gleam_value (*run)(void)) {
   pid_process(pid)->c_entry = run;
   gleam_value monitor = gleam_rt_monitor(pid);
   uint64_t reference = gleam_id_value(monitor);
+  unsigned kind;
+  uint64_t key;
   gleam_value down;
-  (void)gleam_rt_receive(match_down, &reference, -1, &down);
-  int normal = gleam_field(down, 4) == atom_normal;
+  (void)gleam_rt_receive(match_down, &reference, -1, &kind, &key, &down);
+  int normal = gleam_field(down, 2) == REASON_NORMAL;
   gleam_drop(down);
   gleam_drop(monitor);
   gleam_drop(pid);
@@ -1647,18 +1586,6 @@ static void processes_init(void) {
   main_process.stack_floor = gleam_rt_stack_limit;
   main_process.deep = 1;
   process_table_add(&main_process);
-  atom_normal = atom_of("normal");
-  atom_kill = atom_of("kill");
-  atom_killed = atom_of("killed");
-  atom_noproc = atom_of("noproc");
-  atom_down = atom_of("DOWN");
-  atom_exit = atom_of("EXIT");
-  atom_process = atom_of("process");
-  /* Atoms every Erlang system has, for `atom.get`. */
-  static const char *const common[] = {"ok", "error", "true", "false", "nil", "undefined", "infinity"};
-  for (size_t i = 0; i < sizeof common / sizeof common[0]; i++) {
-    (void)atom_of(common[i]);
-  }
   process_stack_bytes = DEFAULT_PROCESS_STACK_BYTES;
   const char *size = getenv("GLEAM_RT_STACK_SIZE");
   if (size != NULL) {

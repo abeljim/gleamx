@@ -1,12 +1,9 @@
-//// Processes beyond the upstream tests, written for the native runtime
-//// (see "Processes" in the gleamx repository's docs/native-backend.md):
-//// scheduling, preemption, copying messages, exits. They pass on Erlang too,
-//// but for the `@target(native)` ones.
+//// Scheduling, preemption, copying messages, exits.
 
 import gleam/dict
-import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/list
+import gleam/native/process.{type Subject}
 
 pub fn ping_pong_test() {
   let parent = process.new_subject()
@@ -126,7 +123,7 @@ pub fn exit_through_links_test() {
     })
   let assert Ok(last) = process.receive(parent, 1000)
   process.send_abnormal_exit(last, "boom")
-  let assert Ok(process.ExitMessage(pid, process.Abnormal(_))) =
+  let assert Ok(process.ExitMessage(pid, process.Abnormal("boom"))) =
     process.new_selector()
     |> process.select_trapped_exits(fn(x) { x })
     |> process.selector_receive(1000)
@@ -172,7 +169,7 @@ pub fn kill_through_links_test() {
   let monitor = process.monitor(killer)
   let assert Ok(#(a, b, go)) = process.receive(parent, 1000)
   process.send(go, Nil)
-  let assert Ok(process.ProcessDown(m, _, process.Killed)) =
+  let assert Ok(process.Down(m, _, process.Killed)) =
     process.new_selector()
     |> process.select_monitors(fn(x) { x })
     |> process.selector_receive(1000)
@@ -185,7 +182,7 @@ pub fn monitor_dead_process_test() {
   let pid = process.spawn_unlinked(fn() { Nil })
   process.sleep(5)
   let monitor = process.monitor(pid)
-  let assert Ok(process.ProcessDown(m, p, process.Abnormal(_))) =
+  let assert Ok(process.Down(m, p, process.Abnormal("not alive"))) =
     process.new_selector()
     |> process.select_monitors(fn(x) { x })
     |> process.selector_receive(1000)
@@ -194,7 +191,7 @@ pub fn monitor_dead_process_test() {
 }
 
 pub fn send_after_name_test() {
-  let name = process.new_name("send_after")
+  let name = process.new_name()
   let assert Ok(Nil) = process.register(process.self(), name)
   let subject = process.named_subject(name)
   process.send_after(subject, 5, "later")
@@ -207,27 +204,25 @@ pub fn send_after_name_test() {
 pub fn panic_exit_reason_test() {
   let pid = process.spawn_unlinked(fn() { panic as "on purpose" })
   let monitor = process.monitor(pid)
-  let assert Ok(process.ProcessDown(m, _, process.Abnormal(_))) =
+  let assert Ok(process.Down(m, _, process.Abnormal("on purpose"))) =
     process.new_selector()
     |> process.select_monitors(fn(x) { x })
     |> process.selector_receive(1000)
   assert m == monitor
 }
 
-@target(native)
 /// Running out of stack ends the process (on Erlang the stack grows until
 /// memory runs out).
 pub fn stack_overflow_test() {
   let pid = process.spawn_unlinked(fn() { deep(0) })
   let monitor = process.monitor(pid)
-  let assert Ok(process.ProcessDown(m, _, process.Abnormal(_))) =
+  let assert Ok(process.Down(m, _, process.Abnormal("stack overflow"))) =
     process.new_selector()
     |> process.select_monitors(fn(x) { x })
     |> process.selector_receive(10_000)
   assert m == monitor
 }
 
-@target(native)
 fn deep(n: Int) -> Int {
   1 + deep(n + 1)
 }

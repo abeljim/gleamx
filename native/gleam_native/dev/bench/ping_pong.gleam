@@ -1,6 +1,6 @@
 //// Messages: two processes sending an Int back and forth.
 
-import gleam/erlang/process.{type Subject}
+import gleam/native/process.{type Subject}
 import gleam/int
 import gleam/io
 

@@ -1,19 +1,13 @@
 /* The native test runner of gleeunit: runs every public function whose name
  * ends in `_test` in the test modules (the compiler lists them in
- * `gleam_rt_tests`), each in a process of its own, like eunit. Command line arguments, if any, limit
- * the run to the modules whose names contain one of them. */
+ * `gleam_rt_tests`), each in a process of its own, like eunit. Command line
+ * arguments, if any, limit the run to the modules whose names contain one of
+ * them. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "gleam_rt.h"
-
-/* Panics are reported by the runtime as they happen, so the reporting module
- * gets no panic values or files to read on this target. */
-gleam_value gleeunit_native_error_nil(gleam_value ignored) {
-  (void)ignored;
-  return gleam_error(GLEAM_NIL);
-}
 
 static int ends_with(const char *string, const char *suffix) {
   size_t length = strlen(string);

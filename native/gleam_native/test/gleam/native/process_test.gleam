@@ -1,17 +1,9 @@
-import gleam/dynamic
-import gleam/dynamic/decode
-import gleam/erlang/atom
-import gleam/erlang/process.{ProcessDown}
 import gleam/float
-import gleam/function
 import gleam/int
 import gleam/list
+import gleam/native/process.{Down}
 import gleam/option.{Some}
 import gleam/set
-
-@external(erlang, "gleam_erlang_ffi", "identity")
-@external(native, "../../gleam_erlang_test_ffi.c", "gleam_erlang_test_identity")
-fn unsafe_coerce(a: dynamic.Dynamic) -> anything
 
 pub fn self_test() {
   let subject = process.new_subject()
@@ -38,20 +30,20 @@ pub fn subject_owner_test() {
 pub fn new_name_test() {
   let assert 1000 =
     list.repeat(Nil, 1000)
-    |> list.map(fn(_) { process.new_name("name") })
+    |> list.map(fn(_) { process.new_name() })
     |> set.from_list
     |> set.size
 }
 
 pub fn subject_name_test() {
-  let name = process.new_name("name")
+  let name = process.new_name()
   let subject = process.named_subject(name)
   assert process.subject_name(subject) == Ok(name)
   assert process.subject_name(process.new_subject()) == Error(Nil)
 }
 
 pub fn subject_owner_named_test() {
-  let name = process.new_name("name")
+  let name = process.new_name()
   let subject = process.named_subject(name)
   let assert Ok(_) = process.register(process.self(), name)
   let assert True = process.subject_owner(subject) == Ok(process.self())
@@ -59,7 +51,7 @@ pub fn subject_owner_named_test() {
 }
 
 pub fn subject_owner_named_unregistered_test() {
-  let name = process.new_name("name")
+  let name = process.new_name()
   let subject = process.named_subject(name)
   let assert Error(Nil) = process.subject_owner(subject)
 }
@@ -83,8 +75,7 @@ pub fn receive_test() {
   let assert Error(Nil) = process.receive(subject, 0)
 }
 
-@external(erlang, "gleam_erlang_test_ffi", "assert_gleam_panic")
-@external(native, "../../gleam_erlang_test_ffi.c", "gleam_erlang_test_assert_panic")
+@external(native, "../../gleam_native_test_ffi.c", "gleam_native_test_assert_panic")
 fn assert_panic(f: fn() -> t) -> String
 
 pub fn receive_other_test() {
@@ -173,11 +164,11 @@ pub fn monitor_abnormal_exit_test() {
   assert monitor_process_exit(fn() {
       process.send_abnormal_exit(process.self(), "reason")
     })
-    == process.Abnormal(dynamic.string("reason"))
+    == process.Abnormal("reason")
 }
 
 /// Spawns a child, monitors exits, runs `terminating_with` in the child,
-/// checks that a `ProcessDown` is received, and finally returns the exit reason.
+/// checks that a `Down` is received, and finally returns the exit reason.
 fn monitor_process_exit(terminating_with: fn() -> Nil) -> process.ExitReason {
   // Spawn child
   let parent_subject = process.new_subject()
@@ -204,7 +195,7 @@ fn monitor_process_exit(terminating_with: fn() -> Nil) -> process.ExitReason {
   process.send(child_subject, Nil)
 
   // We get a process down message!
-  let assert Ok(ProcessDown(downed_monitor, downed_pid, reason)) =
+  let assert Ok(Down(downed_monitor, downed_pid, reason)) =
     process.selector_receive(selector, 50)
 
   let assert True = downed_pid == pid
@@ -242,7 +233,7 @@ pub fn monitor_specific_test() {
   process.send(child_subject, Nil)
 
   // We get a process down message!
-  let assert Ok(ProcessDown(downed_monitor, downed_pid, _reason)) =
+  let assert Ok(Down(downed_monitor, downed_pid, _reason)) =
     process.selector_receive(selector, 50)
 
   let assert True = downed_pid == pid1
@@ -276,7 +267,7 @@ pub fn demonitor_test() {
   process.send(child_subject, Nil)
 
   // Demonitor the child
-  process.demonitor_process(monitor)
+  process.demonitor(monitor)
 
   // There is no down message
   let assert Error(Nil) = process.selector_receive(selector, 5)
@@ -323,101 +314,6 @@ pub fn call_forever_test() {
   // Call the child process and get a response.
   let assert 2 =
     process.call_forever(call_subject, fn(subject) { #(1, subject) })
-}
-
-@external(erlang, "erlang", "send")
-@external(native, "../../gleam_erlang_test_ffi.c", "gleam_erlang_test_send")
-fn send(a: process.Pid, b: anything) -> Nil
-
-pub fn select_record_test() {
-  send(process.self(), #("a", 1))
-  send(process.self(), #("a", 1, 2))
-  send(process.self(), #("b", 2, 3))
-  send(process.self(), #("c", 4, 5, 6))
-  send(process.self(), #("d", 7, 8, 9, 10))
-  send(process.self(), #("e", 11, 12, 13, 14, 15))
-  send(process.self(), #("f", 16, 17, 18, 19, 20, 21))
-  send(process.self(), #("g", 22, 23, 24, 25, 26, 27, 28))
-  send(process.self(), "h")
-
-  let assert Error(Nil) =
-    process.new_selector()
-    |> process.select_record("h", 1, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Error(Nil) =
-    process.new_selector()
-    |> process.select_record("c", 1, unsafe_coerce)
-    |> process.selector_receive(0)
-  let assert Error(Nil) =
-    process.new_selector()
-    |> process.select_record("c", 1, unsafe_coerce)
-    |> process.selector_receive(0)
-  let assert Error(Nil) =
-    process.new_selector()
-    |> process.select_record("c", 2, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("g", 22, 23, 24, 25, 26, 27, 28)) =
-    process.new_selector()
-    |> process.select_record("g", 7, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("f", 16, 17, 18, 19, 20, 21)) =
-    process.new_selector()
-    |> process.select_record("f", 6, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("e", 11, 12, 13, 14, 15)) =
-    process.new_selector()
-    |> process.select_record("e", 5, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("d", 7, 8, 9, 10)) =
-    process.new_selector()
-    |> process.select_record("d", 4, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("c", 4, 5, 6)) =
-    process.new_selector()
-    |> process.select_record("c", 3, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("b", 2, 3)) =
-    process.new_selector()
-    |> process.select_record("b", 2, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("a", 1)) =
-    process.new_selector()
-    |> process.select_record("a", 1, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Error(Nil) =
-    process.new_selector()
-    |> process.select_record("a", 1, unsafe_coerce)
-    |> process.selector_receive(0)
-
-  let assert Ok(#("a", 1, 2)) =
-    process.new_selector()
-    |> process.select_record("a", 2, unsafe_coerce)
-    |> process.selector_receive(0)
-}
-
-pub fn select_anything_test() {
-  process.flush_messages()
-  send(process.self(), 1)
-  send(process.self(), 2.0)
-
-  let selector =
-    process.new_selector()
-    |> process.select_other(decode.run(_, decode.int))
-
-  let assert Ok(Ok(1)) = process.selector_receive(selector, 0)
-  let assert Ok(Error([
-    decode.DecodeError(expected: "Int", found: "Float", path: []),
-  ])) = process.selector_receive(selector, 0)
-  let assert Error(Nil) = process.selector_receive(selector, 0)
 }
 
 pub fn linking_self_test() {
@@ -579,7 +475,7 @@ pub fn select_trapped_exits_abnormal_test() {
   assert select_trapped_exits(fn() {
       process.send_abnormal_exit(process.self(), "reason")
     })
-    == process.Abnormal(dynamic.string("reason"))
+    == process.Abnormal("reason")
 }
 
 pub fn select_trapped_exits_normal_test() {
@@ -596,7 +492,7 @@ pub fn select_trapped_exits(terminating_with: fn() -> Nil) -> process.ExitReason
 
   let assert Ok(process.ExitMessage(exited, reason)) =
     process.new_selector()
-    |> process.select_trapped_exits(function.identity)
+    |> process.select_trapped_exits(fn(x) { x })
     |> process.selector_receive(10)
 
   let assert True = pid == exited
@@ -613,23 +509,8 @@ pub fn flush_messages_test() {
   let assert Error(Nil) = process.receive(subject, 0)
 }
 
-@target(erlang)
-@external(erlang, "gleam_erlang_ffi", "identity")
-@external(native, "../../gleam_erlang_test_ffi.c", "gleam_erlang_test_identity")
-fn atom_to_dynamic(atom: atom.Atom) -> dynamic.Dynamic
-
-// Relies on Erlang's `code_server` process.
-@target(erlang)
-pub fn register_name_taken_test() {
-  let taken_name = unsafe_coerce(atom_to_dynamic(atom.create("code_server")))
-  let assert Ok(a) = process.named(taken_name)
-  let assert Error(Nil) = process.register(process.self(), taken_name)
-  let assert Ok(b) = process.named(taken_name)
-  let assert True = a == b
-}
-
 pub fn register_name_test() {
-  let name = process.new_name("name")
+  let name = process.new_name()
   let _ = process.unregister(name)
   let assert Error(Nil) = process.named(name)
   let assert Ok(Nil) = process.register(process.self(), name)
@@ -639,7 +520,7 @@ pub fn register_name_test() {
 }
 
 pub fn unregister_name_test() {
-  let name = process.new_name("name")
+  let name = process.new_name()
   let _ = process.unregister(name)
   let assert Ok(Nil) = process.register(process.self(), name)
   let assert Ok(_) = process.named(name)
@@ -666,7 +547,7 @@ pub fn deselect_test() {
 }
 
 pub fn name_test() {
-  let name = process.new_name("name")
+  let name = process.new_name()
   let assert Ok(_) = process.register(process.self(), name)
   let subject = process.named_subject(name)
   process.send(subject, "Hello")

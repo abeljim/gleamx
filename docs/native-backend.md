@@ -796,11 +796,13 @@ not report the process's heap after a caught panic.
 
 ## Processes
 
-BEAM-style processes (`runtime/gleam_rt_process.c`) back `gleam_erlang`'s
-`gleam/erlang/process` (the fork in `native/gleam_erlang`, see "The
-standard library"): spawning, subjects and selective receive, links,
+BEAM-style processes (`runtime/gleam_rt_process.c`) back
+`gleam/native/process`, in the native target's own package
+`native/gleam_native`: spawning, subjects and selective receive, links,
 monitors, exit signals, timers and registered names, with Erlang's
-semantics. `gleam_rt.h` has their C API.
+semantics but an API of its own (no atoms or `Dynamic`; exit reasons are
+`Normal`, `Killed` or `Abnormal(String)`). `gleam_rt.h` has the C API it
+uses.
 
 - Each process has its own heap ("Allocation") and stack. A process only
   references objects of its heap and static ones, so reference counts need
@@ -814,11 +816,19 @@ semantics. `gleam_rt.h` has their C API.
   than once is copied once per message (a table maps it to its copy), so the
   sharing within a message survives (the BEAM copies a shared subterm each
   time). A bit array slice becomes a bit array holding its bytes.
-- Pids, references and atoms are `ID` objects (kind 8: the header, then a
-  64-bit id). A pid's id is the process's slot in the process table and the
-  slot's generation, shown as `//native(<0.slot.generation>)`. Atoms are
-  static objects, one per name (so equal atoms are the same word), in a
-  table that only grows, like the BEAM's.
+- Pids and references (monitors, timers, names) are `ID` objects (kind 8:
+  the header, then a 64-bit id). A pid's id is the process's slot in the
+  process table and the slot's generation, shown as
+  `//native(<0.slot.generation>)`.
+- A mailbox message has a kind and an integer key: a subject's message (its
+  key the subject's tag, a unique Int, or its name's id), a monitor's
+  `Down` (its key the monitor's id) or a trapped exit's `ExitMessage`.
+  Receiving matches kinds and keys, without looking at the messages. The
+  runtime makes the `Down`, `ExitMessage` and `ExitReason` values it
+  delivers, so their constructors' order in `gleam/native/process` is fixed
+  (`gleam_rt.h` lists it). A selector is a Gleam record of dicts from keys
+  to handlers; the C external takes the selected message, and Gleam code
+  runs its handler.
 - The scheduler runs on the program's thread. The main process runs on the
   thread's stack; a spawned one on an 8 MiB stack (`GLEAM_RT_STACK_SIZE`
   bytes) whose pages the system commits as they are touched, so an idle
@@ -846,20 +856,20 @@ semantics. `gleam_rt.h` has their C API.
   The running process's next stack check then fails: due timers fire and
   the next runnable process runs.
 - Exit signals and links are Erlang's: a process exiting signals its links
-  with its reason; `kill` (from `gleam_rt_exit` only) kills unconditionally
-  with reason `killed`; others ignore `normal` and exit with any other
-  reason, unless they trap exits, getting `#(EXIT, pid, reason)` messages
-  instead. A monitor gets `#(DOWN, monitor, process, pid, reason)` (`noproc`
-  for a process that is not alive). A process that is not running exits at
+  with its reason; `gleam_rt_kill` ends a process unconditionally with
+  reason `Killed`; others ignore `Normal` and exit with any other reason,
+  unless they trap exits, getting `ExitMessage`s instead. A monitor gets a
+  `Down` (with `Abnormal("not alive")` for a process that is not alive). A
+  process that is not running exits at
   once on a signal, its stack discarded (so `process.kill` then
-  `process.is_alive` is `False`, as on Erlang); the main process, when it
+  `process.is_alive` is `False`); when an exit reaches the running process
+  through such a chain of links, it exits after the chain is done. The main
+  process, when it
   next runs, reports the signal and exits with status 1 (or returns from the
   `gleam_rt_catch_panic` it runs in).
 - A panic in a spawned process (or a stack overflow) is reported with a
-  `process: <0.slot.generation>` line and ends the process. Its exit reason
-  is a dict like Erlang's Gleam errors: `gleam_error` (the kind, an atom
-  such as `panic`), `message`, `module`, `function` and `line`, with atom
-  keys.
+  `process: <0.slot.generation>` line and ends the process, with reason
+  `Abnormal(message)` (`Abnormal("stack overflow")`).
 - The program exits when the main process returns, whatever other
   processes are doing, like `gleam run` on Erlang, which halts the VM.
 - `GLEAM_RT_CHECK_LEAKS=1` checks the heap of each process that returns
@@ -869,13 +879,13 @@ semantics. `gleam_rt.h` has their C API.
 - `send_after` messages wait in a heap of their own until they are copied
   to their destination (a pid, or a name looked up then).
 
-Costs (`native/bench`, x86_64): `ping_pong` sends an Int back and forth
-500,000 times (a million messages and switches) in 0.37 s, against 1.2 s on
-Erlang (1.43 s, less its start-up); `spawn` starts processes that each send
-a message to their parent, 5 us a process (200,000 in 1.0 s; Erlang takes
-2.4 s for 20,000, its parent's mailbox growing). A process starts with a
-heap of no pages, a 1.2 KiB control block and its stack's top page; most of
-its cost is touching that memory for the first time.
+Costs (`gleam_native`'s `dev/bench`, x86_64): `ping_pong` sends an Int
+back and forth 500,000 times (a million messages and switches) in 0.19 s
+(the same program with `gleam_erlang` takes 1.2 s on Erlang, less its
+start-up); `spawn` starts processes that each send a message to their
+parent, 3.5 us a process (200,000 in 0.7 s). A process starts with a heap
+of no pages, a 1.2 KiB control block and its stack's top page; most of its
+cost is touching that memory for the first time.
 
 Later phases: one scheduler thread per core with work stealing (a process
 would take its heap along; mailboxes and run queues would need locks);
@@ -1040,17 +1050,11 @@ has a native external running each test of `gleam_rt_tests` with
 `gleam_rt_run_in_process`). Packages use it as a path dependency
 (`native/README.md`).
 
-`native/gleam_erlang` is a fork of `gleam_erlang` 1.3.0 in the same way, on
-the runtime's processes (`src/gleam_erlang_ffi.c`): `gleam/erlang/process`,
-`atom`, `reference`, `charlist`, and `node` (a native program is not a
-distributed node). Subjects, selectors and the messages of monitors and
-trapped exits have the same shape as on Erlang, so the Gleam code is
-unchanged but for `map_selector` (C cannot make the closures it needs) and
-`send_exit` (`Normal` is not the atom `normal` on native).
-`application.priv_directory` returns `Error(Nil)`. Its upstream tests pass
-natively but for one using Erlang's `code_server`, and
-`test/gleam/erlang/scheduling_test.gleam` adds tests of preemption, copying,
-exits through links and stack overflows.
+`native/gleam_native` is the native target's own package (its `target` is
+native): `gleam/native/process` (see "Processes"), with externals in
+`src/gleam_native_ffi.c`. Its tests cover what `gleam_erlang`'s process
+tests do, plus preemption, copying, exits through links and stack
+overflows.
 
 ### Ints, Floats and bit arrays
 
@@ -1241,7 +1245,7 @@ closely to the Erlang target as that allows:
 Tests needing clang 22 print `skipped:` without it, unless
 `GLEAM_NATIVE_REQUIRE_TOOLS=1`. `.github/workflows/native.yaml` runs them with
 clang 22, runs `test/project_native`, the language suite, the standard
-library's and `gleam_erlang`'s suites, and checks that `regenerate.sh`
+library's and `gleam_native`'s suites, and checks that `regenerate.sh`
 leaves the expected output unchanged.
 
 ## Phases
@@ -1261,5 +1265,5 @@ leaves the expected output unchanged.
 4. DWARF debug info (done, see "Debug info"), cross-compilation (done, see
    "Cross-compilation"), wasm.
 5. Processes, BEAM-style (see "Processes"): per-process heaps, stack checks
-   and preemption, a scheduler on one thread, a native `gleam_erlang`
+   and preemption, a scheduler on one thread, `gleam_native`'s processes
    (done); then a scheduler per core, an I/O event loop, `gleam_otp`.

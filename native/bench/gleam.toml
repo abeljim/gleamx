@@ -4,4 +4,3 @@ description = "Benchmarks of the native target (see README.md)"
 
 [dependencies]
 gleam_stdlib = { path = "../gleam_stdlib" }
-gleam_erlang = { path = "../gleam_erlang" }

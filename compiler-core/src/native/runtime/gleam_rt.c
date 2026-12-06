@@ -46,9 +46,7 @@ static void report_process(void);
 static void process_panicked(gleam_value reason);
 static gleam_value process_panic_caught(void);
 static int process_leaks(void);
-static gleam_value panic_reason(const char *kind, gleam_value message, const char *module,
-                                size_t module_length, const char *function,
-                                size_t function_length, uint32_t line);
+static gleam_value panic_reason(gleam_value message);
 
 /* --- Memory ------------------------------------------------------------ */
 
@@ -94,7 +92,7 @@ static size_t object_size(const gleam_header *header) {
   case GLEAM_KIND_DICT:
     return dict_node_bytes(header);
   case GLEAM_KIND_ID:
-    return 16; /* atoms, which are larger, are static */
+    return 16;
   default:
     fputs("gleam_rt: freeing an object of unknown kind\n", stderr);
     abort();
@@ -1384,7 +1382,7 @@ static void push_dict(inspector *in, gleam_value dict, const gleam_type_desc *ke
 /* Objects printed the same whatever their type: Floats, Strings, bit
  * arrays, BIGINTs. Returns 0 for other values. */
 /* A pid as `//native(<0.slot.generation>)`, a reference as
- * `//native(#Ref<0.id>)`, an atom as `atom.create("name")`. */
+ * `//native(#Ref<0.id>)`. */
 static void inspect_id(text_buffer *text, gleam_value value) {
   char buffer[64];
   uint64_t id = gleam_id_value(value);
@@ -1394,18 +1392,10 @@ static void inspect_id(text_buffer *text, gleam_value value) {
              (unsigned)(id >> 32));
     text_puts(text, buffer);
     return;
-  case GLEAM_ID_REFERENCE:
+  default:
     snprintf(buffer, sizeof buffer, "//native(#Ref<0.%llu>)", (unsigned long long)id);
     text_puts(text, buffer);
     return;
-  default: {
-    size_t length;
-    const char *name = gleam_rt_atom_name(value, &length);
-    text_puts(text, "atom.create(");
-    inspect_bytes(text, (const unsigned char *)name, length, 0);
-    text_puts(text, ")");
-    return;
-  }
   }
 }
 
@@ -1711,25 +1701,20 @@ void gleam_rt_panic(uint32_t kind, const char *module, size_t module_length,
                     gleam_value message) {
   const char *name;
   const char *default_message;
-  const char *reason_kind; /* the `gleam_error` of the exit reason */
   switch (kind) {
   case GLEAM_PANIC_TODO:
-    reason_kind = "todo";
     name = "todo";
     default_message = "`todo` expression evaluated. This code has not yet been implemented.";
     break;
   case GLEAM_PANIC_LET_ASSERT:
-    reason_kind = "let_assert";
     name = "let assert";
     default_message = "Pattern match failed, no pattern matched the value.";
     break;
   case GLEAM_PANIC_ASSERT:
-    reason_kind = "assert";
     name = "assert";
     default_message = "Assertion failed.";
     break;
   default:
-    reason_kind = "panic";
     name = "panic";
     default_message = "`panic` expression evaluated.";
     break;
@@ -1749,9 +1734,7 @@ void gleam_rt_panic(uint32_t kind, const char *module, size_t module_length,
   report_process();
   gleam_value reason = GLEAM_NIL;
   if (panic_handler != NULL) {
-    gleam_value text = message != 0 ? gleam_dup(message) : gleam_string(default_message);
-    reason = panic_reason(reason_kind, text, module, module_length, function, function_length,
-                          line);
+    reason = panic_reason(message != 0 ? gleam_dup(message) : gleam_string(default_message));
   }
   panic_unwind(reason);
 }
@@ -1836,7 +1819,7 @@ GLEAM_NORETURN static void stack_overflow(void) {
   report_process();
   gleam_value reason = GLEAM_NIL;
   if (panic_handler != NULL) {
-    reason = panic_reason("stack_overflow", gleam_string(message), NULL, 0, NULL, 0, 0);
+    reason = panic_reason(gleam_string("stack overflow"));
   }
   panic_unwind(reason);
 }
