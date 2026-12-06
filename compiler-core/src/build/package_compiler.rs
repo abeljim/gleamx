@@ -394,6 +394,7 @@ where
         }
 
         self.write_native_runtime()?;
+        self.write_native_link_config(&build_dir)?;
 
         for module in modules {
             let config = native::ModuleConfig {
@@ -420,6 +421,17 @@ where
         }
 
         Ok(())
+    }
+
+    /// Writes the package's `[native]` section to `_gleam_artefacts`, for
+    /// linking programs using it, unless it is there already.
+    fn write_native_link_config(&self, build_dir: &Utf8Path) -> Result<(), Error> {
+        let path = build_dir.join(native::LINK_CONFIG_FILE_NAME);
+        let contents = toml::to_string(&self.config.native).expect("native config to TOML");
+        if self.io.is_file(&path) && self.io.read(&path)? == contents {
+            return Ok(());
+        }
+        self.io.write(&path, &contents)
     }
 
     /// Writes the C runtime to the target's build directory, unless it is

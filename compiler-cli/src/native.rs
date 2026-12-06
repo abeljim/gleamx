@@ -17,7 +17,8 @@ use camino::Utf8PathBuf;
 use ecow::EcoString;
 use gleam_core::{
     build::{Built, Mode, Origin, Target},
-    error::{Error, ShellCommandFailureReason},
+    config::NativeConfig,
+    error::{Error, FileIoAction, FileKind, ShellCommandFailureReason},
     io::{Command, CommandExecutor, Stdio},
     native,
     paths::{self, ProjectPaths},
@@ -119,8 +120,10 @@ pub fn link_executable(
 
     // `-g`: the C runtime and FFI files get debug info like the modules
     // (see "Debug info" in the design document).
+    let libraries = library_flags(paths, built, native.triple.is_none())?;
     let mut args = vec!["-O2".into(), "-g".into(), "-Wno-override-module".into()];
     args.extend(target_flags(native));
+    args.extend(libraries.compile);
     args.extend(lto_flags(&clang, native.triple.as_deref())?);
     args.extend(
         bitcode_files(paths, built)
@@ -141,6 +144,7 @@ pub fn link_executable(
     args.push(format!("-I{target_directory}"));
     args.push("-o".into());
     args.push(executable.to_string());
+    args.extend(libraries.link);
     args.push("-lm".into());
     // The scheduler's monitor thread (see "Processes" in the design document).
     args.push("-pthread".into());
@@ -159,6 +163,112 @@ pub fn link_executable(
         });
     }
     Ok(executable)
+}
+
+/// Environment variable naming the pkg-config to run (`pkg-config` if
+/// unset): for another target's libraries, a cross pkg-config.
+const PKG_CONFIG_ENVIRONMENT_VARIABLE: &str = "PKG_CONFIG";
+
+/// The flags for the libraries the packages' C files use.
+#[derive(Debug, Default, PartialEq)]
+struct LibraryFlags {
+    /// For compiling the C files: include directories and definitions.
+    compile: Vec<String>,
+    /// For linking, after the files.
+    link: Vec<String>,
+}
+
+/// The flags for the libraries the `[native]` sections of the packages in
+/// the build ask for (see "Linking libraries" in the design document): each
+/// package's pkg-config packages' `--cflags --libs`, or its `libraries` if
+/// pkg-config fails for them (as when it is not installed). For the host
+/// (`host`), the executable looks for libraries in pkg-config's library
+/// directories when it runs (`-rpath`), as they may not be the system's,
+/// such as Nix's or Homebrew's.
+fn library_flags(paths: &ProjectPaths, built: &Built, host: bool) -> Result<LibraryFlags, Error> {
+    let mut packages: Vec<&EcoString> = built
+        .module_interfaces
+        .values()
+        .filter(|interface| interface.name != PRELUDE_MODULE_NAME)
+        .map(|interface| &interface.package)
+        .collect();
+    packages.sort();
+    packages.dedup();
+
+    let mut flags = LibraryFlags::default();
+    for package in packages {
+        let path = artefact_directory(paths, package).join(native::LINK_CONFIG_FILE_NAME);
+        if !path.is_file() {
+            continue;
+        }
+        let config: NativeConfig =
+            toml::from_str(&fs::read(&path)?).map_err(|error| Error::FileIo {
+                kind: FileKind::File,
+                action: FileIoAction::Parse,
+                path: path.clone(),
+                err: Some(error.to_string()),
+            })?;
+        let package_flags = match pkg_config_flags(&config.pkg_config) {
+            Some(package_flags) => package_flags,
+            None => LibraryFlags {
+                compile: vec![],
+                link: config
+                    .libraries
+                    .iter()
+                    .map(|library| format!("-l{library}"))
+                    .collect(),
+            },
+        };
+        for flag in package_flags.compile {
+            if !flags.compile.contains(&flag) {
+                flags.compile.push(flag);
+            }
+        }
+        for flag in package_flags.link {
+            let rpath = match flag.strip_prefix("-L") {
+                Some(directory) if host => Some(format!("-Wl,-rpath,{directory}")),
+                _ => None,
+            };
+            for flag in std::iter::once(flag).chain(rpath) {
+                if !flags.link.contains(&flag) {
+                    flags.link.push(flag);
+                }
+            }
+        }
+    }
+    Ok(flags)
+}
+
+/// pkg-config's flags for `packages`: `None` if there are none, or
+/// pkg-config is missing or fails.
+fn pkg_config_flags(packages: &[EcoString]) -> Option<LibraryFlags> {
+    if packages.is_empty() {
+        return None;
+    }
+    let program = std::env::var(PKG_CONFIG_ENVIRONMENT_VARIABLE)
+        .ok()
+        .filter(|program| !program.is_empty())
+        .unwrap_or_else(|| "pkg-config".into());
+    let run = |option: &str| {
+        let output = std::process::Command::new(&program)
+            .arg(option)
+            .args(packages.iter().map(|package| package.as_str()))
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        Some(
+            String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let flags = LibraryFlags {
+        compile: run("--cflags")?,
+        link: run("--libs")?,
+    };
+    tracing::trace!(?packages, ?flags, "pkg_config");
+    Some(flags)
 }
 
 /// clang's flags for linking for `native`'s target and sysroot.

@@ -29,6 +29,14 @@
  *   process on another thread may be about to use the descriptor it got
  *   from the handle, which must not be a new one with the same number by
  *   then. A process gets a descriptor from a handle again after waiting.
+ * - A handle can carry data (gleam_rt_handle_attach), such as a TLS
+ *   session, released when its descriptor is really closed: a process uses
+ *   the data it got from the handle until it waits, like the descriptor.
+ * - Instead of waiting to read, a process can ask to be sent a message
+ *   when a descriptor is readable (gleam_rt_notify_fd), to wait for it and
+ *   for other messages at once, like Erlang's `{active, once}` sockets. The
+ *   request takes the descriptor's reader's place until the message is
+ *   sent, and counts as a process waiting for I/O.
  * - `io_lock` locks the descriptors, the handles and the closes, and is
  *   taken before a process's lock, never after.
  */
@@ -36,6 +44,7 @@
 #include <unistd.h>
 
 #if PROCESSES_SUPPORTED
+#include <poll.h>
 #include <sys/socket.h>
 #endif
 
@@ -53,6 +62,8 @@
 
 typedef struct {
   uint64_t reader;     /* the process waiting to read it, or NO_PROCESS */
+  uint64_t notify;     /* the tag of the message to send `reader` instead of
+                          waking it (gleam_rt_notify_fd), or 0 */
   uint64_t writer;     /* the process waiting to write to it, or NO_PROCESS */
   uint32_t generation; /* of its handles */
   /* epoll: whether it is registered (edge-triggered, for both directions,
@@ -62,6 +73,8 @@ typedef struct {
   uint32_t registered;
   uint32_t ready;
   uint64_t owner; /* the process owning its handle, or NO_PROCESS */
+  void *data;     /* attached to its handle (gleam_rt_handle_attach) */
+  void (*release)(void *data);
 } descriptor;
 
 static spinlock io_lock = SPINLOCK_INIT;
@@ -81,7 +94,7 @@ static descriptor *descriptor_of(int fd) {
       out_of_memory();
     }
     for (size_t i = descriptor_count; i < count; i++) {
-      descriptors[i] = (descriptor){NO_PROCESS, NO_PROCESS, 0, 0, 0, NO_PROCESS};
+      descriptors[i] = (descriptor){NO_PROCESS, 0, NO_PROCESS, 0, 0, 0, NO_PROCESS, NULL, NULL};
     }
     descriptor_count = count;
   }
@@ -118,7 +131,7 @@ static void io_init(void) {
     }
     struct epoll_event event = {0};
     event.events = EPOLLIN;
-    event.data.fd = wake_pipe[0];
+    event.data.u64 = (uint32_t)wake_pipe[0];
     epoll_ctl(epoll_fd, EPOLL_CTL_ADD, wake_pipe[0], &event);
 #endif
     __atomic_store_n(&io_initialized, 1, __ATOMIC_RELEASE);
@@ -139,6 +152,16 @@ static void io_wake_poller(void) {
 static int poll_waiting; /* atomic */
 #endif
 
+#if IO_EPOLL
+/* What epoll gives back with `fd`'s events: the descriptor and its
+ * handles' generation, so that events of a descriptor closed meanwhile
+ * (a poller may have them when it closes) do not count for another with
+ * the same number. */
+static uint64_t epoll_tag(int fd, uint32_t generation) {
+  return (uint64_t)generation << 32 | (uint32_t)fd;
+}
+#endif
+
 /* Gets the poller to watch `fd` for what processes wait for, io_lock held.
  * Returns 0 if it cannot (epoll cannot watch regular files, which are
  * always ready). */
@@ -151,7 +174,7 @@ static int descriptor_watch(int fd) {
   io_init();
   struct epoll_event event = {0};
   event.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
-  event.data.fd = fd;
+  event.data.u64 = epoll_tag(fd, d->generation);
   if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event) != 0) {
     return 0;
   }
@@ -194,11 +217,13 @@ static void wake_waiter(scheduler *s, uint64_t id, int fd) {
  * epoll, remembers the events nobody waits for). io_lock held. */
 static void descriptor_ready(scheduler *s, int fd, uint32_t events) {
   descriptor *d = descriptor_of(fd);
-  uint64_t reader = NO_PROCESS, writer = NO_PROCESS;
+  uint64_t reader = NO_PROCESS, writer = NO_PROCESS, notify = 0;
   if (events & GLEAM_RT_READABLE) {
     if (d->reader != NO_PROCESS) {
       reader = d->reader;
+      notify = d->notify;
       d->reader = NO_PROCESS;
+      d->notify = 0;
     } else {
       d->ready |= GLEAM_RT_READABLE;
     }
@@ -215,7 +240,11 @@ static void descriptor_ready(scheduler *s, int fd, uint32_t events) {
   d->ready = 0;
   descriptor_watch(fd);
 #endif
-  if (reader != NO_PROCESS) {
+  if (notify != 0) {
+    /* Unless it exited meanwhile. */
+    (void)deliver_fragment(s, reader, GLEAM_MESSAGE_SUBJECT, notify, GLEAM_NIL, NULL, 0);
+    __atomic_sub_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
+  } else if (reader != NO_PROCESS) {
     wake_waiter(s, reader, fd);
   }
   if (writer != NO_PROCESS) {
@@ -223,10 +252,71 @@ static void descriptor_ready(scheduler *s, int fd, uint32_t events) {
   }
 }
 
+/* Cancels the running process's request to be notified that `fd` is
+ * readable, if there is one. io_lock held. */
+static void notify_cancel(gleam_process *self, descriptor *d) {
+  if (d->notify != 0 && d->reader == self->id) {
+    d->reader = NO_PROCESS;
+    d->notify = 0;
+    __atomic_sub_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
+  }
+}
+
+int gleam_rt_notify_fd(int fd, uint64_t tag) {
+  gleam_process *self = this_process();
+  spin_lock(&io_lock);
+  descriptor *d = descriptor_of(fd);
+  notify_cancel(self, d);
+  if (tag == 0) {
+#if !IO_EPOLL
+    if (d->registered) {
+      descriptor_watch(fd);
+    }
+#endif
+    spin_unlock(&io_lock);
+    return 1;
+  }
+  if (d->reader != NO_PROCESS) {
+    spin_unlock(&io_lock);
+    return -1; /* another process waits for it already */
+  }
+  spin_unlock(&io_lock);
+  /* The caller may not have read everything that came: the poller only
+   * sees new bytes coming (edge-triggered). */
+  struct pollfd poll_fd = {fd, POLLIN, 0};
+  int readable = poll(&poll_fd, 1, 0) > 0;
+  spin_lock(&io_lock);
+  d = descriptor_of(fd);
+  if (d->reader != NO_PROCESS) {
+    spin_unlock(&io_lock);
+    return -1;
+  }
+  if (!readable && (d->ready & GLEAM_RT_READABLE) == 0) {
+    d->reader = self->id;
+    d->notify = tag;
+    if (descriptor_watch(fd)) {
+      __atomic_add_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
+      spin_unlock(&io_lock);
+      return 1;
+    }
+    d = descriptor_of(fd);
+    d->reader = NO_PROCESS;
+    d->notify = 0;
+  }
+  /* Readable, or it cannot be watched. */
+  d->ready &= ~(uint32_t)GLEAM_RT_READABLE;
+  spin_unlock(&io_lock);
+  deliver_self(self, GLEAM_MESSAGE_SUBJECT, tag, GLEAM_NIL);
+  return 1;
+}
+
 int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
   gleam_process *self = this_process();
   spin_lock(&io_lock);
   descriptor *d = descriptor_of(fd);
+  if (events & GLEAM_RT_READABLE) {
+    notify_cancel(self, d);
+  }
   if (((events & GLEAM_RT_READABLE) && d->reader != NO_PROCESS) ||
       ((events & GLEAM_RT_WRITABLE) && d->writer != NO_PROCESS)) {
     spin_unlock(&io_lock);
@@ -450,7 +540,8 @@ static void io_poll_locked(scheduler *s, int timeout) {
   struct epoll_event events[64];
   int count = epoll_wait(epoll_fd, events, 64, timeout);
   for (int i = 0; i < count; i++) {
-    int fd = events[i].data.fd;
+    int fd = (int)(uint32_t)events[i].data.u64;
+    uint32_t generation = (uint32_t)(events[i].data.u64 >> 32);
     if (fd == wake_pipe[0]) {
       pool_report(s);
       continue;
@@ -459,7 +550,10 @@ static void io_poll_locked(scheduler *s, int timeout) {
     uint32_t ready = ((e & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) ? GLEAM_RT_READABLE : 0) |
                      ((e & (EPOLLOUT | EPOLLHUP | EPOLLERR)) ? GLEAM_RT_WRITABLE : 0);
     spin_lock(&io_lock);
-    descriptor_ready(s, fd, ready);
+    /* Unless it closed meanwhile. */
+    if (descriptors[fd].registered && descriptors[fd].generation == generation) {
+      descriptor_ready(s, fd, ready);
+    }
     spin_unlock(&io_lock);
   }
 #else
@@ -543,17 +637,28 @@ static void io_maybe_poll(scheduler *s) {
 typedef struct {
   int fd;
   uint64_t epoch; /* close_epoch after it */
+  void *data;     /* its handle's, to release then */
+  void (*release)(void *data);
 } pending_close;
 
 /* Under io_lock. */
 static pending_close *pending_closes;
 static size_t pending_close_capacity;
 
-/* Closes `fd` once no thread can be using it (see the top). io_lock held. */
-static void close_later(int fd) {
+/* Closes `fd` and releases its handle's data. */
+static void close_now(int fd, void *data, void (*release)(void *data)) {
+  while (close(fd) != 0 && errno == EINTR) {
+  }
+  if (release != NULL) {
+    release(data);
+  }
+}
+
+/* Closes `fd` and releases its handle's data once no thread can be using
+ * them (see the top). io_lock held. */
+static void close_later(int fd, void *data, void (*release)(void *data)) {
   if (__atomic_load_n(&schedulers_running, __ATOMIC_ACQUIRE) < 2) {
-    while (close(fd) != 0 && errno == EINTR) {
-    }
+    close_now(fd, data, release);
     return;
   }
 #if PROCESSES_SUPPORTED
@@ -568,7 +673,7 @@ static void close_later(int fd) {
     }
   }
   uint64_t epoch = __atomic_add_fetch(&close_epoch, 1, __ATOMIC_ACQ_REL);
-  pending_closes[closes_pending] = (pending_close){fd, epoch};
+  pending_closes[closes_pending] = (pending_close){fd, epoch, data, release};
   __atomic_store_n(&closes_pending, closes_pending + 1, __ATOMIC_RELEASE);
 }
 
@@ -590,8 +695,7 @@ static void closes_flush(void) {
   size_t kept = 0;
   for (size_t i = 0; i < closes_pending; i++) {
     if (pending_closes[i].epoch <= oldest) {
-      while (close(pending_closes[i].fd) != 0 && errno == EINTR) {
-      }
+      close_now(pending_closes[i].fd, pending_closes[i].data, pending_closes[i].release);
     } else {
       pending_closes[kept++] = pending_closes[i];
     }
@@ -612,6 +716,16 @@ int64_t gleam_rt_handle_open(int fd) {
   spin_lock(&io_lock);
   descriptor *d = descriptor_of(fd);
   d->generation++;
+#if IO_EPOLL
+  if (d->registered) {
+    /* Watched already (waited for without a handle): its events get the
+     * new generation. */
+    struct epoll_event event = {0};
+    event.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
+    event.data.u64 = epoll_tag(fd, d->generation);
+    epoll_ctl(epoll_fd, EPOLL_CTL_MOD, fd, &event);
+  }
+#endif
   d->owner = self->id;
   id_set_add(&self->handles, (uint64_t)fd);
   int64_t id = handle_id(fd, d->generation);
@@ -657,7 +771,30 @@ static void descriptor_close(int fd) {
 #endif
   d->registered = 0;
   d->ready = 0;
-  close_later(fd);
+  void *data = d->data;
+  void (*release)(void *) = d->release;
+  d->data = NULL;
+  d->release = NULL;
+  close_later(fd, data, release);
+}
+
+int gleam_rt_handle_attach(int64_t handle, void *data, void (*release)(void *data)) {
+  spin_lock(&io_lock);
+  int fd = handle_fd_locked(handle);
+  if (fd >= 0) {
+    descriptors[fd].data = data;
+    descriptors[fd].release = release;
+  }
+  spin_unlock(&io_lock);
+  return fd >= 0;
+}
+
+void *gleam_rt_handle_data(int64_t handle) {
+  spin_lock(&io_lock);
+  int fd = handle_fd_locked(handle);
+  void *data = fd >= 0 ? descriptors[fd].data : NULL;
+  spin_unlock(&io_lock);
+  return data;
 }
 
 int gleam_rt_handle_close(int64_t handle) {

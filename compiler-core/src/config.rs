@@ -175,6 +175,8 @@ pub struct PackageConfig {
     pub erlang: ErlangConfig,
     #[serde(default)]
     pub javascript: JavaScriptConfig,
+    #[serde(default, skip_serializing_if = "NativeConfig::is_empty")]
+    pub native: NativeConfig,
     #[serde(default = "erlang_target")]
     pub target: Target,
     #[serde(default)]
@@ -696,6 +698,7 @@ impl Default for PackageConfig {
             dependencies: Default::default(),
             erlang: Default::default(),
             javascript: Default::default(),
+            native: Default::default(),
             repository: Default::default(),
             dev_dependencies: Default::default(),
             licences: Default::default(),
@@ -720,6 +723,26 @@ pub struct ErlangConfig {
     pub application_start_argument: Option<EcoString>,
     #[serde(default)]
     pub extra_applications: Vec<EcoString>,
+}
+
+/// The `[native]` section: what a package's C files need to be linked into
+/// a program (see "Linking libraries" in docs/native-backend.md).
+#[derive(Deserialize, Serialize, Debug, PartialEq, Eq, Default, Clone)]
+pub struct NativeConfig {
+    /// pkg-config packages whose `--cflags --libs` the program is compiled
+    /// and linked with, such as `openssl`.
+    #[serde(default, rename = "pkg-config")]
+    pub pkg_config: Vec<EcoString>,
+    /// Libraries linked (`-l<name>`) when pkg-config is missing or does not
+    /// know one of the `pkg-config` packages, such as `ssl` and `crypto`.
+    #[serde(default)]
+    pub libraries: Vec<EcoString>,
+}
+
+impl NativeConfig {
+    pub fn is_empty(&self) -> bool {
+        self.pkg_config.is_empty() && self.libraries.is_empty()
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, PartialEq, Default, Clone)]

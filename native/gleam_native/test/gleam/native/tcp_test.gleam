@@ -205,3 +205,102 @@ pub fn close_wakes_receiver_test() {
   let assert Ok(Error(tcp.Closed)) = process.receive(parent, 1000)
   tcp.close_listener(listener)
 }
+
+type Event {
+  Readable
+  Told(String)
+}
+
+/// A process waits for its socket and its messages at once.
+pub fn notify_readable_test() {
+  let #(listener, port) = listener()
+  let assert Ok(client) = tcp.connect(to: "127.0.0.1", port:, within: 1000)
+  let assert Ok(server_side) = tcp.accept(listener, within: 1000)
+  let readable = process.new_subject()
+  let told = process.new_subject()
+  let selector =
+    process.new_selector()
+    |> process.select_map(readable, fn(_) { Readable })
+    |> process.select_map(told, Told)
+  let assert Ok(Nil) = tcp.notify_readable(server_side, readable)
+  // Nothing to receive yet: other messages come first.
+  process.send(told, "first")
+  let assert Ok(Told("first")) = process.selector_receive(selector, 1000)
+  let assert Error(Nil) = process.selector_receive(selector, 20)
+  let assert Ok(Nil) = tcp.send(client, <<"bytes":utf8>>)
+  let assert Ok(Readable) = process.selector_receive(selector, 1000)
+  let assert Ok(<<"bytes":utf8>>) = tcp.receive(server_side, within: 0)
+  // Bytes sent before asking are notified at once.
+  let assert Ok(Nil) = tcp.send(client, <<"more":utf8>>)
+  process.sleep(10)
+  let assert Ok(Nil) = tcp.notify_readable(server_side, readable)
+  let assert Ok(Readable) = process.selector_receive(selector, 1000)
+  let assert Ok(<<"more":utf8>>) = tcp.receive(server_side, within: 0)
+  // The peer closing is notified too.
+  let assert Ok(Nil) = tcp.notify_readable(server_side, readable)
+  tcp.close(client)
+  let assert Ok(Readable) = process.selector_receive(selector, 1000)
+  let assert Error(tcp.Closed) = tcp.receive(server_side, within: 0)
+  tcp.close(server_side)
+  tcp.close_listener(listener)
+}
+
+/// A request is cancelled by asking again: one message comes.
+pub fn notify_readable_again_test() {
+  let #(listener, port) = listener()
+  let assert Ok(client) = tcp.connect(to: "127.0.0.1", port:, within: 1000)
+  let assert Ok(server_side) = tcp.accept(listener, within: 1000)
+  let first = process.new_subject()
+  let second = process.new_subject()
+  let assert Ok(Nil) = tcp.notify_readable(server_side, first)
+  let assert Ok(Nil) = tcp.notify_readable(server_side, second)
+  let assert Ok(Nil) = tcp.send(client, <<1>>)
+  let assert Ok(Nil) = process.receive(second, 1000)
+  let assert Error(Nil) = process.receive(first, 20)
+  // Bytes left to receive are notified at once.
+  let assert Ok(Nil) = tcp.notify_readable(server_side, first)
+  let assert Ok(Nil) = process.receive(first, 1000)
+  let assert Ok(<<1>>) = tcp.receive(server_side, within: 0)
+  // Another process cannot ask while one waits.
+  let assert Ok(Nil) = tcp.notify_readable(server_side, first)
+  let parent = process.new_subject()
+  process.spawn(fn() {
+    process.send(
+      parent,
+      tcp.notify_readable(server_side, process.new_subject()),
+    )
+  })
+  let assert Ok(Error(tcp.Failed(_))) = process.receive(parent, 1000)
+  let assert Error(Nil) = process.receive(first, 20)
+  tcp.close(client)
+  tcp.close(server_side)
+  tcp.close_listener(listener)
+}
+
+pub fn peer_address_test() {
+  let #(listener, port) = listener()
+  let assert Ok(client) = tcp.connect(to: "127.0.0.1", port:, within: 1000)
+  let assert Ok(server_side) = tcp.accept(listener, within: 1000)
+  let assert Ok(#("127.0.0.1", client_port)) = tcp.peer_address(server_side)
+  let assert Ok(#("127.0.0.1", server_port)) = tcp.peer_address(client)
+  let assert True = server_port == port
+  let assert True = client_port != port
+  tcp.close(client)
+  tcp.close(server_side)
+  let assert Error(tcp.Closed) = tcp.peer_address(server_side)
+  tcp.close_listener(listener)
+}
+
+pub fn notify_acceptable_test() {
+  let #(listener, port) = listener()
+  let acceptable = process.new_subject()
+  let assert Ok(Nil) = tcp.notify_acceptable(listener, acceptable)
+  let assert Error(Nil) = process.receive(acceptable, 20)
+  let assert Ok(client) = tcp.connect(to: "127.0.0.1", port:, within: 1000)
+  let assert Ok(Nil) = process.receive(acceptable, 1000)
+  let assert Ok(server_side) = tcp.accept(listener, within: 0)
+  let assert Error(tcp.Timeout) = tcp.accept(listener, within: 0)
+  tcp.close(client)
+  tcp.close(server_side)
+  tcp.close_listener(listener)
+}

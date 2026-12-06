@@ -127,6 +127,11 @@ pub fn bitcode_file_name(module: &str) -> String {
     format!("{}.bc", module.replace('/', "@"))
 }
 
+/// The file in a package's `_gleam_artefacts` directory holding its
+/// `gleam.toml`'s `[native]` section, which linking reads (as a dependency's
+/// `gleam.toml` is not at hand then).
+pub const LINK_CONFIG_FILE_NAME: &str = "native.toml";
+
 /// The file the build writes `runtime::GLEAM_RT_C` to, in the target's build
 /// directory (`build/<mode>/native/`).
 pub const RUNTIME_C_FILE_NAME: &str = "gleam_rt.c";

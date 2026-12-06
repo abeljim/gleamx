@@ -229,6 +229,31 @@ gleam_value gleam_native_tcp_port(gleam_value handle) {
   return gleam_int(ntohs(((struct sockaddr_in *)&address)->sin_port));
 }
 
+/* peer(socket): Result(#(address, port), TcpError). */
+gleam_value gleam_native_tcp_peer(gleam_value handle) {
+  int fd = gleam_rt_handle_fd(gleam_int_value(handle));
+  if (fd < 0) {
+    return gleam_error(TCP_CLOSED);
+  }
+  struct sockaddr_storage address;
+  socklen_t length = sizeof address;
+  if (getpeername(fd, (struct sockaddr *)&address, &length) != 0) {
+    return error_of(errno);
+  }
+  char text[INET6_ADDRSTRLEN];
+  int port;
+  if (address.ss_family == AF_INET6) {
+    struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&address;
+    inet_ntop(AF_INET6, &in6->sin6_addr, text, sizeof text);
+    port = ntohs(in6->sin6_port);
+  } else {
+    struct sockaddr_in *in = (struct sockaddr_in *)&address;
+    inet_ntop(AF_INET, &in->sin_addr, text, sizeof text);
+    port = ntohs(in->sin_port);
+  }
+  return gleam_ok(gleam_tuple2(gleam_string(text), gleam_int(port)));
+}
+
 /* accept(listener, timeout): Result(handle, TcpError). */
 gleam_value gleam_native_tcp_accept(gleam_value listener, gleam_value timeout) {
   int64_t handle = gleam_int_value(listener);
@@ -432,6 +457,18 @@ gleam_value gleam_native_tcp_receive_exact(gleam_value socket, gleam_value count
     }
   }
   return gleam_ok(bits);
+}
+
+/* notify(socket, tag): Result(Nil, TcpError). */
+gleam_value gleam_native_tcp_notify(gleam_value socket, gleam_value tag) {
+  int fd = gleam_rt_handle_fd(gleam_int_value(socket));
+  if (fd < 0) {
+    return gleam_error(TCP_CLOSED);
+  }
+  if (gleam_rt_notify_fd(fd, (uint64_t)gleam_int_value(tag)) < 0) {
+    return gleam_error(failed("another process is waiting for this socket"));
+  }
+  return gleam_ok(GLEAM_NIL);
 }
 
 /* --- Closing and giving ---------------------------------------------------- */

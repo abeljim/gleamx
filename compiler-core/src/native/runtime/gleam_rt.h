@@ -976,6 +976,15 @@ enum { GLEAM_RT_READABLE = 1, GLEAM_RT_WRITABLE = 2 };
  * can be closed meanwhile: check the handle again. */
 int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout);
 
+/* Asks for a message to be sent to the running process once `fd` is
+ * readable (perhaps: try reading, which can still find nothing), with the
+ * subject tag `tag` and the value Nil: to wait for it and for other
+ * messages at once. Until then it waits to read `fd` in the process's
+ * place, as with gleam_rt_wait_fd, which cancels it, as does asking again
+ * (with `tag` 0 to only cancel it). A handle closing sends the message.
+ * Returns 1, or -1 if another process waits to read `fd`. */
+int gleam_rt_notify_fd(int fd, uint64_t tag);
+
 /* Runs `run(data)` on a thread of the runtime's pool while the running
  * process waits (other processes run meanwhile): for calls with no
  * non-blocking form, such as getaddrinfo. `run` must not touch Gleam
@@ -991,6 +1000,14 @@ int gleam_rt_blocking(void (*run)(void *data), void (*cleanup)(void *data), void
 int64_t gleam_rt_handle_open(int fd);
 /* The descriptor of an open handle, or -1 if it is closed. */
 int gleam_rt_handle_fd(int64_t handle);
+/* Attaches `data` to an open handle, to be released with `release(data)`
+ * once the handle is closed and no process can be using it any more: a
+ * process uses the data it got from gleam_rt_handle_data until it waits,
+ * then gets it again. `release` must only free memory. Returns 0 if the
+ * handle is closed (the data is then the caller's). */
+int gleam_rt_handle_attach(int64_t handle, void *data, void (*release)(void *data));
+/* The data attached to an open handle, or NULL (if it is closed). */
+void *gleam_rt_handle_data(int64_t handle);
 /* Closes a handle: 0 if it was closed already. Processes waiting for its
  * descriptor wake. */
 int gleam_rt_handle_close(int64_t handle);

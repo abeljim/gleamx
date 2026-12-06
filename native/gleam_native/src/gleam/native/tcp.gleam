@@ -6,7 +6,7 @@
 //// Any process can use a socket, but only one at a time can wait to receive
 //// from it (and one to send).
 
-import gleam/native/process.{type Pid}
+import gleam/native/process.{type Pid, type Subject}
 import gleam/result
 
 /// A socket listening for connections.
@@ -49,6 +49,12 @@ pub fn listen(
 /// The port a listening socket listens at.
 pub fn listener_port(listener: ListenSocket) -> Int {
   tcp_port(listener.handle)
+}
+
+/// The address (such as `"127.0.0.1"` or `"::1"`) and port of the other
+/// side of a connected socket.
+pub fn peer_address(socket: Socket) -> Result(#(String, Int), TcpError) {
+  tcp_peer(socket.handle)
 }
 
 /// Waits up to `timeout` milliseconds for a connection to accept.
@@ -100,6 +106,39 @@ pub fn receive_exact(
   within timeout: Int,
 ) -> Result(BitArray, TcpError) {
   tcp_receive_exact(socket.handle, count, timeout)
+}
+
+/// Has `Nil` sent to `subject` once the socket has bytes to receive, or is
+/// closed: the running process (which must own `subject`) can then wait for
+/// them and for other messages at once, with a selector, and `receive` with
+/// a timeout of 0 once the message comes. Like Erlang's `{active, once}`.
+///
+/// The message can come with nothing to receive yet (`receive` times out):
+/// ask again. Asking again, or receiving before the message comes, cancels
+/// the request. An error if another process waits to receive from the
+/// socket.
+pub fn notify_readable(
+  socket: Socket,
+  subject: Subject(Nil),
+) -> Result(Nil, TcpError) {
+  tcp_notify(socket.handle, process.own_subject_tag(subject))
+}
+
+/// Has `Nil` sent to `subject` once the listener may have a connection to
+/// accept (`accept` with a timeout of 0 then), as `notify_readable` does
+/// for bytes to receive.
+pub fn notify_acceptable(
+  listener: ListenSocket,
+  subject: Subject(Nil),
+) -> Result(Nil, TcpError) {
+  tcp_notify(listener.handle, process.own_subject_tag(subject))
+}
+
+/// The runtime's handle of a socket: for the native code of other packages
+/// (gleam_rt.h).
+@internal
+pub fn socket_handle(socket: Socket) -> Int {
+  socket.handle
 }
 
 /// Stops sending: the other side receives the end of the stream (`Closed`)
@@ -165,3 +204,9 @@ fn tcp_close(handle: Int) -> Nil
 
 @external(native, "../../gleam_native_tcp.c", "gleam_native_tcp_give")
 fn tcp_give(handle: Int, pid: Pid) -> Bool
+
+@external(native, "../../gleam_native_tcp.c", "gleam_native_tcp_notify")
+fn tcp_notify(handle: Int, tag: Int) -> Result(Nil, TcpError)
+
+@external(native, "../../gleam_native_tcp.c", "gleam_native_tcp_peer")
+fn tcp_peer(handle: Int) -> Result(#(String, Int), TcpError)

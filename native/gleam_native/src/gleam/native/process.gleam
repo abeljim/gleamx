@@ -101,6 +101,15 @@ pub fn receive_forever(from subject: Subject(message)) -> message {
   receive_tag_forever(own_tag(subject))
 }
 
+/// The tag of a subject's messages: for the native code of other packages,
+/// which sends them (as `gleam_rt_notify_fd` does).
+///
+/// Panics if the subject is owned by another process.
+@internal
+pub fn own_subject_tag(subject: Subject(message)) -> Int {
+  own_tag(subject)
+}
+
 fn own_tag(subject: Subject(message)) -> Int {
   case subject {
     Subject(owner:, tag:) ->
