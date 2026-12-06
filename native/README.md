@@ -25,10 +25,23 @@ standard library with implementations for it (`@external(native, "file.c",
   and `bench/parallel_dicts` measure messages, spawning, TCP round trips
   and work spread over the cores.
 
+- `gust`: TCP and TLS servers, like glisten: a connection's process runs a
+  loop over the bytes that come and the messages it is sent. `gust/tls` is
+  TLS (servers and clients) with OpenSSL 3, found with pkg-config, the only
+  library outside libc the native packages use (see "Linking libraries" in
+  `docs/native-backend.md`). Its tests need OpenSSL's headers (`libssl-dev`
+  on Debian and Ubuntu) and use `test/certificates`, a test authority's.
+- `gale`: an HTTP/1.1 server with WebSockets and TLS, on gust, like mist:
+  `gleam_http`'s requests and responses, keep-alive, chunked bodies both
+  ways, `Expect: 100-continue`. `gleam run -m bench/hello` serves "Hello,
+  World!" on port 4000 for HTTP benchmarks.
+
 To use them, depend on them by path:
 
 ```toml
 [dependencies]
 gleam_stdlib = { path = "<gleamx>/native/gleam_stdlib" }
 gleam_native = { path = "<gleamx>/native/gleam_native" }
+gale = { path = "<gleamx>/native/gale" }
+gust = { path = "<gleamx>/native/gust" }
 ```

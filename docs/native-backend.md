@@ -1025,17 +1025,72 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   but closes the descriptor only once every scheduler running a process has
   switched since (processes get a handle's descriptor again after waiting),
   so its number is not reused meanwhile.
+- `gleam_rt_notify_fd(fd, tag)`: instead of waiting, the running process
+  asks for a message (with a subject's tag and `Nil`) once a descriptor is
+  readable, to wait for it and for other messages at once with a selector,
+  like Erlang's `{active, once}` sockets. The request takes the place of
+  the descriptor's reader until the message is sent (or a wait or another
+  request cancels it), and counts as waiting for I/O. As the poller only
+  sees new bytes coming (edge-triggered), the request first checks with a
+  `poll()` of no timeout whether bytes are there already, and sends the
+  message at once then.
+- A handle can carry data (`gleam_rt_handle_attach`), released with it:
+  once it is closed and every scheduler has switched since, as for its
+  descriptor, so a process using the data it got before the close is done
+  with it by then. gust's TLS sessions are such data.
 - `gleam/native/tcp`: `listen`, `accept`, `connect` (resolving names on the
   pool), `send` (waiting for room as long as it takes), `receive` (the
-  bytes that came), `receive_exact`, `shutdown`, `close` and `give`, with
-  timeouts, and the errors `Closed`, `Timeout`, `ConnectionRefused`,
-  `AddressInUse`, `HostNotFound` and `Failed(reason)`. Sockets have
-  `TCP_NODELAY` and never raise SIGPIPE.
+  bytes that came), `receive_exact`, `shutdown`, `close`, `give`,
+  `peer_address`, and `notify_readable` and `notify_acceptable` (on
+  `gleam_rt_notify_fd`), with timeouts, and the errors `Closed`, `Timeout`,
+  `ConnectionRefused`, `AddressInUse`, `HostNotFound` and
+  `Failed(reason)`. Sockets have `TCP_NODELAY` and never raise SIGPIPE.
 
 Costs: `gleam_native`'s `dev/bench/tcp_echo`, 50 clients each sending 64
 bytes to an echo server and waiting for them back 2,000 times over the
 loopback interface, takes 1.86 s (most of it the system's TCP); the same
 program in Erlang with `gen_tcp` takes 2.4 to 2.8 s, on every core.
+
+### Servers
+
+Two packages build servers on `gleam_native`, as glisten and mist do on
+Erlang/OTP:
+
+- `native/gust`, TCP and TLS servers. A server is an actor that owns the
+  listening socket and traps exits: it waits for connections with
+  `notify_acceptable`, accepts every one waiting, and starts a process for
+  each, linked to it, giving it the socket (if the connection's process is
+  done with the socket before it is given, giving it fails and the server
+  closes it). Its parent exiting stops it, and so its connections. A
+  connection's process runs the TLS handshake, then a loop over the bytes
+  that come (`notify_readable`, then a `receive` that does not wait) and
+  the messages it is sent, selected at once.
+- `gust/tls` is OpenSSL (3.0 or newer, the only library outside libc the
+  native packages use, linked as "Linking libraries" says). A TLS socket is
+  its TCP socket's handle, with the session attached to it, freed with it
+  (see "I/O"). OpenSSL reads and writes through a BIO of gust's sending
+  with `MSG_NOSIGNAL`, so a peer gone raises no SIGPIPE. When OpenSSL wants
+  to read or write, the process waits for the descriptor without holding
+  the session's lock, so one process can receive while another sends.
+  OpenSSL's error queue is per thread: each call's errors are read before
+  the process can wait, so on the same thread.
+- `native/gale`, an HTTP/1.1 server with WebSockets, on gust, with
+  `gleam_http`'s `Request` and `Response` (which, with `gleam_yielder`,
+  build for native unchanged). A connection's process calls the handler
+  for each request, one after the other (keep-alive, and pipelining). The
+  request head is parsed in C (`gale_ffi.c`); the body is read by the
+  handler with `read_body` (`Content-Length` or chunked, with
+  `Expect: 100-continue`), which tells the connection's loop where the next
+  request starts with a message to itself; a body not read is skipped (or
+  the connection closed, when it is long). Responses are bytes, or chunks
+  from a `Yielder`. `websocket` runs a WebSocket in the connection's
+  process until it closes; frames are unmasked in C, and the handshake's
+  SHA-1 is libcrypto's.
+
+Costs: `gale`'s `dev/bench/hello` answers 356,000 requests a second to
+`wrk -t8 -c256` (204,000 with 32 connections) over the loopback interface
+of a 32-core machine, which also runs wrk; mist on Erlang/OTP 28, the same
+way, answers 252,000 (180,000).
 
 ### Stack checks
 
@@ -1167,6 +1222,8 @@ language suite that way. Apple and Windows targets are untested.
   then run the executable (through `$GLEAM_NATIVE_RUNNER` if set) with the
   program's arguments and exit with its status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
   and `clang-22` on `PATH` reporting LLVM 22 or newer.
+- Libraries a package's C files use are linked as "Linking libraries"
+  says.
 - Link-time optimisation (`-flto -fuse-ld=lld`) is used when the lld clang
   would run (`clang -print-prog-name=ld.lld`; `ld64.lld` on macOS,
   `lld-link` on Windows) reports LLVM 22 or newer, as it must read the
@@ -1184,6 +1241,27 @@ language suite that way. Apple and Windows targets are untested.
   build cache does not keep a module's origin). `run` is a C wrapper of the
   function. Erlang and JavaScript test runners find tests by reflection; on
   native, gleeunit's runner reads this table instead (see `native/README.md`).
+
+### Linking libraries
+
+A package whose C files use a library says so in its `gleam.toml`:
+
+```toml
+[native]
+pkg-config = ["openssl"]       # compiled and linked with pkg-config's flags
+libraries = ["ssl", "crypto"]  # else linked with -lssl -lcrypto
+```
+
+Building writes each package's `[native]` section to its
+`_gleam_artefacts/native.toml` (as a dependency's `gleam.toml` is not at
+hand when linking). Linking a program runs `pkg-config --cflags` and
+`--libs` with each package's `pkg-config` packages (`$PKG_CONFIG` if set,
+for a cross pkg-config), and links its `libraries` instead if that fails
+(as when pkg-config is not installed). The compiling flags apply to every C
+file (all are compiled by one clang), the linking ones go after the files.
+For the host, the executable also looks for libraries in pkg-config's
+library directories when it runs (`-Wl,-rpath`), as they may not be the
+system's (Nix's or Homebrew's).
 
 ## The standard library
 
@@ -1416,3 +1494,7 @@ leaves the expected output unchanged.
    and preemption, `gleam_native`'s processes, an I/O event loop and TCP
    (done, see "I/O"), actors and supervisors (done, see "Actors and
    supervisors"), a scheduler per core (done, see "Schedulers").
+6. Servers (see "Servers"): TCP and TLS servers (`gust`), an HTTP/1.1
+   server with WebSockets (`gale`), and linking libraries (done, see
+   "Linking libraries"). Next: files on the event loop (and serving them
+   with `sendfile`), idle connection timeouts, HTTP/2.

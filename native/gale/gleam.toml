@@ -1,0 +1,17 @@
+name = "gale"
+version = "0.1.0"
+description = "An HTTP/1.1 server, with WebSockets and TLS, for the native target of gleamx"
+licences = ["Apache-2.0"]
+target = "native"
+
+[dependencies]
+gleam_stdlib = { path = "../gleam_stdlib" }
+gleam_native = { path = "../gleam_native" }
+gust = { path = "../gust" }
+gleam_http = ">= 4.0.0 and < 5.0.0"
+gleam_yielder = ">= 1.0.0 and < 2.0.0"
+
+[native]
+# The WebSocket handshake's SHA-1 is libcrypto's.
+pkg-config = ["libcrypto"]
+libraries = ["crypto"]

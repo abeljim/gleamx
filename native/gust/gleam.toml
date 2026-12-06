@@ -1,0 +1,14 @@
+name = "gust"
+version = "0.1.0"
+description = "TCP and TLS servers for the native target of gleamx"
+licences = ["Apache-2.0"]
+target = "native"
+
+[dependencies]
+gleam_stdlib = { path = "../gleam_stdlib" }
+gleam_native = { path = "../gleam_native" }
+
+[native]
+# gust/tls uses OpenSSL (3.0 or newer).
+pkg-config = ["openssl"]
+libraries = ["ssl", "crypto"]

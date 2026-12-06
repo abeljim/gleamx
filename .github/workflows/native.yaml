@@ -61,19 +61,20 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install clang, lld, LLVM 22 and gdb
+      - name: Install clang, lld, LLVM 22, gdb and OpenSSL
         run: |
           . /etc/os-release
           curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
           echo "deb https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" gdb \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user libssl-dev pkg-config
           # `clang`, `ld.lld` (for link-time optimisation), `opt` (which the
           # tests use to verify bitcode) and `llvm-dwarfdump` (to verify
           # debug info) are LLVM 22's. gdb runs the debug info test. The
           # aarch64 cross toolchain (whose C library and startup files clang
           # finds by itself) and qemu run the cross-compilation steps.
+          # gust's TLS is OpenSSL's, found with pkg-config.
           echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Install Erlang
         uses: erlef/setup-beam@v1
@@ -166,6 +167,17 @@ jobs:
           [ "$("$gleam" run -m bench/ping_pong 2>/dev/null)" = 500000 ]
           [ "$("$gleam" run -m bench/spawn 2>/dev/null)" = 20000100000 ]
           [ "$("$gleam" run -m bench/parallel_fib 2>/dev/null)" = 12570752 ]
+
+      - name: gust's and gale's tests (leak-checked), with OpenSSL
+        run: |
+          gleam="$GITHUB_WORKSPACE/target/debug/gleam"
+          for package in gust gale; do
+            cd "$GITHUB_WORKSPACE/native/$package"
+            GLEAM_NATIVE_LTO=1 GLEAM_RT_CHECK_LEAKS=1 "$gleam" test
+            GLEAM_RT_SCHEDULERS=1 GLEAM_RT_CHECK_LEAKS=1 "build/dev/native/$package/_exe/${package}_test" >/dev/null
+            # The poll() event loop (the clang wrapper of the step before).
+            GLEAM_CLANG="$RUNNER_TEMP/clang-poll" GLEAM_RT_CHECK_LEAKS=1 "$gleam" test
+          done
 
       - name: Execution tests' expected output still matches the Erlang target
         run: |
