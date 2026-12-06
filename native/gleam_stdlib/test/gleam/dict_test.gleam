@@ -926,3 +926,17 @@ fn assert_dict_matches_proplist(
       }
   }
 }
+
+// A bit array starting in the middle of a byte (on native, a large one is a
+// slice of the bit array it was matched from) and an equal one starting at a
+// byte are the same key, in a dict large enough to be looked up by hash.
+pub fn unaligned_bit_array_key_test() {
+  let assert <<_:1, key:bits>> = <<0xFF, 0:size(8000)>>
+  let aligned = <<0x7F:7, 0:size(8000)>>
+  assert key == aligned
+  let others =
+    list.repeat(Nil, 40)
+    |> list.index_map(fn(_, i) { #(<<i:16>>, 0) })
+  assert dict.get(dict.from_list([#(aligned, 1), ..others]), key) == Ok(1)
+  assert dict.get(dict.from_list([#(key, 1), ..others]), aligned) == Ok(1)
+}

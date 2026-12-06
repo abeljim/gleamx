@@ -222,7 +222,10 @@ static uint64_t hash_value(gleam_value value) {
       continue;
     }
     gleam_header *header = gleam_header_of(x);
-    h = hash_step(h, (uint64_t)header->kind << 32 | header->tag);
+    /* A BITS object's tag is where its bits start, not part of its value:
+     * a slice and a copy of its bits are equal. */
+    uint64_t tag = header->kind == GLEAM_KIND_BITS ? 0 : header->tag;
+    h = hash_step(h, (uint64_t)header->kind << 32 | tag);
     switch (header->kind) {
     case GLEAM_KIND_FLOAT:
       h = hash_double(h, gleam_float_value(x));
