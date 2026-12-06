@@ -1,10 +1,10 @@
 import gleam/list
 import gleam/native/actor
 import gleam/native/factory_supervisor as factory
-import gleam/native/process
+import gleam/native/process.{type Subject}
 import gleam/native/supervision
 import gleam/native/supervisor_test.{
-  Ended, began, ended, exit_reason, nothing_more, start_child, start_from_parent,
+  Ended, began, ended, nothing_more, start_child, start_from_parent,
 }
 import gleam/native/tcp
 import gleam/string
@@ -75,10 +75,14 @@ pub fn shutdown_test() {
     })
   let _ = began(events, "a")
   let _ = began(events, "b")
+  let monitor = process.monitor(pid)
   process.kill(parent)
   let ended = [next_ended(events), next_ended(events)]
   assert list.sort(ended, string.compare) == ["a", "b"]
-  assert exit_reason(pid) == process.Killed
+  let assert Ok(process.Killed) =
+    process.new_selector()
+    |> process.select_specific_monitor(monitor, fn(down) { down.reason })
+    |> process.selector_receive(1000)
 }
 
 fn next_ended(events) -> String {
@@ -115,18 +119,26 @@ pub fn supervised_connections_test() {
 
 fn accept_loop(
   listener: tcp.ListenSocket,
-  handlers: factory.Supervisor(tcp.Socket, Nil),
+  handlers: factory.Supervisor(tcp.Socket, Subject(Nil)),
 ) -> Nil {
   let assert Ok(socket) = tcp.accept_forever(listener)
-  let assert Ok(actor.Started(pid:, ..)) = factory.start_child(handlers, socket)
+  let assert Ok(actor.Started(pid:, data: serve)) =
+    factory.start_child(handlers, socket)
   let assert Ok(Nil) = tcp.give(socket, pid)
+  // It echoes once it has the socket: it could close it before otherwise.
+  process.send(serve, Nil)
   accept_loop(listener, handlers)
 }
 
 fn start_handler(
   socket: tcp.Socket,
-) -> Result(actor.Started(Nil), actor.StartError) {
-  Ok(actor.Started(pid: process.spawn(fn() { echo_loop(socket) }), data: Nil))
+) -> Result(actor.Started(Subject(Nil)), actor.StartError) {
+  actor.new(socket)
+  |> actor.on_message(fn(socket, _serve) {
+    echo_loop(socket)
+    actor.stop()
+  })
+  |> actor.start
 }
 
 fn echo_loop(socket: tcp.Socket) -> Nil {

@@ -13,15 +13,17 @@ standard library with implementations for it (`@external(native, "file.c",
   Each test runs in a process of its own, like with eunit.
 - `gleam_native`: the native target's own APIs: `gleam/native/process`,
   BEAM-style processes (spawning, subjects, selectors, links, monitors,
-  timers, names) on the runtime's scheduler (see "Processes" in
+  timers, names) on the runtime's schedulers, a thread per core (see
+  "Processes" and "Schedulers" in
   `docs/native-backend.md`), `gleam/native/tcp`, TCP sockets on its
   event loop (see "I/O"), and actors and supervisors (`actor`,
   `supervisor`, `factory_supervisor`, `supervision`). Designed for the native target
   rather than compatible with `gleam_erlang`: no atoms or `Dynamic`, and exit
   reasons are `Normal`, `Killed` or `Abnormal(String)`. Its tests run with
   `gleam test` (the package's target is native); `gleam run -m
-  bench/ping_pong`, `bench/spawn` and `bench/tcp_echo` measure messages,
-  spawning and TCP round trips.
+  bench/ping_pong`, `bench/spawn`, `bench/tcp_echo`, `bench/parallel_fib`
+  and `bench/parallel_dicts` measure messages, spawning, TCP round trips
+  and work spread over the cores.
 
 To use them, depend on them by path:
 

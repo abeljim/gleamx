@@ -1,7 +1,12 @@
 /* The Gleam native runtime. See docs/native-backend.md and gleam_rt.h.
  *
- * Single-threaded: reference counts are not atomic, and the work lists below
- * are global.
+ * Processes run on several threads (gleam_rt_process.c), but each value
+ * belongs to one process's heap and only that process touches it, so
+ * reference counts are not atomic. What threads share (the page pool, the
+ * process table, mailboxes, timers, I/O) is locked; what each thread uses
+ * on its own (work lists, a cache of pages) is its scheduler's
+ * (`thread_cache`), and what each process does (its heap, its panic
+ * handler) its own.
  */
 #if !defined(_GNU_SOURCE) && defined(__linux__)
 #define _GNU_SOURCE /* pthread_getattr_np */
@@ -32,27 +37,103 @@ static char **stored_argv;
 int gleam_rt_argc(void) { return stored_argc; }
 char **gleam_rt_argv(void) { return stored_argv; }
 
-/* Objects allocated and not yet freed. Generated code increments it when
- * it allocates inline (see `gleam_rt_size_classes`). */
-int64_t gleam_rt_live_objects;
-
-/* Where a panic jumps to, if it is caught (`gleam_rt_catch_panic`) or ends
- * a spawned process; the running process's. */
-static jmp_buf *panic_handler;
-
 /* Processes, in gleam_rt_process.c (the same translation unit). */
-static void processes_init(void);
+GLEAM_NORETURN static void processes_main(void);
 static void report_process(void);
 static void process_panicked(gleam_value reason);
 static gleam_value process_panic_caught(void);
-static int process_leaks(void);
 static gleam_value panic_reason(gleam_value message);
+
+/* Where a panic jumps to, if it is caught (`gleam_rt_catch_panic`) or ends
+ * a spawned process: the running process's. */
+static jmp_buf **panic_handler_slot(void);
+#define running_panic_handler (*panic_handler_slot())
+
+/* Whether processes (and so threads) are supported: they need a context
+ * switch (gleam_rt_process.c), written for these systems. */
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
+#define PROCESSES_SUPPORTED 1
+#else
+#define PROCESSES_SUPPORTED 0
+#endif
+
+/* --- Locks ------------------------------------------------------------- */
+
+/* A spin lock, for the short critical sections of data threads share: it
+ * yields the thread after spinning a while, so a holder that was
+ * descheduled gets to run. */
+typedef struct {
+  int locked;
+} spinlock;
+
+#define SPINLOCK_INIT {0}
+
+static inline void cpu_relax(void) {
+#if defined(__x86_64__)
+  __asm__ __volatile__("pause");
+#elif defined(__aarch64__)
+  __asm__ __volatile__("yield");
+#endif
+}
+
+#if PROCESSES_SUPPORTED
+#include <sched.h>
+#endif
+
+__attribute__((noinline)) static void spin_wait(int *word) {
+  for (unsigned spins = 0; __atomic_load_n(word, __ATOMIC_RELAXED) != 0; spins++) {
+    if (spins < 64) {
+      cpu_relax();
+    } else {
+#if PROCESSES_SUPPORTED
+      sched_yield();
+#endif
+    }
+  }
+}
+
+static inline void spin_lock(spinlock *lock) {
+  while (__atomic_exchange_n(&lock->locked, 1, __ATOMIC_ACQUIRE) != 0) {
+    spin_wait(&lock->locked);
+  }
+}
+
+static inline int spin_trylock(spinlock *lock) {
+  return __atomic_load_n(&lock->locked, __ATOMIC_RELAXED) == 0 &&
+         __atomic_exchange_n(&lock->locked, 1, __ATOMIC_ACQUIRE) == 0;
+}
+
+static inline void spin_unlock(spinlock *lock) {
+  __atomic_store_n(&lock->locked, 0, __ATOMIC_RELEASE);
+}
 
 /* --- Memory ------------------------------------------------------------ */
 
 static void out_of_memory(void) {
   fputs("error: out of memory\n", stderr);
   abort();
+}
+
+/* A growable stack of words, reused between calls: each thread has its
+ * own (`thread_cache`), and the runtime never re-enters a function using
+ * one, nor switches processes in it. */
+typedef struct {
+  gleam_value *items;
+  size_t length;
+  size_t capacity;
+} work_list;
+
+static void work_push(work_list *list, gleam_value value) {
+  if (list->length == list->capacity) {
+    size_t capacity = list->capacity == 0 ? 256 : list->capacity * 2;
+    gleam_value *items = (gleam_value *)realloc(list->items, capacity * sizeof(gleam_value));
+    if (items == NULL) {
+      out_of_memory();
+    }
+    list->items = items;
+    list->capacity = capacity;
+  }
+  list->items[list->length++] = value;
 }
 
 /* Dicts, in gleam_rt_dict.c (the same translation unit). */
@@ -64,7 +145,7 @@ static int dict_equal(gleam_value a, gleam_value b);
  * Invariant: it is exactly the size the object was allocated with (the
  * allocation helpers in gleam_rt.h ensure it), since freeing tells small
  * objects from large ones this way. */
-static size_t object_size(const gleam_header *header) {
+__attribute__((always_inline)) static inline size_t object_size(const gleam_header *header) {
   const char *object = (const char *)header;
   uint64_t length;
   switch (header->kind) {
@@ -108,12 +189,14 @@ typedef struct free_block {
 } free_block;
 
 /* The caches of recently freed blocks of the small-object size classes
- * (`recent` below): class n, of blocks of 8 * n bytes, at index n. Generated
- * code pops them inline for objects of known size (llvm/body.rs,
- * `alloc_small`, which also increments gleam_rt_live_objects), so their
- * layout is fixed: 16 bytes per class, `recent` at offset 0, `recent_count`
- * at 8. Always empty with GLEAM_RT_SYSTEM_MALLOC, so that generated code
- * then calls gleam_rt_alloc. */
+ * (`recent` below): class n, of blocks of 8 * n bytes, at index n of a
+ * heap's `classes`. Generated code pops the running process's inline for
+ * objects of known size (llvm/body.rs, `alloc_small`, which also increments
+ * its live object count), so their layout is fixed: 16 bytes per class,
+ * `recent` at offset 0, `recent_count` at 8, and the running process's at
+ * GLEAM_RT_PROCESS_SIZE_CLASSES in its block. Always empty with
+ * GLEAM_RT_SYSTEM_MALLOC, so that generated code then calls
+ * gleam_rt_alloc. */
 typedef struct {
   free_block *recent;    /* the last blocks of the class freed */
   uint64_t recent_count; /* how many (at most RECENT_MAX) */
@@ -121,8 +204,6 @@ typedef struct {
 
 _Static_assert(sizeof(gleam_rt_size_class) == 16 && offsetof(gleam_rt_size_class, recent_count) == 8,
                "llvm/body.rs relies on this layout");
-
-gleam_rt_size_class gleam_rt_size_classes[SMALL_WORDS + 1];
 
 /* Large objects (and every object with GLEAM_RT_SYSTEM_MALLOC) are
  * malloc'ed after one of these, which links them into their heap's `large`
@@ -259,13 +340,14 @@ _Static_assert(SMALL_WORDS == 32, "update HEAP_INIT");
 
 /* A heap: the objects of a process (see "Processes" in
  * docs/native-backend.md), which it alone references (messages are
- * copied), freed all at once when it exits. The current heap, the running
- * process's, has its `recent` caches in gleam_rt_size_classes and its live
- * object count in gleam_rt_live_objects (generated code uses them inline);
- * the others have theirs here. */
+ * copied), freed all at once when it exits. It is in the process's block,
+ * where generated code finds the running process's `classes` and `live`
+ * (gleam_rt.h). Only its process allocates in it and frees from it, except
+ * that the process spawning it copies its function into it before it
+ * runs. */
 typedef struct gleam_heap {
-  gleam_rt_size_class classes[SMALL_WORDS + 1]; /* when not current */
-  int64_t live;                                  /* when not current */
+  gleam_rt_size_class classes[SMALL_WORDS + 1];
+  int64_t live; /* objects allocated and not yet freed */
 #ifndef GLEAM_RT_SYSTEM_MALLOC
   page *current_pages[SMALL_WORDS + 1]; /* index 0 unused */
   page *available[SMALL_WORDS + 1];     /* doubly linked */
@@ -281,26 +363,35 @@ typedef struct gleam_heap {
 #define HEAP_INIT {.live = 0}
 #endif
 
-/* The main process's heap. */
-static gleam_heap main_heap = HEAP_INIT;
-
-static gleam_heap *current_heap = &main_heap;
-
 static void heap_init(gleam_heap *heap) { *heap = (gleam_heap)HEAP_INIT; }
 
-/* Makes `to` the current heap: objects are allocated in it and freed from
- * it. */
-static void heap_switch(gleam_heap *to) {
-  gleam_heap *from = current_heap;
-  if (to == from) {
-    return;
-  }
-  memcpy(from->classes, gleam_rt_size_classes, sizeof(gleam_rt_size_classes));
-  from->live = gleam_rt_live_objects;
-  memcpy(gleam_rt_size_classes, to->classes, sizeof(gleam_rt_size_classes));
-  gleam_rt_live_objects = to->live;
-  current_heap = to;
-}
+/* What a thread (a scheduler: see gleam_rt_process.c) uses on its own. */
+typedef struct {
+  gleam_value from;
+  gleam_value to;
+} copy_entry;
+
+typedef struct thread_cache {
+#ifndef GLEAM_RT_SYSTEM_MALLOC
+  /* EMPTY pages, small ([0]) and big ([1]), linked by `next`. */
+  page *pools[2];
+  size_t pool_counts[2];
+#endif
+  work_list free_list;  /* gleam_rt_free */
+  work_list eq_list;    /* gleam_rt_eq */
+  work_list hash_list;  /* gleam_rt_hash */
+  work_list order_list; /* gleam_rt_compare */
+  work_list copy_list;  /* copy_value */
+  /* copy_value's copies of objects referenced more than once. */
+  copy_entry *copy_table;
+  size_t copy_capacity;
+  size_t copy_count;
+} thread_cache;
+
+/* The running process's heap, and the running thread's cache (in
+ * gleam_rt_process.c): only for code running in a process. */
+static gleam_heap *this_heap(void);
+static thread_cache *this_cache(void);
 
 /* A large object of `heap`. */
 static void *large_new(gleam_heap *heap, size_t size) {
@@ -317,12 +408,12 @@ static void *large_new(gleam_heap *heap, size_t size) {
   return object + 1;
 }
 
-static void large_delete(void *block) {
+static void large_delete(gleam_heap *heap, void *block) {
   large_object *object = (large_object *)block - 1;
   if (object->previous != NULL) {
     object->previous->next = object->next;
   } else {
-    current_heap->large = object->next;
+    heap->large = object->next;
   }
   if (object->next != NULL) {
     object->next->previous = object->previous;
@@ -342,11 +433,18 @@ static void large_delete_all(gleam_heap *heap) {
 
 #ifndef GLEAM_RT_SYSTEM_MALLOC
 
-/* The most blocks `gleam_rt_size_classes[n].recent` holds. */
+/* The most blocks `classes[n].recent` holds. */
 #define RECENT_MAX 64
 
-/* The EMPTY pages, small ([0]) and big ([1]), linked by `next`. */
-static page *pools[2];
+/* EMPTY pages are in the pools of threads (`thread_cache`), which take and
+ * give back POOL_BATCH of them at a time from and to the shared pool, and
+ * keep at most POOL_KEEP of each size. The shared pool and the arenas are
+ * locked by `pages_lock`. */
+#define POOL_BATCH 16
+#define POOL_KEEP 64
+static spinlock pages_lock = SPINLOCK_INIT;
+static page *shared_pools[2];
+static size_t shared_counts[2];
 
 /* The rest of the current arena: segments never used yet. */
 static char *arena_next;
@@ -407,40 +505,75 @@ static void page_list_remove(page **list, page *p) {
   }
 }
 
-/* Gives `p`, a page of `heap` whose blocks are all free, back to its
- * pool. */
-static void pool_push(gleam_heap *heap, page *p) {
+static void cache_pool_push(thread_cache *cache, page *p) {
+  p->next = cache->pools[p->big];
+  cache->pools[p->big] = p;
+  cache->pool_counts[p->big]++;
+}
+
+/* Gives pages of `cache`'s pools beyond POOL_KEEP to the shared pool. */
+static void pool_trim(thread_cache *cache) {
+  for (int big = 0; big < 2; big++) {
+    if (cache->pool_counts[big] <= POOL_KEEP) {
+      continue;
+    }
+    spin_lock(&pages_lock);
+    while (cache->pool_counts[big] > POOL_KEEP - POOL_BATCH) {
+      page *p = cache->pools[big];
+      cache->pools[big] = p->next;
+      cache->pool_counts[big]--;
+      p->next = shared_pools[big];
+      shared_pools[big] = p;
+      shared_counts[big]++;
+    }
+    spin_unlock(&pages_lock);
+  }
+}
+
+/* Gives `p`, a page of `heap` whose blocks are all free, back to the
+ * running thread's pool (`cache`), without trimming it. */
+static void pool_push(thread_cache *cache, gleam_heap *heap, page *p) {
   heap->pages--;
   p->words = 0;
   p->state = PAGE_EMPTY;
-  p->next = pools[p->big];
-  pools[p->big] = p;
+  cache_pool_push(cache, p);
 }
 
-/* An EMPTY page, big or not. */
-static page *pool_take(uint32_t big) {
-  page *p = pools[big];
-  if (p != NULL) {
-    pools[big] = p->next;
-    return p;
+/* An EMPTY page, big or not, from `cache`'s pool, which takes a batch from
+ * the shared pool or new segments when it is empty. */
+static page *pool_take(thread_cache *cache, uint32_t big) {
+  if (cache->pools[big] == NULL) {
+    spin_lock(&pages_lock);
+    for (int i = 0; i < POOL_BATCH && shared_pools[big] != NULL; i++) {
+      page *p = shared_pools[big];
+      shared_pools[big] = p->next;
+      shared_counts[big]--;
+      cache_pool_push(cache, p);
+    }
+    if (cache->pools[big] == NULL) {
+      char *segment = segment_new();
+      if (big) {
+        page *p = (page *)segment;
+        p->big = 1;
+        p->words = 0;
+        p->state = PAGE_EMPTY;
+        cache_pool_push(cache, p);
+      } else {
+        /* A segment of small pages. */
+        for (size_t offset = 0; offset < BIG_PAGE_BYTES; offset += SMALL_PAGE_BYTES) {
+          page *small = (page *)(segment + offset);
+          small->big = 0;
+          small->words = 0;
+          small->state = PAGE_EMPTY;
+          cache_pool_push(cache, small);
+        }
+      }
+    }
+    spin_unlock(&pages_lock);
   }
-  char *segment = segment_new();
-  if (big) {
-    p = (page *)segment;
-    p->big = 1;
-    return p;
-  }
-  /* Its small pages but the first go to the pool. */
-  for (size_t offset = BIG_PAGE_BYTES - SMALL_PAGE_BYTES; offset > 0; offset -= SMALL_PAGE_BYTES) {
-    page *small = (page *)(segment + offset);
-    small->big = 0;
-    small->words = 0;
-    small->state = PAGE_EMPTY;
-    small->next = pools[0];
-    pools[0] = small;
-  }
-  p = (page *)segment;
-  p->big = 0;
+  page *p = cache->pools[big];
+  cache->pools[big] = p->next;
+  cache->pool_counts[big]--;
   return p;
 }
 
@@ -451,7 +584,7 @@ static page *page_take(gleam_heap *heap, uint32_t words) {
     page_list_remove(&heap->available[words], p);
     return p;
   }
-  p = pool_take(heap->pages >= HEAP_SMALL_PAGES);
+  p = pool_take(this_cache(), heap->pages >= HEAP_SMALL_PAGES);
   heap->pages++;
   page_reset(p, words);
   return p;
@@ -484,32 +617,11 @@ GLEAM_RT_NOINLINE static void *small_alloc(gleam_heap *heap, size_t words) {
   return fresh;
 }
 
-GLEAM_RT_NOINLINE static void *large_alloc(size_t size) { return large_new(current_heap, size); }
-
-void *gleam_rt_alloc(size_t size) {
-  gleam_rt_live_objects++;
-  size_t words = (size + 7) / 8; /* at least 1: an object has a header */
-  if (words > SMALL_WORDS) {
-    return large_alloc(size);
-  }
-  gleam_rt_size_class *class = &gleam_rt_size_classes[words];
-  free_block *block = class->recent;
-  if (block == NULL) {
-    return small_alloc(current_heap, words);
-  }
-  class->recent = block->next;
-  class->recent_count--;
-  return block;
-}
-
-/* `gleam_rt_alloc` in `heap`, which need not be the current heap (for
- * copying messages into their receiver's). */
+/* `gleam_rt_alloc` in `heap`: the running process's, or the heap of a
+ * process being spawned. */
 static void *heap_alloc(gleam_heap *heap, size_t size) {
-  if (heap == current_heap) {
-    return gleam_rt_alloc(size);
-  }
   heap->live++;
-  size_t words = (size + 7) / 8;
+  size_t words = (size + 7) / 8; /* at least 1: an object has a header */
   if (words > SMALL_WORDS) {
     return large_new(heap, size);
   }
@@ -523,53 +635,57 @@ static void *heap_alloc(gleam_heap *heap, size_t size) {
   return block;
 }
 
-/* `p`'s last block in use was just freed. */
-static void page_emptied(page *p) {
+void *gleam_rt_alloc(size_t size) { return heap_alloc(this_heap(), size); }
+
+/* `p`, a page of `heap`, had its last block in use freed. */
+static void page_emptied(gleam_heap *heap, page *p) {
   switch (p->state) {
   case PAGE_CURRENT:
     /* Allocate from the start of the page again, in address order. */
     page_reset(p, p->words);
     return;
   case PAGE_AVAILABLE:
-    page_list_remove(&current_heap->available[p->words], p);
+    page_list_remove(&heap->available[p->words], p);
     break;
   case PAGE_FULL:
-    page_list_remove(&current_heap->full, p);
+    page_list_remove(&heap->full, p);
     break;
   default:
     break;
   }
-  pool_push(current_heap, p);
+  thread_cache *cache = this_cache();
+  pool_push(cache, heap, p);
+  pool_trim(cache);
 }
 
-/* Returns a block to its page. */
-GLEAM_RT_NOINLINE static void page_release(free_block *block) {
+/* Returns a block of `heap` to its page. */
+GLEAM_RT_NOINLINE static void page_release(gleam_heap *heap, free_block *block) {
   page *p = page_of(block);
   block->next = p->free;
   p->free = block;
   if (--p->used == 0) {
-    page_emptied(p);
+    page_emptied(heap, p);
   } else if (p->state == PAGE_FULL) {
     /* It has room again. */
-    page_list_remove(&current_heap->full, p);
+    page_list_remove(&heap->full, p);
     p->state = PAGE_AVAILABLE;
-    page_list_push(&current_heap->available[p->words], p);
+    page_list_push(&heap->available[p->words], p);
   }
 }
 
-/* Releases the memory of an object being freed (whose fields are dropped
- * already, or being dropped). */
-static inline void object_release(gleam_header *header) {
-  gleam_rt_live_objects--;
+/* Releases the memory of an object of `heap` being freed (whose fields
+ * are dropped already, or being dropped). */
+static inline void object_release(gleam_heap *heap, gleam_header *header) {
+  heap->live--;
   size_t words = (object_size(header) + 7) / 8;
   if (words > SMALL_WORDS) {
-    large_delete(header);
+    large_delete(heap, header);
     return;
   }
   free_block *block = (free_block *)(void *)header;
-  gleam_rt_size_class *class = &gleam_rt_size_classes[words];
+  gleam_rt_size_class *class = &heap->classes[words];
   if (class->recent_count == RECENT_MAX) {
-    page_release(block);
+    page_release(heap, block);
     return;
   }
   block->next = class->recent;
@@ -578,25 +694,26 @@ static inline void object_release(gleam_header *header) {
 }
 
 /* Frees all of `heap`'s objects at once, without dropping their fields
- * (they are all in `heap`, or static). `heap` is not the current heap. The
- * blocks in its `recent` caches go with their pages. */
-static void heap_free_all(gleam_heap *heap) {
+ * (they are all in `heap`, or static), its pages going to `cache`'s pool.
+ * The blocks in its `recent` caches go with their pages. */
+static void heap_free_all(thread_cache *cache, gleam_heap *heap) {
   for (size_t words = 1; words <= SMALL_WORDS; words++) {
     page *p = heap->current_pages[words];
     if (p != &no_page) {
-      pool_push(heap, p);
+      pool_push(cache, heap, p);
       heap->current_pages[words] = &no_page;
     }
     while ((p = heap->available[words]) != NULL) {
       heap->available[words] = p->next;
-      pool_push(heap, p);
+      pool_push(cache, heap, p);
     }
   }
   page *p;
   while ((p = heap->full) != NULL) {
     heap->full = p->next;
-    pool_push(heap, p);
+    pool_push(cache, heap, p);
   }
+  pool_trim(cache);
   large_delete_all(heap);
   memset(heap->classes, 0, sizeof(heap->classes));
   heap->live = 0;
@@ -610,24 +727,16 @@ static void heap_free_all(gleam_heap *heap) {
  * Freeing checks the invariant the size classes rely on: the object's
  * header gives the size it was allocated with. */
 
-void *gleam_rt_alloc(size_t size) {
-  void *object = large_new(current_heap, size);
-  ((large_object *)object - 1)->size = size;
-  gleam_rt_live_objects++;
-  return object;
-}
-
 static void *heap_alloc(gleam_heap *heap, size_t size) {
-  if (heap == current_heap) {
-    return gleam_rt_alloc(size);
-  }
   void *object = large_new(heap, size);
   ((large_object *)object - 1)->size = size;
   heap->live++;
   return object;
 }
 
-static void object_release(gleam_header *header) {
+void *gleam_rt_alloc(size_t size) { return heap_alloc(this_heap(), size); }
+
+static void object_release(gleam_heap *heap, gleam_header *header) {
   uint64_t allocated = ((large_object *)(void *)header - 1)->size;
   size_t size = object_size(header);
   if (size != allocated) {
@@ -635,39 +744,18 @@ static void object_release(gleam_header *header) {
             (unsigned)header->kind, (unsigned long long)allocated, (unsigned long long)size);
     abort();
   }
-  large_delete(header);
-  gleam_rt_live_objects--;
+  large_delete(heap, header);
+  heap->live--;
 }
 
-static void heap_free_all(gleam_heap *heap) {
+static void heap_free_all(thread_cache *cache, gleam_heap *heap) {
+  (void)cache;
   large_delete_all(heap);
   heap->live = 0;
 }
 
 #endif
 
-/* A growable stack of words, reused between calls (the runtime never
- * re-enters a function using one). */
-typedef struct {
-  gleam_value *items;
-  size_t length;
-  size_t capacity;
-} work_list;
-
-static void work_push(work_list *list, gleam_value value) {
-  if (list->length == list->capacity) {
-    size_t capacity = list->capacity == 0 ? 256 : list->capacity * 2;
-    gleam_value *items = (gleam_value *)realloc(list->items, capacity * sizeof(gleam_value));
-    if (items == NULL) {
-      out_of_memory();
-    }
-    list->items = items;
-    list->capacity = capacity;
-  }
-  list->items[list->length++] = value;
-}
-
-static work_list free_list;
 
 /* The value words an object holds: fields, captures, or a dict node's keys,
  * values and children. The fields of a RAW_FIELDS object whose bit is set in
@@ -750,6 +838,8 @@ void gleam_rt_free(gleam_value value) {
    * whose count reaches zero are freed next: one directly (so a list is
    * freed in a loop without growing the work list), the rest through the
    * work list. Never recursive, so long lists don't overflow the C stack. */
+  gleam_heap *heap = this_heap();
+  work_list *free_list = NULL; /* the thread's, once needed */
   gleam_value current = value;
   for (;;) {
     gleam_header *header = gleam_header_of(current);
@@ -765,18 +855,21 @@ void gleam_rt_free(gleam_value value) {
       gleam_header *child_header = gleam_header_of(child);
       if (child_header->rc == 1) {
         if (next != 0) {
-          work_push(&free_list, next);
+          if (free_list == NULL) {
+            free_list = &this_cache()->free_list;
+          }
+          work_push(free_list, next);
         }
         next = child;
       } else if (child_header->rc != 0) {
         child_header->rc--;
       }
     }
-    object_release(header);
+    object_release(heap, header);
     if (next != 0) {
       current = next;
-    } else if (free_list.length != 0) {
-      current = free_list.items[--free_list.length];
+    } else if (free_list != NULL && free_list->length != 0) {
+      current = free_list->items[--free_list->length];
     } else {
       return;
     }
@@ -787,7 +880,8 @@ void gleam_rt_drop(gleam_value value) { gleam_drop(value); }
 
 /* --- Equality ---------------------------------------------------------- */
 
-static work_list eq_list;
+/* The running thread's (gleam_rt_eq does not switch processes). */
+#define eq_list (this_cache()->eq_list)
 
 static int strings_equal(gleam_value a, gleam_value b) {
   size_t length = gleam_string_length(a);
@@ -1689,11 +1783,11 @@ gleam_value gleam_rt_echo(gleam_value header, gleam_value text) {
  * reason: the exit reason of the process it ends, if it ends one, or what
  * `gleam_rt_catch_panic_closure` returns. */
 GLEAM_NORETURN static void panic_unwind(gleam_value reason) {
-  if (panic_handler == NULL) {
+  if (running_panic_handler == NULL) {
     exit(1);
   }
   process_panicked(reason);
-  longjmp(*panic_handler, 1);
+  longjmp(*running_panic_handler, 1);
 }
 
 void gleam_rt_panic(uint32_t kind, const char *module, size_t module_length,
@@ -1733,7 +1827,7 @@ void gleam_rt_panic(uint32_t kind, const char *module, size_t module_length,
   fputc('\n', stderr);
   report_process();
   gleam_value reason = GLEAM_NIL;
-  if (panic_handler != NULL) {
+  if (running_panic_handler != NULL) {
     reason = panic_reason(message != 0 ? gleam_dup(message) : gleam_string(default_message));
   }
   panic_unwind(reason);
@@ -1741,15 +1835,15 @@ void gleam_rt_panic(uint32_t kind, const char *module, size_t module_length,
 
 int gleam_rt_catch_panic(gleam_value (*run)(void), gleam_value *result) {
   jmp_buf handler;
-  jmp_buf *volatile outer = panic_handler;
+  jmp_buf *volatile outer = running_panic_handler;
   if (setjmp(handler) != 0) {
-    panic_handler = outer;
+    running_panic_handler = outer;
     gleam_drop(process_panic_caught());
     return 0;
   }
-  panic_handler = &handler;
+  running_panic_handler = &handler;
   gleam_value value = run();
-  panic_handler = outer;
+  running_panic_handler = outer;
   *result = value;
   return 1;
 }
@@ -1757,17 +1851,16 @@ int gleam_rt_catch_panic(gleam_value (*run)(void), gleam_value *result) {
 /* --- Stack checks ----------------------------------------------------- */
 
 /* A Gleam function making calls checks on entry that the stack pointer is
- * above gleam_rt_stack_limit, and calls gleam_rt_stack_check when it is
- * not. The limit is STACK_SLACK bytes above the end of the stack, for the C
- * functions (the runtime's, externals) running below Gleam ones. See "Stack
- * checks" in docs/native-backend.md. */
+ * above the running process's stack limit, and calls gleam_rt_stack_check
+ * when it is not. The limit is STACK_SLACK bytes above the end of the stack,
+ * for the C functions (the runtime's, externals) running below Gleam ones.
+ * See "Stack checks" in docs/native-backend.md. */
 #define STACK_SLACK ((uintptr_t)64 * 1024)
 
 /* The main thread's stack size when the system does not say. */
 #define DEFAULT_STACK_BYTES ((uintptr_t)8 * 1024 * 1024)
 
-/* 0 until main sets it, and when the stack's end is unknown. */
-uintptr_t gleam_rt_stack_limit;
+#if !PROCESSES_SUPPORTED
 
 /* The lowest address of the main thread's stack, or 0 if unknown. */
 static uintptr_t main_stack_low(void) {
@@ -1791,7 +1884,9 @@ static uintptr_t main_stack_low(void) {
 #endif
 }
 
-static void main_stack_init(void) {
+/* The stack limit of code running on the main thread's stack (where
+ * processes are not supported), or 0 when its end is unknown. */
+static uintptr_t main_stack_limit(void) {
   uintptr_t here = (uintptr_t)__builtin_frame_address(0);
   uintptr_t low = main_stack_low();
 #if !defined(_WIN32)
@@ -1805,10 +1900,10 @@ static void main_stack_init(void) {
     low = here - size;
   }
 #endif
-  if (low != 0 && low + 2 * STACK_SLACK < here) {
-    gleam_rt_stack_limit = low + STACK_SLACK;
-  }
+  return low != 0 && low + 2 * STACK_SLACK < here ? low + STACK_SLACK : 0;
 }
+
+#endif
 
 /* A process's stack is exhausted: reports it like a panic. */
 GLEAM_NORETURN static void stack_overflow(void) {
@@ -1818,7 +1913,7 @@ GLEAM_NORETURN static void stack_overflow(void) {
   fprintf(stderr, "message: %s\n", message);
   report_process();
   gleam_value reason = GLEAM_NIL;
-  if (panic_handler != NULL) {
+  if (running_panic_handler != NULL) {
     reason = panic_reason(gleam_string("stack overflow"));
   }
   panic_unwind(reason);
@@ -1831,9 +1926,6 @@ GLEAM_NORETURN static void stack_overflow(void) {
 int main(int argc, char **argv) {
   stored_argc = argc;
   stored_argv = argv;
-  main_stack_init();
-  processes_init();
-  gleam_main();
-  fflush(stdout);
-  return process_leaks() ? 3 : 0;
+  /* Runs gleam_main in the main process, and exits when it returns. */
+  processes_main();
 }

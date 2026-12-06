@@ -14,7 +14,8 @@ pub fn main() {
 }
 ```
 
-- `gleam/native/process`: BEAM-style processes.
+- `gleam/native/process`: BEAM-style processes, run in parallel on a
+  thread per core (`GLEAM_RT_SCHEDULERS` threads, if set).
 - `gleam/native/tcp`: TCP sockets on the runtime's event loop: a process
   waiting for one lets the others run.
 - `gleam/native/actor`: processes holding a state, handling messages one at
@@ -25,5 +26,6 @@ pub fn main() {
   started while they run.
 
 `gleam test` runs the tests natively, each in a process of its own;
-`gleam run -m bench/ping_pong`, `bench/spawn` and `bench/tcp_echo` time
-messages, spawning and TCP round trips.
+`gleam run -m bench/ping_pong`, `bench/spawn`, `bench/tcp_echo`,
+`bench/parallel_fib` and `bench/parallel_dicts` time messages, spawning,
+TCP round trips and work spread over the cores.

@@ -3,6 +3,7 @@ import gleam/int
 import gleam/list
 import gleam/native/process
 import gleam/native/tcp.{type ListenSocket, type Socket}
+import gleam/result
 
 /// A listener on a free port of the loopback interface.
 fn listener() -> #(ListenSocket, Int) {
@@ -19,12 +20,34 @@ fn echo_server(listener: ListenSocket) -> process.Pid {
 fn accept_loop(listener: ListenSocket) -> Nil {
   case tcp.accept_forever(listener) {
     Ok(socket) -> {
-      let handler = process.spawn_unlinked(fn() { echo_loop(socket) })
-      let assert Ok(Nil) = tcp.give(socket, handler)
+      let assert Ok(_) = start_with(socket, echo_loop)
       accept_loop(listener)
     }
     Error(_) -> Nil
   }
+}
+
+/// Starts a process running `run` with `socket`, once it is given the
+/// socket: processes run in parallel, and it could be done with the socket
+/// before it is given otherwise.
+pub fn start_with(
+  socket: Socket,
+  run: fn(Socket) -> Nil,
+) -> Result(process.Pid, Nil) {
+  let reply = process.new_subject()
+  let pid =
+    process.spawn_unlinked(fn() {
+      let given = process.new_subject()
+      process.send(reply, given)
+      case process.receive_forever(given) {
+        True -> run(socket)
+        False -> Nil
+      }
+    })
+  let given = process.receive_forever(reply)
+  let result = tcp.give(socket, pid)
+  process.send(given, result == Ok(Nil))
+  result |> result.map(fn(_) { pid })
 }
 
 fn echo_loop(socket: Socket) -> Nil {

@@ -11,10 +11,10 @@
  * dropped, and all of them now and then, so two live objects sharing memory
  * are noticed even where AddressSanitizer cannot see (inside the
  * allocator's pages). Every so often all slots are dropped at once, to
- * empty and reuse pages. Every so often too, all slots are copied into
- * another heap, as messages are, and the copies checked against them, then
- * dropped, or freed with their heap at once. The runtime reports leaks at
- * exit when GLEAM_RT_CHECK_LEAKS=1 (exit status 3).
+ * empty and reuse pages. Every so often too, all slots are sent to the
+ * process itself as messages are, into a fragment and back, and the copies
+ * checked against them, then dropped. The runtime reports leaks at exit
+ * when GLEAM_RT_CHECK_LEAKS=1 (exit status 3).
  *
  * `tests/llvm.rs` (runtime_allocator_stress) runs it with the runtime as
  * is, with -DGLEAM_RT_SYSTEM_MALLOC (objects malloc'ed one by one, their
@@ -235,32 +235,30 @@ static void replace(size_t slot) {
   hashes[slot] = gleam_rt_hash(slots[slot]);
 }
 
-/* The heap copies go to. */
-static gleam_heap other_heap = HEAP_INIT;
-
-/* Copies every slot into `other_heap` and checks the copies; then drops
- * them all (`free_all` 0), checking that the heap is left empty, or drops
- * half of them and frees the heap at once. */
-static void check_copies(int free_all) {
+/* Copies every slot into a fragment, as a message sent is, and from there
+ * back into the heap, as a message received is, and checks the copies;
+ * then drops them, checking that the heap is left as it was. */
+static void check_copies(void) {
   static gleam_value copies[SLOTS];
+  int64_t live = this_heap()->live;
   for (size_t i = 0; i < SLOTS; i++) {
-    copies[i] = copy_value(&other_heap, slots[i]);
+    chunk *fragment;
+    gleam_value sent = copy_to_fragment(&fragment, slots[i]);
+    if (gleam_rt_hash(sent) != hashes[i]) {
+      fail("a message differs", i);
+    }
+    copies[i] = copy_to_heap(this_heap(), sent);
+    fragment_free(fragment);
   }
   for (size_t i = 0; i < SLOTS; i++) {
     if (gleam_rt_hash(copies[i]) != hashes[i] || gleam_rt_eq(copies[i], slots[i]) != GLEAM_TRUE) {
       fail("a copy differs", i);
     }
   }
-  heap_switch(&other_heap);
   for (size_t i = 0; i < SLOTS; i++) {
-    if (!free_all || i % 2 == 0) {
-      gleam_drop(copies[i]);
-    }
+    gleam_drop(copies[i]);
   }
-  heap_switch(&main_heap);
-  if (free_all) {
-    heap_free_all(&other_heap);
-  } else if (other_heap.live != 0) {
+  if (this_heap()->live != live) {
     fail("copies leaked", 0);
   }
 }
@@ -281,7 +279,7 @@ void gleam_main(void) {
       for (size_t i = 0; i < SLOTS; i++) {
         check(i);
       }
-      check_copies(step % 10000 == 0);
+      check_copies();
     }
     if (step % 15000 == 0) {
       for (size_t i = 0; i < SLOTS; i++) {

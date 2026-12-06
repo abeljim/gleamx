@@ -1,4 +1,4 @@
-/* I/O for processes: the scheduler's event loop, a pool of threads for
+/* I/O for processes: the schedulers' event loop, a pool of threads for
  * blocking calls, and handles (file descriptors owned by processes). See
  * "I/O" in docs/native-backend.md and gleam_rt.h.
  *
@@ -14,18 +14,30 @@
  *   for the next wait: a wait costs no system call (registering and
  *   unregistering at each wait cost a third of a TCP round trip). poll()
  *   watches the directions processes wait for.
- * - The scheduler polls when nothing is runnable (sleeping in the poller
- *   until a descriptor is ready, a blocking call is done or the next timer
- *   is due), and without waiting every IO_POLL_EVERY schedules otherwise.
+ * - One scheduler polls at a time (`poll_lock`): an idle one waits in the
+ *   poller until a descriptor is ready, a blocking call is done, its next
+ *   timer is due or it is woken (through the pipe) for a process to run;
+ *   busy ones poll without waiting every IO_POLL_EVERY schedules.
  * - gleam_rt_blocking runs a C function on a pool thread while its process
  *   waits: for calls with no non-blocking form (getaddrinfo, files). Done
  *   calls are queued and announced through a pipe the poller watches.
  * - A handle is a descriptor owned by a process: closed when the process
  *   exits, unless given to another. Its id is generation << 32 | fd, so an
- *   id outlives neither a close nor the reuse of its descriptor.
+ *   id outlives neither a close nor the reuse of its descriptor. Closing a
+ *   handle shuts its socket down at once, but closes the descriptor only
+ *   once every scheduler has switched processes since (or is idle): a
+ *   process on another thread may be about to use the descriptor it got
+ *   from the handle, which must not be a new one with the same number by
+ *   then. A process gets a descriptor from a handle again after waiting.
+ * - `io_lock` locks the descriptors, the handles and the closes, and is
+ *   taken before a process's lock, never after.
  */
 #include <fcntl.h>
 #include <unistd.h>
+
+#if PROCESSES_SUPPORTED
+#include <sys/socket.h>
+#endif
 
 #if defined(__linux__) && !defined(GLEAM_RT_POLL)
 #include <sys/epoll.h>
@@ -52,10 +64,12 @@ typedef struct {
   uint64_t owner; /* the process owning its handle, or NO_PROCESS */
 } descriptor;
 
+static spinlock io_lock = SPINLOCK_INIT;
 static descriptor *descriptors;
 static size_t descriptor_count; /* descriptors[0 .. descriptor_count) exist */
-static size_t io_waiters;       /* processes in gleam_rt_wait_fd */
+static size_t io_waiters;       /* atomic: processes in gleam_rt_wait_fd */
 
+/* Under io_lock: the pointer is good until it is unlocked. */
 static descriptor *descriptor_of(int fd) {
   if ((size_t)fd >= descriptor_count) {
     size_t count = descriptor_count == 0 ? 64 : descriptor_count;
@@ -78,13 +92,56 @@ static descriptor *descriptor_of(int fd) {
 static int epoll_fd = -1;
 #endif
 
-/* The pipe pool threads write to when a call is done. */
+/* The pipe pool threads write to when a call is done, and wakers when the
+ * poller should look for processes to run. */
 static int wake_pipe[2] = {-1, -1};
+static int io_initialized; /* atomic */
+static spinlock init_lock = SPINLOCK_INIT;
 
-static void io_init(void);
+static void io_init(void) {
+  if (__atomic_load_n(&io_initialized, __ATOMIC_ACQUIRE)) {
+    return;
+  }
+  spin_lock(&init_lock);
+  if (!io_initialized) {
+    if (pipe(wake_pipe) != 0) {
+      out_of_memory();
+    }
+    for (int i = 0; i < 2; i++) {
+      fcntl(wake_pipe[i], F_SETFL, fcntl(wake_pipe[i], F_GETFL) | O_NONBLOCK);
+      fcntl(wake_pipe[i], F_SETFD, FD_CLOEXEC);
+    }
+#if IO_EPOLL
+    epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+    if (epoll_fd < 0) {
+      out_of_memory();
+    }
+    struct epoll_event event = {0};
+    event.events = EPOLLIN;
+    event.data.fd = wake_pipe[0];
+    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, wake_pipe[0], &event);
+#endif
+    __atomic_store_n(&io_initialized, 1, __ATOMIC_RELEASE);
+  }
+  spin_unlock(&init_lock);
+}
 
-/* Gets the poller to watch `fd` for what processes wait for. Returns 0 if
- * it cannot (epoll cannot watch regular files, which are always ready). */
+static void io_wake_poller(void) {
+  if (__atomic_load_n(&io_initialized, __ATOMIC_ACQUIRE)) {
+    char byte = 1;
+    while (write(wake_pipe[1], &byte, 1) < 0 && errno == EINTR) {
+    }
+  }
+}
+
+#if !IO_EPOLL
+/* Whether a scheduler waits in poll(). */
+static int poll_waiting; /* atomic */
+#endif
+
+/* Gets the poller to watch `fd` for what processes wait for, io_lock held.
+ * Returns 0 if it cannot (epoll cannot watch regular files, which are
+ * always ready). */
 static int descriptor_watch(int fd) {
   descriptor *d = descriptor_of(fd);
 #if IO_EPOLL
@@ -100,41 +157,56 @@ static int descriptor_watch(int fd) {
   }
   d->registered = 1;
 #else
+  io_init();
+  uint32_t before = d->registered;
   d->registered = (d->reader != NO_PROCESS ? GLEAM_RT_READABLE : 0) |
                   (d->writer != NO_PROCESS ? GLEAM_RT_WRITABLE : 0);
+  if ((d->registered & ~before) != 0 && __atomic_load_n(&poll_waiting, __ATOMIC_ACQUIRE)) {
+    /* poll() watches what was waited for when it started. */
+    io_wake_poller();
+  }
 #endif
   return 1;
 }
 
-/* Wakes the process with id `id` waiting for `fd`, if it still is. */
-static void wake_waiter(uint64_t id, int fd) {
-  gleam_process *process = process_lookup(id);
-  if (process != NULL && process->wait_fd == fd) {
-    process->io_ready = 1;
+/* Wakes the process with id `id` waiting for `fd`, if it still is, into
+ * `s`'s run queue (io_lock held). */
+static void wake_waiter(scheduler *s, uint64_t id, int fd) {
+  gleam_process *process = process_lock(id);
+  if (process == NULL) {
+    return;
+  }
+  int wake = 0;
+  if (process->wait_fd == fd) {
+    __atomic_store_n(&process->io_ready, 1, __ATOMIC_RELAXED);
     if (process->state == PROCESS_WAITING) {
-      make_runnable(process);
+      __atomic_store_n(&process->state, PROCESS_RUNNABLE, __ATOMIC_RELAXED);
+      wake = 1;
     }
+  }
+  process_unlock(process);
+  if (wake) {
+    make_runnable(s, process, 0);
   }
 }
 
 /* `fd` is ready for `events` (GLEAM_RT_*): wakes its waiters (or, with
- * epoll, remembers the events nobody waits for). */
-static void descriptor_ready(int fd, uint32_t events) {
+ * epoll, remembers the events nobody waits for). io_lock held. */
+static void descriptor_ready(scheduler *s, int fd, uint32_t events) {
   descriptor *d = descriptor_of(fd);
+  uint64_t reader = NO_PROCESS, writer = NO_PROCESS;
   if (events & GLEAM_RT_READABLE) {
     if (d->reader != NO_PROCESS) {
-      uint64_t reader = d->reader;
+      reader = d->reader;
       d->reader = NO_PROCESS;
-      wake_waiter(reader, fd);
     } else {
       d->ready |= GLEAM_RT_READABLE;
     }
   }
   if (events & GLEAM_RT_WRITABLE) {
     if (d->writer != NO_PROCESS) {
-      uint64_t writer = d->writer;
+      writer = d->writer;
       d->writer = NO_PROCESS;
-      wake_waiter(writer, fd);
     } else {
       d->ready |= GLEAM_RT_WRITABLE;
     }
@@ -143,18 +215,27 @@ static void descriptor_ready(int fd, uint32_t events) {
   d->ready = 0;
   descriptor_watch(fd);
 #endif
+  if (reader != NO_PROCESS) {
+    wake_waiter(s, reader, fd);
+  }
+  if (writer != NO_PROCESS) {
+    wake_waiter(s, writer, fd);
+  }
 }
 
 int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
-  gleam_process *self = current;
+  gleam_process *self = this_process();
+  spin_lock(&io_lock);
   descriptor *d = descriptor_of(fd);
   if (((events & GLEAM_RT_READABLE) && d->reader != NO_PROCESS) ||
       ((events & GLEAM_RT_WRITABLE) && d->writer != NO_PROCESS)) {
+    spin_unlock(&io_lock);
     return -1; /* another process waits for it already */
   }
   if (d->ready & events) {
     /* An edge came since the caller last tried. */
     d->ready &= ~events;
+    spin_unlock(&io_lock);
     return 1;
   }
   if (events & GLEAM_RT_READABLE) {
@@ -164,20 +245,24 @@ int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
     d->writer = self->id;
   }
   if (!descriptor_watch(fd)) {
+    d = descriptor_of(fd);
     d->reader = d->reader == self->id ? NO_PROCESS : d->reader;
     d->writer = d->writer == self->id ? NO_PROCESS : d->writer;
+    spin_unlock(&io_lock);
     return 1;
   }
   self->wait_fd = fd;
-  self->io_ready = 0;
-  io_waiters++;
+  __atomic_store_n(&self->io_ready, 0, __ATOMIC_RELAXED);
+  __atomic_add_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
+  spin_unlock(&io_lock);
   uint64_t deadline = timeout > 0 ? deadline_after(timeout) : 0;
   int timer_set = 0;
-  while (!self->io_ready && timeout != 0 &&
+  while (!__atomic_load_n(&self->io_ready, __ATOMIC_RELAXED) && timeout != 0 &&
          (deadline == 0 || now_nanoseconds() < deadline)) {
-    wait_once(deadline, 0, &timer_set);
+    wait_once(self, deadline, WAIT_IO, &timer_set);
   }
   /* Timed out, or the descriptor closed (gleam_rt_handle_close). */
+  spin_lock(&io_lock);
   d = descriptor_of(fd);
   if (d->reader == self->id) {
     d->reader = NO_PROCESS;
@@ -186,12 +271,15 @@ int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
     d->writer = NO_PROCESS;
   }
 #if !IO_EPOLL
-  descriptor_watch(fd);
+  if (d->registered) {
+    descriptor_watch(fd);
+  }
 #endif
-  io_waiters--;
+  __atomic_sub_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
   self->wait_fd = -1;
-  self->wait++;
-  return (int)self->io_ready;
+  spin_unlock(&io_lock);
+  wait_done(self);
+  return (int)__atomic_load_n(&self->io_ready, __ATOMIC_RELAXED);
 }
 
 /* `process` exits while waiting for a descriptor. */
@@ -199,6 +287,7 @@ static void io_forget(gleam_process *process) {
   if (process->wait_fd < 0) {
     return;
   }
+  spin_lock(&io_lock);
   descriptor *d = descriptor_of(process->wait_fd);
   if (d->reader == process->id) {
     d->reader = NO_PROCESS;
@@ -207,10 +296,13 @@ static void io_forget(gleam_process *process) {
     d->writer = NO_PROCESS;
   }
 #if !IO_EPOLL
-  descriptor_watch(process->wait_fd);
+  if (d->registered) {
+    descriptor_watch(process->wait_fd);
+  }
 #endif
-  io_waiters--;
+  __atomic_sub_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
   process->wait_fd = -1;
+  spin_unlock(&io_lock);
 }
 
 /* --- The pool of threads for blocking calls ------------------------------- */
@@ -227,11 +319,11 @@ typedef struct job {
 
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_wake = PTHREAD_COND_INITIALIZER;
-static job *pool_pending;      /* to run, LIFO is fine: each waits alone */
-static job *pool_done;         /* run, to report */
+static job *pool_pending;     /* to run, LIFO is fine: each waits alone */
+static job *pool_done;        /* run, to report */
 static int pool_threads;
 static int pool_idle;
-static size_t jobs_in_flight;  /* submitted and not reported (scheduler) */
+static size_t jobs_in_flight; /* atomic: submitted and not reported */
 
 static void *pool_main(void *unused) {
   (void)unused;
@@ -250,16 +342,14 @@ static void *pool_main(void *unused) {
     j->next = pool_done;
     pool_done = j;
     pthread_mutex_unlock(&pool_lock);
-    char byte = 1;
-    while (write(wake_pipe[1], &byte, 1) < 0 && errno == EINTR) {
-    }
+    io_wake_poller();
   }
   return NULL;
 }
 
-/* Reports the calls the pool has done: wakes their processes, or cleans up
- * after the ones whose process exited. */
-static void pool_report(void) {
+/* Reports the calls the pool has done: wakes their processes into `s`'s
+ * run queue, or cleans up after the ones whose process exited. */
+static void pool_report(scheduler *s) {
   char bytes[64];
   while (read(wake_pipe[0], bytes, sizeof bytes) > 0) {
   }
@@ -270,14 +360,24 @@ static void pool_report(void) {
   while (done != NULL) {
     job *j = done;
     done = j->next;
-    jobs_in_flight--;
-    gleam_process *process = process_lookup(j->process);
-    if (process != NULL && process->job == j) {
-      process->job_done = 1;
-      if (process->state == PROCESS_WAITING) {
-        make_runnable(process);
+    __atomic_sub_fetch(&jobs_in_flight, 1, __ATOMIC_RELAXED);
+    gleam_process *process = process_lock(j->process);
+    int mine = 0, wake = 0;
+    if (process != NULL) {
+      mine = process->job == j;
+      if (mine) {
+        __atomic_store_n(&process->job_done, 1, __ATOMIC_RELAXED);
+        if (process->state == PROCESS_WAITING) {
+          __atomic_store_n(&process->state, PROCESS_RUNNABLE, __ATOMIC_RELAXED);
+          wake = 1;
+        }
       }
-    } else {
+      process_unlock(process);
+    }
+    if (wake) {
+      make_runnable(s, process, 0);
+    }
+    if (!mine) {
       if (j->cleanup != NULL) {
         j->cleanup(j->data);
       }
@@ -287,12 +387,18 @@ static void pool_report(void) {
 }
 
 int gleam_rt_blocking(void (*run)(void *data), void (*cleanup)(void *data), void *data) {
+  gleam_process *self = this_process();
   io_init();
   job *j = (job *)malloc(sizeof(job));
   if (j == NULL) {
     out_of_memory();
   }
-  *j = (job){NULL, run, cleanup, data, current->id};
+  *j = (job){NULL, run, cleanup, data, self->id};
+  self_lock(self);
+  self->job = j;
+  __atomic_store_n(&self->job_done, 0, __ATOMIC_RELAXED);
+  process_unlock(self);
+  __atomic_add_fetch(&jobs_in_flight, 1, __ATOMIC_RELAXED);
   pthread_mutex_lock(&pool_lock);
   j->next = pool_pending;
   pool_pending = j;
@@ -308,16 +414,14 @@ int gleam_rt_blocking(void (*run)(void *data), void (*cleanup)(void *data), void
   }
   pthread_cond_signal(&pool_wake);
   pthread_mutex_unlock(&pool_lock);
-  jobs_in_flight++;
-  gleam_process *self = current;
-  self->job = j;
-  self->job_done = 0;
   int timer_set = 0;
-  while (!self->job_done) {
-    wait_once(0, 0, &timer_set);
+  while (!__atomic_load_n(&self->job_done, __ATOMIC_RELAXED)) {
+    wait_once(self, 0, WAIT_JOB, &timer_set);
   }
+  self_lock(self);
   self->job = NULL;
-  self->wait++;
+  process_unlock(self);
+  wait_done(self);
   free(j);
   return 1;
 }
@@ -328,37 +432,19 @@ int gleam_rt_blocking(void (*run)(void *data), void (*cleanup)(void *data), void
  * process to run. */
 #define IO_POLL_EVERY 61
 
-static uint64_t schedules;
+/* One scheduler polls at a time. */
+static spinlock poll_lock = SPINLOCK_INIT;
 
 /* Whether a process waits for a descriptor or a blocking call. */
-static int io_active(void) { return io_waiters != 0 || jobs_in_flight != 0; }
-
-static void io_init(void) {
-  if (wake_pipe[0] >= 0) {
-    return;
-  }
-  if (pipe(wake_pipe) != 0) {
-    out_of_memory();
-  }
-  for (int i = 0; i < 2; i++) {
-    fcntl(wake_pipe[i], F_SETFL, fcntl(wake_pipe[i], F_GETFL) | O_NONBLOCK);
-    fcntl(wake_pipe[i], F_SETFD, FD_CLOEXEC);
-  }
-#if IO_EPOLL
-  epoll_fd = epoll_create1(EPOLL_CLOEXEC);
-  if (epoll_fd < 0) {
-    out_of_memory();
-  }
-  struct epoll_event event = {0};
-  event.events = EPOLLIN;
-  event.data.fd = wake_pipe[0];
-  epoll_ctl(epoll_fd, EPOLL_CTL_ADD, wake_pipe[0], &event);
-#endif
+static int io_active(void) {
+  return __atomic_load_n(&io_waiters, __ATOMIC_RELAXED) != 0 ||
+         __atomic_load_n(&jobs_in_flight, __ATOMIC_RELAXED) != 0;
 }
 
 /* Waits up to `timeout` milliseconds (forever if negative) for descriptors
- * to be ready or blocking calls to be done, and wakes their processes. */
-static void io_poll(int timeout) {
+ * to be ready or blocking calls to be done, and wakes their processes into
+ * `s`'s run queue. poll_lock held. */
+static void io_poll_locked(scheduler *s, int timeout) {
   io_init();
 #if IO_EPOLL
   struct epoll_event events[64];
@@ -366,17 +452,20 @@ static void io_poll(int timeout) {
   for (int i = 0; i < count; i++) {
     int fd = events[i].data.fd;
     if (fd == wake_pipe[0]) {
-      pool_report();
+      pool_report(s);
       continue;
     }
     uint32_t e = events[i].events;
     uint32_t ready = ((e & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) ? GLEAM_RT_READABLE : 0) |
                      ((e & (EPOLLOUT | EPOLLHUP | EPOLLERR)) ? GLEAM_RT_WRITABLE : 0);
-    descriptor_ready(fd, ready);
+    spin_lock(&io_lock);
+    descriptor_ready(s, fd, ready);
+    spin_unlock(&io_lock);
   }
 #else
   static struct pollfd *fds;
   static size_t fds_capacity;
+  spin_lock(&io_lock);
   size_t count = 1;
   for (size_t fd = 0; fd < descriptor_count; fd++) {
     count += descriptors[fd].registered != 0;
@@ -399,11 +488,17 @@ static void io_poll(int timeout) {
                                  0};
     }
   }
-  if (poll(fds, (nfds_t)n, timeout) <= 0) {
+  if (timeout != 0) {
+    __atomic_store_n(&poll_waiting, 1, __ATOMIC_RELEASE);
+  }
+  spin_unlock(&io_lock);
+  int ready = poll(fds, (nfds_t)n, timeout);
+  __atomic_store_n(&poll_waiting, 0, __ATOMIC_RELAXED);
+  if (ready <= 0) {
     return;
   }
   if (fds[0].revents != 0) {
-    pool_report();
+    pool_report(s);
   }
   for (size_t i = 1; i < n; i++) {
     short e = fds[i].revents;
@@ -412,16 +507,97 @@ static void io_poll(int timeout) {
     }
     uint32_t ready = ((e & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) ? GLEAM_RT_READABLE : 0) |
                      ((e & (POLLOUT | POLLHUP | POLLERR | POLLNVAL)) ? GLEAM_RT_WRITABLE : 0);
-    descriptor_ready(fds[i].fd, ready);
+    spin_lock(&io_lock);
+    /* Unless it closed meanwhile. */
+    if (descriptors[fds[i].fd].registered) {
+      descriptor_ready(s, fds[i].fd, ready);
+    }
+    spin_unlock(&io_lock);
   }
 #endif
 }
 
-/* Called by the scheduler before it picks the next process. */
-static void io_maybe_poll(void) {
-  if (io_active() && ++schedules % IO_POLL_EVERY == 0) {
-    io_poll(0);
+static void io_poll(scheduler *s, int timeout) {
+  spin_lock(&poll_lock);
+  io_poll_locked(s, timeout);
+  spin_unlock(&poll_lock);
+}
+
+/* Polls without waiting, unless another scheduler is polling. */
+static void io_poll_now(scheduler *s) {
+  if (io_active() && spin_trylock(&poll_lock)) {
+    io_poll_locked(s, 0);
+    spin_unlock(&poll_lock);
   }
+}
+
+/* Called by a scheduler before it picks the next process. */
+static void io_maybe_poll(scheduler *s) {
+  if (io_active() && ++s->schedules % IO_POLL_EVERY == 0) {
+    io_poll_now(s);
+  }
+}
+
+/* --- Closing descriptors ------------------------------------------------------ */
+
+typedef struct {
+  int fd;
+  uint64_t epoch; /* close_epoch after it */
+} pending_close;
+
+/* Under io_lock. */
+static pending_close *pending_closes;
+static size_t pending_close_capacity;
+
+/* Closes `fd` once no thread can be using it (see the top). io_lock held. */
+static void close_later(int fd) {
+  if (__atomic_load_n(&schedulers_running, __ATOMIC_ACQUIRE) < 2) {
+    while (close(fd) != 0 && errno == EINTR) {
+    }
+    return;
+  }
+#if PROCESSES_SUPPORTED
+  (void)shutdown(fd, SHUT_RDWR);
+#endif
+  if (closes_pending == pending_close_capacity) {
+    pending_close_capacity = pending_close_capacity == 0 ? 16 : 2 * pending_close_capacity;
+    pending_closes =
+        (pending_close *)realloc(pending_closes, pending_close_capacity * sizeof(pending_close));
+    if (pending_closes == NULL) {
+      out_of_memory();
+    }
+  }
+  uint64_t epoch = __atomic_add_fetch(&close_epoch, 1, __ATOMIC_ACQ_REL);
+  pending_closes[closes_pending] = (pending_close){fd, epoch};
+  __atomic_store_n(&closes_pending, closes_pending + 1, __ATOMIC_RELEASE);
+}
+
+/* Closes the descriptors no thread can be using now: every scheduler
+ * running a process switched since they were closed. */
+static void closes_flush(void) {
+  if (__atomic_load_n(&closes_pending, __ATOMIC_ACQUIRE) == 0 || !spin_trylock(&io_lock)) {
+    return;
+  }
+  uint64_t oldest = UINT64_MAX;
+  uint32_t running = __atomic_load_n(&schedulers_running, __ATOMIC_ACQUIRE);
+  for (uint32_t i = 0; i < running; i++) {
+    scheduler *s = &schedulers[i];
+    uint64_t seen = __atomic_load_n(&s->seen_epoch, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&s->running, __ATOMIC_ACQUIRE) != NULL && seen < oldest) {
+      oldest = seen;
+    }
+  }
+  size_t kept = 0;
+  for (size_t i = 0; i < closes_pending; i++) {
+    if (pending_closes[i].epoch <= oldest) {
+      while (close(pending_closes[i].fd) != 0 && errno == EINTR) {
+      }
+    } else {
+      pending_closes[kept++] = pending_closes[i];
+    }
+  }
+  __atomic_store_n(&closes_pending, kept, __ATOMIC_RELEASE);
+  spin_unlock(&io_lock);
 }
 
 /* --- Handles ------------------------------------------------------------------ */
@@ -432,14 +608,19 @@ static int64_t handle_id(int fd, uint32_t generation) {
 }
 
 int64_t gleam_rt_handle_open(int fd) {
+  gleam_process *self = this_process();
+  spin_lock(&io_lock);
   descriptor *d = descriptor_of(fd);
   d->generation++;
-  d->owner = current->id;
-  id_set_add(&current->handles, (uint64_t)fd);
-  return handle_id(fd, d->generation);
+  d->owner = self->id;
+  id_set_add(&self->handles, (uint64_t)fd);
+  int64_t id = handle_id(fd, d->generation);
+  spin_unlock(&io_lock);
+  return id;
 }
 
-int gleam_rt_handle_fd(int64_t handle) {
+/* The descriptor of an open handle, or -1. io_lock held. */
+static int handle_fd_locked(int64_t handle) {
   int fd = (int)(uint32_t)handle;
   if (handle < 0 || (size_t)fd >= descriptor_count) {
     return -1;
@@ -448,17 +629,26 @@ int gleam_rt_handle_fd(int64_t handle) {
   return d->owner != NO_PROCESS && handle_id(fd, d->generation) == handle ? fd : -1;
 }
 
+int gleam_rt_handle_fd(int64_t handle) {
+  spin_lock(&io_lock);
+  int fd = handle_fd_locked(handle);
+  spin_unlock(&io_lock);
+  return fd;
+}
+
 /* Closes `fd`, the descriptor of an open handle: its waiters wake (and find
- * the handle closed). */
+ * the handle closed). io_lock held, in a process. */
 static void descriptor_close(int fd) {
   descriptor *d = descriptor_of(fd);
-  gleam_process *owner = process_lookup(d->owner);
+  gleam_process *owner = process_lock(d->owner);
   if (owner != NULL) {
     id_set_remove(&owner->handles, (uint64_t)fd);
+    process_unlock(owner);
   }
   d->owner = NO_PROCESS;
   d->generation++;
-  descriptor_ready(fd, GLEAM_RT_READABLE | GLEAM_RT_WRITABLE);
+  descriptor_ready(this_process()->scheduler, fd, GLEAM_RT_READABLE | GLEAM_RT_WRITABLE);
+  d = descriptor_of(fd);
 #if IO_EPOLL
   if (d->registered) {
     struct epoll_event event = {0};
@@ -467,34 +657,47 @@ static void descriptor_close(int fd) {
 #endif
   d->registered = 0;
   d->ready = 0;
-  while (close(fd) != 0 && errno == EINTR) {
-  }
+  close_later(fd);
 }
 
 int gleam_rt_handle_close(int64_t handle) {
-  int fd = gleam_rt_handle_fd(handle);
-  if (fd < 0) {
-    return 0;
+  spin_lock(&io_lock);
+  int fd = handle_fd_locked(handle);
+  if (fd >= 0) {
+    descriptor_close(fd);
   }
-  descriptor_close(fd);
-  return 1;
+  spin_unlock(&io_lock);
+  return fd >= 0;
 }
 
 int gleam_rt_handle_give(int64_t handle, gleam_value pid) {
-  int fd = gleam_rt_handle_fd(handle);
-  gleam_process *to = pid_process(pid);
-  if (fd < 0 || to == NULL || descriptors[fd].owner != current->id) {
-    return 0;
+  gleam_process *self = this_process();
+  spin_lock(&io_lock);
+  int fd = handle_fd_locked(handle);
+  int given = 0;
+  if (fd >= 0 && descriptors[fd].owner == self->id) {
+    gleam_process *to = process_lock(gleam_id_value(pid));
+    if (to != NULL) {
+      id_set_remove(&self->handles, (uint64_t)fd);
+      id_set_add(&to->handles, (uint64_t)fd);
+      descriptors[fd].owner = to->id;
+      process_unlock(to);
+      given = 1;
+    }
   }
-  id_set_remove(&current->handles, (uint64_t)fd);
-  id_set_add(&to->handles, (uint64_t)fd);
-  descriptors[fd].owner = to->id;
-  return 1;
+  spin_unlock(&io_lock);
+  return given;
 }
 
 /* `process` exits: its handles close. */
 static void handles_close(gleam_process *process) {
+  spin_lock(&io_lock);
   while (process->handles.count != 0) {
-    descriptor_close((int)id_set_pop(&process->handles));
+    int fd = (int)id_set_pop(&process->handles);
+    /* Unless closed meanwhile by another process. */
+    if ((size_t)fd < descriptor_count && descriptors[fd].owner == process->id) {
+      descriptor_close(fd);
+    }
   }
+  spin_unlock(&io_lock);
 }

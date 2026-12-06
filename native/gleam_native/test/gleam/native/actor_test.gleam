@@ -36,15 +36,6 @@ pub fn counter_test() {
   assert process.subject_owner(subject) == Ok(pid)
 }
 
-fn exit_reason(pid: process.Pid) -> process.ExitReason {
-  let monitor = process.monitor(pid)
-  let assert Ok(down) =
-    process.new_selector()
-    |> process.select_specific_monitor(monitor, fn(down) { down })
-    |> process.selector_receive(1000)
-  down.reason
-}
-
 pub fn stop_test() {
   let actor.Started(pid:, data: subject) = start_counter()
   let monitor = process.monitor(pid)
@@ -212,12 +203,31 @@ pub fn with_selector_test() {
 }
 
 pub fn exit_test() {
-  let pid = process.spawn_unlinked(fn() { process.exit(process.Normal) })
-  assert exit_reason(pid) == process.Normal
+  assert exit_reason(fn() { process.exit(process.Normal) }) == process.Normal
+  let trapping = fn() {
+    process.trap_exits(True)
+    process.exit(process.Abnormal("bye"))
+  }
+  assert exit_reason(trapping) == process.Abnormal("bye")
+}
+
+/// Runs `run` in a new process once it is monitored (it runs in parallel:
+/// it could exit before), returning the process's exit reason.
+pub fn exit_reason(run: fn() -> a) -> process.ExitReason {
+  let reply = process.new_subject()
   let pid =
     process.spawn_unlinked(fn() {
-      process.trap_exits(True)
-      process.exit(process.Abnormal("bye"))
+      let go = process.new_subject()
+      process.send(reply, go)
+      let assert Ok(Nil) = process.receive(go, 1000)
+      run()
     })
-  assert exit_reason(pid) == process.Abnormal("bye")
+  let assert Ok(go) = process.receive(reply, 1000)
+  let monitor = process.monitor(pid)
+  process.send(go, Nil)
+  let assert Ok(reason) =
+    process.new_selector()
+    |> process.select_specific_monitor(monitor, fn(down) { down.reason })
+    |> process.selector_receive(10_000)
+  reason
 }

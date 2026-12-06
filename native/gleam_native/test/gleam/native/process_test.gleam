@@ -2,6 +2,7 @@ import gleam/float
 import gleam/int
 import gleam/list
 import gleam/native/process.{Down}
+import gleam/native/scheduling_test
 import gleam/option.{Some}
 import gleam/set
 
@@ -107,7 +108,7 @@ pub fn receive_forever_test() {
 
 pub fn is_alive_test() {
   let pid = process.spawn_unlinked(fn() { Nil })
-  process.sleep(5)
+  scheduling_test.wait_for_exit(pid)
   let assert False = process.is_alive(pid)
 }
 
@@ -214,9 +215,12 @@ pub fn monitor_specific_test() {
       process.receive(subject, 150)
     })
   }
-  // Spawn child
+  // Spawn children, one at a time: they run in parallel, so they could
+  // send their subjects in any order.
   let pid1 = spawn()
+  let assert Ok(child_subject) = process.receive(parent_subject, 50)
   let pid2 = spawn()
+  let assert Ok(_) = process.receive(parent_subject, 50)
 
   // Monitor children
   let monitor1 = process.monitor(pid1)
@@ -229,7 +233,6 @@ pub fn monitor_specific_test() {
   let assert Error(Nil) = process.selector_receive(selector, 0)
 
   // Shutdown child to trigger monitor
-  let assert Ok(child_subject) = process.receive(parent_subject, 50)
   process.send(child_subject, Nil)
 
   // We get a process down message!

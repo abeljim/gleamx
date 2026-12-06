@@ -157,6 +157,15 @@ jobs:
           printf '#!/bin/sh\nexec clang -DGLEAM_RT_POLL "$@"\n' > "$RUNNER_TEMP/clang-poll"
           chmod +x "$RUNNER_TEMP/clang-poll"
           GLEAM_CLANG="$RUNNER_TEMP/clang-poll" GLEAM_RT_CHECK_LEAKS=1 "$gleam" test
+          # Processes run on a scheduler per core; also on one, and on more
+          # than there are cores.
+          build/dev/native/gleam_native/_exe/gleam_native_test >/dev/null
+          GLEAM_RT_SCHEDULERS=1 build/dev/native/gleam_native/_exe/gleam_native_test >/dev/null
+          GLEAM_RT_SCHEDULERS=16 build/dev/native/gleam_native/_exe/gleam_native_test >/dev/null
+          # The benchmarks' programs, whose main process receives messages.
+          [ "$("$gleam" run -m bench/ping_pong 2>/dev/null)" = 500000 ]
+          [ "$("$gleam" run -m bench/spawn 2>/dev/null)" = 20000100000 ]
+          [ "$("$gleam" run -m bench/parallel_fib 2>/dev/null)" = 12570752 ]
 
       - name: Execution tests' expected output still matches the Erlang target
         run: |

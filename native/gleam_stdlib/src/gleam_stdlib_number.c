@@ -201,8 +201,10 @@ gleam_value gleam_stdlib_float_exponential(gleam_value x) {
 /* `rand:uniform/0`: a Float in [0.0, 1.0), from xoshiro256** (Blackman and
  * Vigna) seeded once per process from /dev/urandom, or from the clock and an
  * address when that cannot be read. */
-static uint64_t random_state[4];
-static int random_seeded;
+/* Each thread's own (processes run on several threads); safe as
+ * thread-local since nothing here switches processes. */
+static _Thread_local uint64_t random_state[4];
+static _Thread_local int random_seeded;
 
 static uint64_t splitmix64(uint64_t *x) {
   uint64_t z = (*x += 0x9E3779B97F4A7C15ull);

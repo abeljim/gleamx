@@ -265,6 +265,9 @@ cell or 2-field record 24, a 4-field record 40).
   else to 4 KiB: a segment's first page header says which), and a page whose
   blocks are all free is reset, to hand out its blocks in address order
   again, or goes to the pool of empty pages any heap and class can take.
+  Each scheduler thread has a pool of its own, which takes and gives back
+  16 pages at a time from and to a shared, locked one, keeping at most 64
+  of each size.
   A heap lists its full pages too, so all its pages can be found.
 - Each class also caches its last 64 freed blocks (`recent`), reused first:
   they are likely in the cache, and an object freed and another allocated
@@ -272,9 +275,9 @@ cell or 2-field record 24, a 4-field record 40).
   blocks without touching page headers.
 - Code generation pops `recent` inline for objects of a known small size
   (`alloc_small` in `llvm/body.rs`), calling `gleam_rt_alloc` only when it
-  is empty, so it relies on the layout of `gleam_rt_size_classes` (16 bytes
-  per class: the list, then its length) and increments
-  `gleam_rt_live_objects` itself.
+  is empty, so it relies on the layout of the running process's size classes
+  (16 bytes per class: the list, then its length) and increments its live
+  object count itself. Both are in the process's block ("Schedulers").
 - Freeing needs to know whether an object is small. It computes the
   object's size from its header and length fields (`object_size`): 8 + 8 *
   count for `FIELDS`, 16 + 8 * count for `CLOSURE` and `RAW_FIELDS`, 16 for
@@ -291,7 +294,9 @@ cell or 2-field record 24, a 4-field record 40).
   (empty pages are reused by any heap and class). Large objects are freed
   with free; each is malloc'ed after 16 bytes linking it into its heap's
   list of large objects.
-- Single-threaded, like the scheduler.
+- A heap is only touched by its process, on whichever thread runs it
+  (and, before it runs, by the process spawning it, copying its function
+  in), so it needs no locks.
 
 A single free list per class (last freed, first reused) scrambles the
 order of the blocks it hands out over time, and so the order of the cells
@@ -806,16 +811,18 @@ uses.
 
 - Each process has its own heap ("Allocation") and stack. A process only
   references objects of its heap and static ones, so reference counts need
-  not be atomic, and when a process exits its heap is freed at once,
-  whatever it still held: a panicking or killed process leaks nothing.
-  `gleam_rt_size_classes` and `gleam_rt_live_objects`, which generated code
-  uses inline, hold the running process's caches and count; a switch swaps
-  them with the heaps' own copies (528 bytes each way).
+  not be atomic, even with processes running on several threads, and when a
+  process exits its heap is freed at once, whatever it still held: a
+  panicking or killed process leaks nothing.
 - Messages are copied into the receiver's heap (`copy_value`), like on the
-  BEAM. Static objects are shared, not copied. An object referenced more
-  than once is copied once per message (a table maps it to its copy), so the
-  sharing within a message survives (the BEAM copies a shared subterm each
-  time). A bit array slice becomes a bit array holding its bytes.
+  BEAM, in two steps, since the receiver may be running on another thread:
+  the sender copies the message into a fragment (chunks of memory of its
+  own, malloc'ed), and the receiver copies it from there into its heap when
+  it takes it, freeing the fragment. Static objects are shared, not copied.
+  An object referenced more than once is copied once per message (a table
+  maps it to its copy), so the sharing within a message survives (the BEAM
+  copies a shared subterm each time). A bit array slice becomes a bit array
+  holding its bytes. A process sending to itself keeps the value as is.
 - Pids and references (monitors, timers, names) are `ID` objects (kind 8:
   the header, then a 64-bit id). A pid's id is the process's slot in the
   process table and the slot's generation, shown as
@@ -829,10 +836,10 @@ uses.
   (`gleam_rt.h` lists it). A selector is a Gleam record of dicts from keys
   to handlers; the C external takes the selected message, and Gleam code
   runs its handler.
-- The scheduler runs on the program's thread. The main process runs on the
-  thread's stack; a spawned one on an 8 MiB stack (`GLEAM_RT_STACK_SIZE`
-  bytes) whose pages the system commits as they are touched, so an idle
-  process takes a few KiB of stack. Stacks are mapped 16 at a time and never
+- Processes run on a scheduler per core ("Schedulers"). Each, the main one
+  included, has an 8 MiB stack (`GLEAM_RT_STACK_SIZE` bytes, rounded up to
+  a power of 2) whose pages the system commits as they are touched, so an
+  idle process takes a few KiB of stack. Stacks are mapped 16 at a time and never
   unmapped: an exited process's stack is the next new process's. A process
   starts with a stack limit 64 KiB below the top of its stack; the first
   time it goes deeper, the stack check moves the limit to the end and marks
@@ -844,29 +851,32 @@ uses.
   checks").
 - `gleam_rt_context_switch` saves the callee-saved registers on the stack
   and swaps the stack pointer (assembly for x86_64 System V and AArch64; on
-  other platforms, Windows included, `spawn` exits with an error). A process
-  runs until it waits for a message, sleeps, exits or is preempted, then the
-  first runnable process runs. A waiting process wakes on a message, its
-  timer (a binary heap of deadlines) or an exit signal. With nothing to run,
-  the scheduler sleeps until the next timer, and with no timer either it
-  reports a deadlock and exits with status 1, like Go (the BEAM would wait
-  forever, but nothing could wake it).
-- Preemption: a monitor thread, started by the first `spawn`, sets
-  `gleam_rt_stack_limit` to the maximum when no switch happened for 10 ms.
-  The running process's next stack check then fails: due timers fire and
-  the next runnable process runs.
+  other platforms, Windows included, the main process runs on the main
+  thread's stack and `spawn` exits with an error). A process runs until it
+  waits for a message, sleeps, exits or is preempted, then the next
+  runnable process runs. A waiting process wakes on a message, its timer
+  (each scheduler has a binary heap of deadlines) or an exit signal. When
+  every scheduler has nothing to run, no timer is set and no process waits
+  for I/O, the runtime reports a deadlock and exits with status 1, like Go
+  (the BEAM would wait forever, but nothing could wake it).
+- Preemption: a monitor thread, started by the first `spawn`, sets the
+  stack limit of a process that ran 10 ms without a switch to the maximum.
+  Its next stack check then fails: due timers fire and the next runnable
+  process runs.
 - Exit signals and links are Erlang's: a process exiting signals its links
   with its reason; `gleam_rt_kill` ends a process unconditionally with
   reason `Killed`; others ignore `Normal` and exit with any other reason,
   unless they trap exits, getting `ExitMessage`s instead. A monitor gets a
-  `Down` (with `Abnormal("not alive")` for a process that is not alive). A
-  process that is not running exits at
-  once on a signal, its stack discarded (so `process.kill` then
-  `process.is_alive` is `False`); when an exit reaches the running process
-  through such a chain of links, it exits after the chain is done. The main
-  process, when it
-  next runs, reports the signal and exits with status 1 (or returns from the
-  `gleam_rt_catch_panic` it runs in).
+  `Down` (with `Abnormal("not alive")` for a process that is not alive).
+  Signals are asynchronous, as on the BEAM: the process they end exits on
+  its own stack when it next runs (soon: a waiting process is woken, and a
+  running one's stack limit is raised so that its next stack check
+  notices). Meanwhile `process.is_alive` is already `False`. The main
+  process reports the signal and exits with status 1 (or returns from the
+  `gleam_rt_catch_panic` it runs in). Since processes run in parallel, a
+  process can exit before it is monitored, its monitor then getting
+  `Abnormal("not alive")`: `gleam_rt_run_in_process` monitors the process
+  it spawns before it can run.
 - A panic in a spawned process (or a stack overflow) is reported with a
   `process: <0.slot.generation>` line and ends the process, with reason
   `Abnormal(message)` (`Abnormal("stack overflow")`).
@@ -876,19 +886,73 @@ uses.
   normally (after dropping its unread messages), and the main heap at exit.
 - gleeunit's native runner runs each test in a process of its own
   (`gleam_rt_run_in_process`), like eunit.
-- `send_after` messages wait in a heap of their own until they are copied
-  to their destination (a pid, or a name looked up then).
+- `send_after` messages wait in a fragment until they are delivered to
+  their destination (a pid, or a name looked up then).
 
-Costs (`gleam_native`'s `dev/bench`, x86_64): `ping_pong` sends an Int
-back and forth 500,000 times (a million messages and switches) in 0.19 s
-(the same program with `gleam_erlang` takes 1.2 s on Erlang, less its
-start-up); `spawn` starts processes that each send a message to their
-parent, 3.5 us a process (200,000 in 0.7 s). A process starts with a heap
-of no pages, a 1.2 KiB control block and its stack's top page; most of its
-cost is touching that memory for the first time.
+Costs (`gleam_native`'s `dev/bench`, x86_64, 32 cores): `ping_pong` sends
+an Int back and forth 500,000 times (a million messages and switches) in
+0.21 s (0.16 s on one thread, before the fragments and locks; the same
+program with `gleam_erlang` takes 1.2 s on Erlang, less its start-up);
+`spawn` starts processes that each send a message to their parent, 3 us a
+process (200,000 in 0.6 s). A process starts with a heap of no pages, a
+4 KiB block and its stack's top page; most of its cost is touching that
+memory for the first time. `parallel_dicts`, 64 processes building dicts,
+takes 0.9 s, and 15 s with `GLEAM_RT_SCHEDULERS=1`; `parallel_fib` 17 ms
+and 102 ms.
 
-Later phases: one scheduler thread per core with work stealing (a process
-would take its heap along; mailboxes and run queues would need locks).
+### Schedulers
+
+The runtime runs processes on a scheduler per core (M:N, like the BEAM and
+Go): `GLEAM_RT_SCHEDULERS` threads, by default as many as the system has
+online cores. The main thread is the first scheduler's; the others, and the
+monitor thread, start at the first `spawn`, so a program that never spawns
+stays on one thread.
+
+- A process's block (its control block: its heap's size classes and live
+  object count, its stack limit, its mailbox, links and monitors) is at the
+  lowest address of its stack's region, which is aligned to its size. Code
+  finds the running process from the stack pointer: `(sp &
+  gleam_rt_process_mask) | gleam_rt_process_base` (a base, with a mask of
+  0, for the main thread's stack where processes are not supported).
+  Generated code computes it once on entry to a function (`llvm.stacksave`
+  and two loads, of variables declared constant), and reads the stack limit
+  (offset 0), the size classes (16) and the live count (544) from it
+  (`process_block` in `llvm.rs`). Unlike a thread-local variable, this stays
+  right when a process moves to another thread in the middle of a function:
+  LLVM assumes a function's thread does not change, and caches the address
+  of thread-locals across calls. Nothing a process uses is thread-local;
+  what each thread uses on its own (work lists, a page pool, the copy table)
+  is its scheduler's, found through the running process too.
+- Each scheduler has a run queue: a FIFO, and `runnext`, the process woken
+  by a message from the one running (Go's), which runs next, so that two
+  processes exchanging messages stay on one thread. An idle scheduler
+  takes half of another's queue, or, after 5 us, a `runnext` that is still
+  waiting while the process that woke it keeps running. Making a process
+  runnable wakes a parked scheduler, unless one is already looking for work
+  or the process goes in `runnext` (the monitor thread wakes one if it is
+  still there 10 ms later). A scheduler with nothing to do parks on a
+  condition variable until its next timer, or waits in the poller if no
+  other scheduler does ("I/O").
+- A process's shared state (its inbox, links, monitors, what it waits for)
+  is locked by the spin lock of its slot in the process table, whose slots
+  are in chunks that are never freed. A thread holds at most one such lock
+  at a time. A receiver moves its inbox to its own list of messages under
+  the lock, and looks through them without it.
+- A thread switches into a process only once the thread that ran it last
+  has switched away from it (`on_cpu`, as in Linux): only an idle
+  scheduler, which holds no process, waits for that, so two threads never
+  wait for each other's processes.
+- A process exits on its own stack; the next code to run on its thread
+  frees it (its heap, into the thread's pool, and its stack).
+- Timers are their scheduler's, locked, so `cancel_timer` from another
+  thread finds them.
+
+Spin locks are short: copying a message happens outside them. The costs on
+one thread compared with the scheduler before it, which ran processes on
+the program's thread only (`native/bench`, same machine): the same
+within noise, but for `nbody` (5% slower: freeing finds its heap through
+the stack pointer). The tests run with 1 to 32 schedulers, under the
+`poll()` loop too, and on AArch64 under qemu.
 
 ### Actors and supervisors
 
@@ -939,10 +1003,12 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   system call (adding and removing the descriptor at each wait cost a
   fifth of a TCP round trip). `poll()` builds its array from the directions
   processes wait for, at each poll.
-- The scheduler polls without waiting every 61 schedules when processes
-  are runnable, and when none is, waits in the poller until a descriptor is
-  ready, a blocking call is done or the next timer is due. It reports a
-  deadlock only when no process waits for I/O either.
+- One scheduler polls at a time. Busy schedulers poll without waiting
+  every 61 schedules, and an idle one waits in the poller until a
+  descriptor is ready, a blocking call is done, its next timer is due or it
+  is woken (through the pool's pipe) to steal work. With `poll()`, a wait
+  for a descriptor or direction it does not watch wakes it, to poll them
+  too. A deadlock is reported only when no process waits for I/O either.
 - `gleam_rt_blocking(run, cleanup, data)` runs a C function on a pool thread
   (16 at most, started as needed) while its process waits, for calls with
   no non-blocking form: `getaddrinfo` (connecting to a host name), and later
@@ -954,6 +1020,11 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   handle's id is the descriptor and a 30-bit generation, so it names
   nothing once closed, even when the system reuses the descriptor's number;
   closing one wakes the processes waiting for it, which find it closed.
+  With several schedulers, a process on another thread may have just got
+  the descriptor from the handle: closing shuts the socket down at once,
+  but closes the descriptor only once every scheduler running a process has
+  switched since (processes get a handle's descriptor again after waiting),
+  so its number is not reused meanwhile.
 - `gleam/native/tcp`: `listen`, `accept`, `connect` (resolving names on the
   pool), `send` (waiting for room as long as it takes), `receive` (the
   bytes that came), `receive_exact`, `shutdown`, `close` and `give`, with
@@ -969,18 +1040,19 @@ program in Erlang with `gen_tcp` takes 2.4 to 2.8 s, on every core.
 ### Stack checks
 
 A Gleam function calling a Gleam function or a closure starts by comparing
-the stack pointer (`llvm.stacksave`) with `gleam_rt_stack_limit` (a
-monotonic atomic load), and calls `gleam_rt_stack_check` when it is not
-above it. That function uses the `preserve_all` calling convention, so the
+the stack pointer (`llvm.stacksave`) with the running process's stack
+limit (a monotonic atomic load from its block), and calls
+`gleam_rt_stack_check` when it is not above it. That function uses the `preserve_all` calling convention, so the
 call on the slow path makes the fast path save no registers. LLVM turns
 self tail calls into a loop starting at the entry block, so a loop checks at
 every iteration. A function calling no Gleam code returns without going
 deeper, so it does not check.
 
 The limit is 64 KiB above the end of the stack (`STACK_SLACK`), room for the
-C code (the runtime, externals) running below Gleam functions. The main
-thread's stack end comes from `pthread_getattr_np` (Linux) or
-`pthread_get_stackaddr_np` (macOS), else `RLIMIT_STACK`. When the stack is
+C code (the runtime, externals) running below Gleam functions. Where
+processes are not supported, the main thread's stack end comes from
+`pthread_getattr_np` (Linux) or `pthread_get_stackaddr_np` (macOS), else
+`RLIMIT_STACK`. When the stack is
 exhausted, `gleam_rt_stack_check` reports `error: stack overflow` and ends
 the process like a panic, where the program used to crash with a
 segmentation fault. The scheduler preempts through it too ("Processes").
@@ -1341,6 +1413,6 @@ leaves the expected output unchanged.
 4. DWARF debug info (done, see "Debug info"), cross-compilation (done, see
    "Cross-compilation"), wasm.
 5. Processes, BEAM-style (see "Processes"): per-process heaps, stack checks
-   and preemption, a scheduler on one thread, `gleam_native`'s processes, an
-   I/O event loop and TCP (done, see "I/O"), actors and supervisors (done,
-   see "Actors and supervisors"); then a scheduler per core.
+   and preemption, `gleam_native`'s processes, an I/O event loop and TCP
+   (done, see "I/O"), actors and supervisors (done, see "Actors and
+   supervisors"), a scheduler per core (done, see "Schedulers").

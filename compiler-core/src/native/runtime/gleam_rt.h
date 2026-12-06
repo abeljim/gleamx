@@ -261,13 +261,35 @@ struct gleam_custom_type_desc {
  * NULL is GLEAM_TYPE_UNKNOWN. */
 gleam_value gleam_rt_inspect(gleam_value value, const gleam_type_desc *type);
 
-/* The program's command line, as given to `main`. */
+/* The running process: its control block is at the lowest address of the
+ * region its stack is in, which is aligned to its size, so code finds it
+ * from the stack pointer as
+ *
+ *   (sp & gleam_rt_process_mask) | gleam_rt_process_base
+ *
+ * (base 0; where processes are not supported, mask 0 and base the main
+ * process's block). Both are set before any Gleam code runs and never
+ * change. A process keeps its stack when it moves to another scheduler's
+ * thread, so this stays right where a thread-local variable would not.
+ * Generated code uses these fields of the block (see "Processes" in
+ * docs/native-backend.md):
+ *
+ *   offset 0     uintptr_t stack limit (see gleam_rt_stack_check)
+ *   offset 16    the size classes' `recent` caches of the process's heap,
+ *                16 bytes per class (see `gleam_rt_size_class` in
+ *                gleam_rt.c)
+ *   offset 544   int64_t objects allocated and not yet freed */
+extern uintptr_t gleam_rt_process_mask;
+extern uintptr_t gleam_rt_process_base;
+#define GLEAM_RT_PROCESS_STACK_LIMIT 0
+#define GLEAM_RT_PROCESS_SIZE_CLASSES 16
+#define GLEAM_RT_PROCESS_LIVE_OBJECTS 544
+
 /* The stack check of Gleam functions (see "Stack checks" in
  * docs/native-backend.md): a function making calls calls
- * gleam_rt_stack_check on entry when the stack pointer is not above
- * gleam_rt_stack_limit. It preserves all registers. */
+ * gleam_rt_stack_check on entry when the stack pointer is not above the
+ * running process's stack limit. It preserves all registers. */
 #define GLEAM_RT_PRESERVE_ALL __attribute__((preserve_all))
-extern uintptr_t gleam_rt_stack_limit;
 GLEAM_RT_PRESERVE_ALL void gleam_rt_stack_check(void);
 
 /* Runs `run` (such as an entry of `gleam_rt_tests`), catching a panic in
@@ -862,8 +884,9 @@ gleam_value gleam_rt_make_reference(void);
 gleam_value gleam_rt_self(void);
 
 /* Starts a process running `function` (a closure without arguments,
- * owned), linked to the running process if `link`, and returns its Pid. The
- * new process runs once the running one waits or is preempted. */
+ * owned), linked to the running process if `link`, and returns its Pid.
+ * Processes run in parallel: it may run (and exit) at once, on another
+ * thread. */
 gleam_value gleam_rt_spawn(gleam_value function, int link);
 
 /* Sends `message` (owned) with `tag` to `destination` (borrowed: a Pid, or
@@ -886,7 +909,8 @@ void gleam_rt_flush_messages(void);
 /* Waits `milliseconds` (forever if negative) without taking messages. */
 void gleam_rt_sleep(int64_t milliseconds);
 
-/* Whether the process `pid` (borrowed) is alive. */
+/* Whether the process `pid` (borrowed) is alive: 0 once an exit signal
+ * ends it, even before it has exited. */
 int gleam_rt_is_alive(gleam_value pid);
 
 /* Links the running process with `pid` (borrowed); 0 if it is not alive. */

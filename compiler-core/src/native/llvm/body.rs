@@ -23,7 +23,7 @@ use gleam_llvm_ir::builder::{
 
 use super::{
     Callee, FALSE, KIND_CLOSURE, KIND_FLOAT, RuntimeFunction, RuntimeVariable, SMALL_WORDS, State,
-    TRUE, debug, fields_object, fixnum, header_word, immediate, start_body,
+    TRUE, debug, fields_object, fixnum, header_word, immediate, process_block, start_body,
 };
 use crate::native::nir::{self, Expr, ObjectLayout, PrimOp, Repr, Stmt, SwitchOn, Var};
 
@@ -75,6 +75,7 @@ pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Fun
         wip,
         state,
         function,
+        process: None,
         scope,
         vars: vec![None; function.vars.len()],
         uncounted: vec![false; function.vars.len()],
@@ -89,6 +90,8 @@ pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Fun
         body.bind(*param, value);
         body.describe(*param, value, Some(index as u32 + 1));
     }
+    // LLVM deletes it if nothing uses it.
+    body.process = Some(body.running_process());
     if calls_gleam(&function.body) {
         body.stack_check();
     }
@@ -107,6 +110,9 @@ struct Body<'s, 'm, 'b> {
     wip: WipFunction<'b>,
     state: &'s mut State<'m>,
     function: &'s nir::Function,
+    /// The running process's block, a pointer: the same for the whole call,
+    /// since the frame stays on the process's stack wherever it runs.
+    process: Option<Value>,
     /// The function's subprogram, when the module has debug info.
     scope: Option<gleam_llvm_ir::builder::Metadata>,
     vars: Vec<Option<Value>>,
@@ -310,18 +316,42 @@ impl Body<'_, '_, '_> {
         )
     }
 
+    /// The running process's block (see `gleam_rt_process_mask` in
+    /// `runtime/gleam_rt.h`), from the stack pointer.
+    fn running_process(&mut self) -> Value {
+        let word = |this: &mut Self, which| {
+            let variable = this
+                .state
+                .runtime_variable(this.wip.builder, which)
+                .to_value();
+            this.load(Type::I64, variable, 8)
+        };
+        let mask = word(self, RuntimeVariable::ProcessMask);
+        let base = word(self, RuntimeVariable::ProcessBase);
+        let sp = self.call_runtime(RuntimeFunction::StackSave, &[]);
+        let sp = self.word_of(sp);
+        let masked = self.bin(FunctionInstructionTag::And, sp, mask);
+        let process = self.bin(FunctionInstructionTag::Or, masked, base);
+        self.wip
+            .cast(FunctionInstructionTag::Inttoptr, process, Type::PTR, b"")
+    }
+
+    /// A pointer to the field at `offset` in the running process's block.
+    fn process_field(&mut self, offset: u64) -> Value {
+        let process = self.process.expect("the process is computed on entry");
+        self.offset(process, offset)
+    }
+
     /// The stack check on entry to a function making calls: calls
-    /// `gleam_rt_stack_check` when the stack pointer is not above
-    /// `gleam_rt_stack_limit` (see "Stack checks" in the design document).
-    /// The function's own frame is allocated by then. A loop LLVM makes of
-    /// self tail calls starts at the entry block, so it checks every time
-    /// round.
+    /// `gleam_rt_stack_check` when the stack pointer is not above the
+    /// running process's stack limit (see "Stack checks" in the design
+    /// document). The function's own frame is allocated by then. A loop LLVM
+    /// makes of self tail calls starts at the entry block, so it checks every
+    /// time round.
     fn stack_check(&mut self) {
-        let limit = self
-            .state
-            .runtime_variable(self.wip.builder, RuntimeVariable::StackLimit)
-            .to_value();
-        // Monotonic: the scheduler's monitor thread lowers it to preempt.
+        let limit = self.process_field(process_block::STACK_LIMIT);
+        // Monotonic: the monitor thread and exit signals raise it to
+        // preempt.
         let limit = self.wip.load_atomic(
             MemoryAccessKind::Normal,
             Type::I64,
@@ -419,14 +449,11 @@ impl Body<'_, '_, '_> {
     }
 
     /// `gleam_rt_alloc(size)` for a small object, with its fast path inline:
-    /// pop the last block freed of the object's size class, when there is
-    /// one (see `gleam_rt_size_classes` in `runtime/gleam_rt.c`).
+    /// pop the last block freed of the object's size class in the running
+    /// process's heap, when there is one (see `gleam_rt_size_class` in
+    /// `runtime/gleam_rt.c`).
     fn alloc_small(&mut self, size: u64) -> Value {
-        let classes = self
-            .state
-            .runtime_variable(self.wip.builder, RuntimeVariable::SizeClasses)
-            .to_value();
-        let class = self.offset(classes, 16 * size.div_ceil(8));
+        let class = self.process_field(process_block::SIZE_CLASSES + 16 * size.div_ceil(8));
         let block = self.load(Type::PTR, class, 8);
         let null = self.wip.builder.null_value(Type::PTR);
         let empty = self.icmp(IntegerCondition::Eq, block, null);
@@ -442,10 +469,7 @@ impl Body<'_, '_, '_> {
         self.store(next, class, 8);
         let count_pointer = self.offset(class, 8);
         self.add_to(count_pointer, -1);
-        let live = self
-            .state
-            .runtime_variable(self.wip.builder, RuntimeVariable::LiveObjects)
-            .to_value();
+        let live = self.process_field(process_block::LIVE_OBJECTS);
         self.add_to(live, 1);
         let _ = self.wip.br(done);
 

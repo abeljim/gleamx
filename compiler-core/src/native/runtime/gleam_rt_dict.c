@@ -147,7 +147,8 @@ static int trie_next(gleam_dict_iter *iter, gleam_value *key, gleam_value *value
 
 /* --- Hashing ---------------------------------------------------------- */
 
-static work_list hash_list;
+/* The running thread's. */
+#define hash_list (this_cache()->hash_list)
 
 /* splitmix64's finalizer: every bit of the result depends on every bit of
  * `x`, which the trie needs since it uses the hash 5 bits at a time. */
@@ -299,7 +300,8 @@ uint64_t gleam_rt_hash(gleam_value value) {
 
 /* --- Ordering --------------------------------------------------------- */
 
-static work_list order_list;
+/* The running thread's. */
+#define order_list (this_cache()->order_list)
 
 /* Erlang's term order puts numbers before references, functions, pids,
  * tuples, maps, lists and binaries. Immediates are Ints, Bools, Nil,

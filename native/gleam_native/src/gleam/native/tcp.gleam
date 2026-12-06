@@ -121,6 +121,10 @@ pub fn close_listener(listener: ListenSocket) -> Nil {
 /// Gives a socket of the running process to another process, so that it
 /// closes when that one exits instead. An error if the socket is closed or
 /// not the running process's, or the process is not alive.
+///
+/// Processes run in parallel: a process should only use a socket it is
+/// given once it is told that it has it, or it could be done with it, and
+/// close it, before this returns.
 pub fn give(socket: Socket, to pid: Pid) -> Result(Nil, Nil) {
   case tcp_give(socket.handle, pid) {
     True -> Ok(Nil)

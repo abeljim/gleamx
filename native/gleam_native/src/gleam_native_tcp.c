@@ -355,37 +355,48 @@ gleam_value gleam_native_tcp_send(gleam_value socket, gleam_value bits) {
   return result != 0 ? result : gleam_ok(GLEAM_NIL);
 }
 
-/* The buffer of `receive` (the scheduler runs one process at a time, and
- * nothing waits between reading into it and copying out of it). */
-static uint8_t receive_buffer[64 * 1024];
+#define RECEIVE_BYTES ((size_t)64 * 1024)
+
+/* The bytes `receive` reads into a buffer of RECEIVE_BYTES: Ok(BitArray),
+ * an Error, or 0 to wait and try again. */
+static gleam_value receive_into(int fd, uint8_t *buffer) {
+  ssize_t n = recv(fd, buffer, RECEIVE_BYTES, 0);
+  if (n > 0) {
+    gleam_value bits = gleam_bits_alloc((uint64_t)n * 8);
+    memcpy(gleam_bits_bytes(bits), buffer, (size_t)n);
+    return gleam_ok(bits);
+  }
+  if (n == 0) {
+    return gleam_error(TCP_CLOSED);
+  }
+  return would_block(errno) ? 0 : error_of(errno);
+}
 
 /* receive(socket, timeout): Result(BitArray, TcpError), the bytes that
  * came, at least one. */
 gleam_value gleam_native_tcp_receive(gleam_value socket, gleam_value timeout) {
   int64_t handle = gleam_int_value(socket);
   uint64_t deadline = deadline_of(gleam_int_value(timeout));
-  for (;;) {
+  /* Processes on other threads receive at the same time: each has its
+   * buffer. */
+  uint8_t *buffer = (uint8_t *)malloc(RECEIVE_BYTES);
+  if (buffer == NULL) {
+    abort();
+  }
+  gleam_value result = 0;
+  while (result == 0) {
     int fd = gleam_rt_handle_fd(handle);
     if (fd < 0) {
-      return gleam_error(TCP_CLOSED);
+      result = gleam_error(TCP_CLOSED);
+      break;
     }
-    ssize_t n = recv(fd, receive_buffer, sizeof receive_buffer, 0);
-    if (n > 0) {
-      gleam_value bits = gleam_bits_alloc((uint64_t)n * 8);
-      memcpy(gleam_bits_bytes(bits), receive_buffer, (size_t)n);
-      return gleam_ok(bits);
-    }
-    if (n == 0) {
-      return gleam_error(TCP_CLOSED);
-    }
-    if (!would_block(errno)) {
-      return error_of(errno);
-    }
-    gleam_value error = wait_for(handle, GLEAM_RT_READABLE, deadline);
-    if (error != 0) {
-      return error;
+    result = receive_into(fd, buffer);
+    if (result == 0) {
+      result = wait_for(handle, GLEAM_RT_READABLE, deadline);
     }
   }
+  free(buffer);
+  return result;
 }
 
 /* receive_exact(socket, bytes, timeout): Result(BitArray, TcpError). */

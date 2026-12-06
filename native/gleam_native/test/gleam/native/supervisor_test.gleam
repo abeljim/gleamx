@@ -63,16 +63,6 @@ pub fn nothing_more(events: Subject(Event)) -> Nil {
   assert process.receive(events, 20) == Error(Nil)
 }
 
-/// Waits for a process to exit, returning its reason.
-pub fn exit_reason(pid: Pid) -> process.ExitReason {
-  let monitor = process.monitor(pid)
-  let assert Ok(reason) =
-    process.new_selector()
-    |> process.select_specific_monitor(monitor, fn(down) { down.reason })
-    |> process.selector_receive(1000)
-  reason
-}
-
 /// Runs `start` in a process of its own (the supervisor's parent),
 /// returning that process and what `start` returned.
 pub fn start_from_parent(start: fn() -> a) -> #(Pid, a) {

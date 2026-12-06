@@ -3,6 +3,7 @@
 import gleam/dict
 import gleam/int
 import gleam/list
+import gleam/native/actor_test.{exit_reason}
 import gleam/native/process.{type Subject}
 
 pub fn ping_pong_test() {
@@ -180,7 +181,7 @@ pub fn kill_through_links_test() {
 
 pub fn monitor_dead_process_test() {
   let pid = process.spawn_unlinked(fn() { Nil })
-  process.sleep(5)
+  wait_for_exit(pid)
   let monitor = process.monitor(pid)
   let assert Ok(process.Down(m, p, process.Abnormal("not alive"))) =
     process.new_selector()
@@ -200,27 +201,26 @@ pub fn send_after_name_test() {
   let assert Ok(Nil) = process.unregister(name)
 }
 
+/// Waits until `pid` exits.
+pub fn wait_for_exit(pid: process.Pid) -> Nil {
+  let monitor = process.monitor(pid)
+  let assert Ok(_) =
+    process.new_selector()
+    |> process.select_specific_monitor(monitor, fn(x) { x })
+    |> process.selector_receive(1000)
+  Nil
+}
+
 /// A panicking process exits with a reason; its monitors see it.
 pub fn panic_exit_reason_test() {
-  let pid = process.spawn_unlinked(fn() { panic as "on purpose" })
-  let monitor = process.monitor(pid)
-  let assert Ok(process.Down(m, _, process.Abnormal("on purpose"))) =
-    process.new_selector()
-    |> process.select_monitors(fn(x) { x })
-    |> process.selector_receive(1000)
-  assert m == monitor
+  assert exit_reason(fn() { panic as "on purpose" })
+    == process.Abnormal("on purpose")
 }
 
 /// Running out of stack ends the process (on Erlang the stack grows until
 /// memory runs out).
 pub fn stack_overflow_test() {
-  let pid = process.spawn_unlinked(fn() { deep(0) })
-  let monitor = process.monitor(pid)
-  let assert Ok(process.Down(m, _, process.Abnormal("stack overflow"))) =
-    process.new_selector()
-    |> process.select_monitors(fn(x) { x })
-    |> process.selector_receive(10_000)
-  assert m == monitor
+  assert exit_reason(fn() { deep(0) }) == process.Abnormal("stack overflow")
 }
 
 fn deep(n: Int) -> Int {
@@ -230,4 +230,110 @@ fn deep(n: Int) -> Int {
 /// The Ints from `from` to `to`.
 fn range(from: Int, to: Int) -> List(Int) {
   int.range(from: to, to: from - 1, with: [], run: list.prepend)
+}
+
+// --- Processes on several threads -------------------------------------------
+
+/// Many processes send to one at once, from the threads they run on: every
+/// message arrives, each sender's in the order it sent them.
+pub fn many_senders_test() {
+  let inbox = process.new_subject()
+  let senders = 64
+  let each = 1000
+  range(1, senders)
+  |> list.each(fn(sender) {
+    process.spawn(fn() {
+      range(1, each) |> list.each(fn(i) { process.send(inbox, #(sender, i)) })
+    })
+  })
+  let next = receive_in_order(inbox, senders * each, dict.new())
+  assert dict.size(next) == senders
+  assert dict.values(next) |> list.all(fn(n) { n == each + 1 })
+}
+
+/// Receives `count` `#(sender, i)` messages, checking that each sender's
+/// come in order (`next` is each sender's next `i`).
+fn receive_in_order(
+  inbox: Subject(#(Int, Int)),
+  count: Int,
+  next: dict.Dict(Int, Int),
+) -> dict.Dict(Int, Int) {
+  case count {
+    0 -> next
+    _ -> {
+      let assert Ok(#(sender, i)) = process.receive(inbox, 5000)
+      let expected = case dict.get(next, sender) {
+        Ok(n) -> n
+        Error(Nil) -> 1
+      }
+      assert i == expected
+      receive_in_order(inbox, count - 1, dict.insert(next, sender, i + 1))
+    }
+  }
+}
+
+/// A count goes down a chain of processes and back to the start, again and
+/// again, each process adding one.
+pub fn chain_test() {
+  let length = 500
+  let rounds = 20
+  let last = process.new_subject()
+  let first =
+    list.fold(range(1, length), last, fn(next, _) { forwarder(next, rounds) })
+  let total =
+    list.fold(range(1, rounds), 0, fn(n, _) {
+      process.send(first, n)
+      let assert Ok(n) = process.receive(last, 5000)
+      n
+    })
+  assert total == length * rounds
+}
+
+/// A process passing on `rounds` Ints to `next`, plus one; returns the
+/// subject it receives them from.
+fn forwarder(next: Subject(Int), rounds: Int) -> Subject(Int) {
+  let reply = process.new_subject()
+  process.spawn(fn() {
+    let inbox = process.new_subject()
+    process.send(reply, inbox)
+    forward(inbox, next, rounds)
+  })
+  let assert Ok(inbox) = process.receive(reply, 5000)
+  inbox
+}
+
+fn forward(inbox: Subject(Int), next: Subject(Int), rounds: Int) -> Nil {
+  case rounds {
+    0 -> Nil
+    _ -> {
+      let assert Ok(n) = process.receive(inbox, 5000)
+      process.send(next, n + 1)
+      forward(inbox, next, rounds - 1)
+    }
+  }
+}
+
+/// Processes allocating at the same time (from the memory threads share),
+/// sending large results back.
+pub fn parallel_work_test() {
+  let parent = process.new_subject()
+  let workers = 32
+  let size = 20_000
+  range(1, workers)
+  |> list.each(fn(worker) {
+    process.spawn(fn() {
+      let values =
+        range(1, size) |> list.map(fn(i) { #(i * worker, int.to_string(i)) })
+      let tree = dict.from_list(values)
+      process.send(parent, #(worker, values, dict.size(tree)))
+    })
+  })
+  let results =
+    list.map(range(1, workers), fn(_) {
+      let assert Ok(#(worker, values, count)) = process.receive(parent, 10_000)
+      assert count == size
+      let sum = list.fold(values, 0, fn(sum, value) { sum + value.0 })
+      sum == worker * size * { size + 1 } / 2
+    })
+  assert list.all(results, fn(ok) { ok })
 }

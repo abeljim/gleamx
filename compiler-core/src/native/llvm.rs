@@ -346,21 +346,32 @@ fn set_function_attributes(b: &mut Builder, function: FunctionIndex, attributes:
 /// `runtime/gleam_rt.c`).
 pub(crate) const SMALL_WORDS: u64 = 32;
 
-/// The runtime's global variables generated code uses.
+/// The runtime's global variables generated code uses: the running
+/// process's block is at `(sp & gleam_rt_process_mask) |
+/// gleam_rt_process_base` (see `runtime/gleam_rt.h`). Both are set before
+/// any Gleam code runs, so they are declared constant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RuntimeVariable {
-    /// `gleam_rt_size_class gleam_rt_size_classes[SMALL_WORDS + 1]`: for
-    /// the size class n (blocks of 8 * n bytes), at offset 16 * n,
-    /// `free_block *recent`, the last blocks of the class freed (each linked
-    /// to the next by its first word), and at 16 * n + 8 `uint64_t
-    /// recent_count`, their number.
-    SizeClasses,
-    /// `int64_t gleam_rt_live_objects`: objects allocated and not freed.
-    LiveObjects,
-    /// `uintptr_t gleam_rt_stack_limit`: a function making calls calls
-    /// [`RuntimeFunction::StackCheck`] on entry when the stack pointer is
-    /// not above it.
-    StackLimit,
+    /// `uintptr_t gleam_rt_process_mask`
+    ProcessMask,
+    /// `uintptr_t gleam_rt_process_base`
+    ProcessBase,
+}
+
+/// The offsets of the fields of the running process's block that generated
+/// code uses (`GLEAM_RT_PROCESS_*` in `runtime/gleam_rt.h`).
+pub(crate) mod process_block {
+    /// `uintptr_t`: a function making calls calls
+    /// [`super::RuntimeFunction::StackCheck`] on entry when the stack
+    /// pointer is not above it.
+    pub const STACK_LIMIT: u64 = 0;
+    /// The size classes of the process's heap: for the class n (blocks of
+    /// 8 * n bytes), at offset 16 * n, `free_block *recent`, the last blocks
+    /// of the class freed (each linked to the next by its first word), and
+    /// at 16 * n + 8 `uint64_t recent_count`, their number.
+    pub const SIZE_CLASSES: u64 = 16;
+    /// `int64_t`: objects allocated and not freed.
+    pub const LIVE_OBJECTS: u64 = 544;
 }
 
 /// The runtime functions generated code calls (`runtime/gleam_rt.c`).
@@ -919,16 +930,13 @@ impl<'m> State<'m> {
         if let Some(variable) = self.runtime_variables.get(&which) {
             return variable.to_const(b);
         }
-        let (name, ty) = match which {
-            RuntimeVariable::SizeClasses => (
-                "gleam_rt_size_classes",
-                b.array_type(2 * (SMALL_WORDS + 1), Type::I64),
-            ),
-            RuntimeVariable::LiveObjects => ("gleam_rt_live_objects", Type::I64),
-            RuntimeVariable::StackLimit => ("gleam_rt_stack_limit", Type::I64),
+        let name = match which {
+            RuntimeVariable::ProcessMask => "gleam_rt_process_mask",
+            RuntimeVariable::ProcessBase => "gleam_rt_process_base",
         };
         let name = b.strtab_string(name.as_bytes());
-        let variable = b.add_variable(name, ty, AddrSpace::DEFAULT);
+        let variable = b.add_variable(name, Type::I64, AddrSpace::DEFAULT);
+        variable.set_mutability(Mutability::Constant, b);
         variable.set_alignment(Alignment::from_byte_units(8), b);
         let _ = self.runtime_variables.insert(which, variable);
         variable.to_const(b)
