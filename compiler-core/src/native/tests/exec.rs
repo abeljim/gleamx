@@ -575,6 +575,7 @@ fn check_native(case: &Case, modules: &[nir::Module]) {
             .arg("-Wno-override-module")
             .args(&inputs)
             .arg("-lm")
+            .arg("-pthread")
             .arg("-o")
             .arg(&exe)
             .output()

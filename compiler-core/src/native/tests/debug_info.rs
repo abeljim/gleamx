@@ -143,6 +143,7 @@ fn build(dir: &TestDir, clang: &Path) -> (Vec<PathBuf>, PathBuf) {
         Command::new(clang)
             .args(&inputs)
             .arg("-lm")
+            .arg("-pthread")
             .arg("-o")
             .arg(&exe),
     );

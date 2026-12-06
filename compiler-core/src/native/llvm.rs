@@ -357,6 +357,10 @@ pub(crate) enum RuntimeVariable {
     SizeClasses,
     /// `int64_t gleam_rt_live_objects`: objects allocated and not freed.
     LiveObjects,
+    /// `uintptr_t gleam_rt_stack_limit`: a function making calls calls
+    /// [`RuntimeFunction::StackCheck`] on entry when the stack pointer is
+    /// not above it.
+    StackLimit,
 }
 
 /// The runtime functions generated code calls (`runtime/gleam_rt.c`).
@@ -406,6 +410,13 @@ pub(crate) enum RuntimeFunction {
     /// size_t module_length, const char *function, size_t function_length,
     /// uint32_t line, gleam_value message_or_0)`
     Panic,
+    /// `preserve_all void gleam_rt_stack_check(void)`: reports a stack
+    /// overflow, or lets another process run (see "Stack checks" in the
+    /// design document). It preserves all registers, so that calling it
+    /// costs the fast path nothing.
+    StackCheck,
+    /// `ptr @llvm.stacksave.p0()`: the stack pointer.
+    StackSave,
 }
 
 impl RuntimeFunction {
@@ -432,6 +443,15 @@ impl RuntimeFunction {
             RuntimeFunction::IntSize => "gleam_rt_int_size",
             RuntimeFunction::IntLow64 => "gleam_rt_int_low64",
             RuntimeFunction::Panic => "gleam_rt_panic",
+            RuntimeFunction::StackCheck => "gleam_rt_stack_check",
+            RuntimeFunction::StackSave => "llvm.stacksave.p0",
+        }
+    }
+
+    pub(crate) fn call_conv(self) -> CallConv {
+        match self {
+            RuntimeFunction::StackCheck => CallConv::PRESERVE_ALLCC,
+            _ => CallConv::CCC,
         }
     }
 
@@ -457,6 +477,8 @@ impl RuntimeFunction {
                 (Type::I64, vec![Type::I64])
             }
             RuntimeFunction::Inspect => (Type::I64, vec![Type::I64, Type::PTR]),
+            RuntimeFunction::StackCheck => (Type::VOID, vec![]),
+            RuntimeFunction::StackSave => (Type::PTR, vec![]),
             RuntimeFunction::Panic => (
                 Type::VOID,
                 vec![
@@ -616,9 +638,13 @@ impl<'m> State<'m> {
         let function = add_function(b, which.name(), ty);
         let attributes: &[Attribute] = match which {
             RuntimeFunction::Panic => &[Attribute::Noreturn, Attribute::Nounwind, Attribute::Cold],
+            RuntimeFunction::StackCheck => &[Attribute::Nounwind, Attribute::Cold],
+            // An intrinsic: LLVM gives it its attributes.
+            RuntimeFunction::StackSave => &[],
             _ => &[Attribute::Nounwind],
         };
         set_function_attributes(b, function, attributes);
+        function.set_call_conv(which.call_conv(), b);
         let callee = Callee { function, ty };
         let _ = self.runtime.insert(which, callee);
         callee
@@ -899,6 +925,7 @@ impl<'m> State<'m> {
                 b.array_type(2 * (SMALL_WORDS + 1), Type::I64),
             ),
             RuntimeVariable::LiveObjects => ("gleam_rt_live_objects", Type::I64),
+            RuntimeVariable::StackLimit => ("gleam_rt_stack_limit", Type::I64),
         };
         let name = b.strtab_string(name.as_bytes());
         let variable = b.add_variable(name, ty, AddrSpace::DEFAULT);

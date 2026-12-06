@@ -103,7 +103,8 @@ alone.
 
 ## Reference counting
 
-Non-atomic counts (no threads yet). The calling convention is *owned*: a Gleam
+Non-atomic counts: an object belongs to the heap of one process, which
+alone references it (see "Processes"). The calling convention is *owned*: a Gleam
 function consumes its arguments and returns an owned result, so tail calls stay
 tail calls. A closure call also consumes the closure. The `rc` pass makes every
 variable used exactly once by inserting `Dup` (rc + 1) and `Drop` (rc - 1,
@@ -245,16 +246,26 @@ the runtime's allocator, in size classes of 8-byte granularity: class n
 holds blocks of 8 * n bytes, n from 1 to 32 (a `Float` is 16 bytes, a list
 cell or 2-field record 24, a 4-field record 40).
 
-- Blocks are in 64 KiB pages, aligned to their size, each holding blocks of
-  one class after a 64-byte header, and each with its own free list (free
-  list sharding, as in mimalloc). A class allocates from its current page's
+- Each process has a heap of its own (see "Processes"): its pages, the
+  `recent` caches below and its large objects, so that it can be freed at
+  once when the process exits.
+- Blocks are in pages aligned to their size, each holding blocks of one
+  class after a 64-byte header, and each with its own free list (free list
+  sharding, as in mimalloc). A heap takes small pages (4 KiB) until it has
+  16 pages, then big ones (64 KiB): a small process needs a page per class it
+  uses, and a big heap is faster with big pages (blocks allocated in turn
+  are contiguous over more memory; with only small pages, `records` takes
+  65% more cycles for the same instructions). Pages come from 64 KiB
+  segments, each a big page or 16 small ones, taken from `aligned_alloc`ed
+  arenas of 1 to 512 segments. A class allocates from its current page's
   free list, then from the page's never used rest; when the page is full it
   takes another page of the class with free blocks, else an empty page,
-  else a new one (pages come from `aligned_alloc`ed arenas of 4 to 512
-  pages). Freeing pushes a block onto its own page's free list (the page is
-  the block's address rounded down to 64 KiB), and a page whose blocks are
-  all free is reset, to hand out its blocks in address order again, or
-  goes to the pool of empty pages any class can take.
+  else a new one. Freeing pushes a block onto its own page's free list (the
+  page is the block's address rounded down to 64 KiB if that is a big page,
+  else to 4 KiB: a segment's first page header says which), and a page whose
+  blocks are all free is reset, to hand out its blocks in address order
+  again, or goes to the pool of empty pages any heap and class can take.
+  A heap lists its full pages too, so all its pages can be found.
 - Each class also caches its last 64 freed blocks (`recent`), reused first:
   they are likely in the cache, and an object freed and another allocated
   in turn (copying the path of a tree, rebuilding a list) reuse the same
@@ -277,8 +288,10 @@ cell or 2-field record 24, a 4-field record 40).
   are large, but the `GLEAM_RT_SYSTEM_MALLOC` check below wants equal sizes.
 - Memory is never returned to the system: freed small blocks stay in their
   pages, so a program holds its peak small-object usage in whole pages
-  (empty pages are reused by any class). Large objects are freed with free.
-- Single-threaded, like the reference counts.
+  (empty pages are reused by any heap and class). Large objects are freed
+  with free; each is malloc'ed after 16 bytes linking it into its heap's
+  list of large objects.
+- Single-threaded, like the scheduler.
 
 A single free list per class (last freed, first reused) scrambles the
 order of the blocks it hands out over time, and so the order of the cells
@@ -290,7 +303,8 @@ inline fast path saves a quarter of the time of `float_loop` (boxed
 `Float`s) and 5% of `lists`.
 
 Debugging: building the runtime with `-DGLEAM_RT_SYSTEM_MALLOC` allocates
-every object with malloc after a 16-byte prefix holding its size, frees it
+every object with malloc after a 32-byte prefix holding its size (and its
+heap's links), frees it
 with free (the inline path then always finds `recent` empty), and checks
 when freeing that the header implies the size it was allocated with. Use
 it with AddressSanitizer, which cannot see use after free inside pages:
@@ -770,12 +784,126 @@ Gleam body of a function that has a native external.
 
 `panic`, `todo`, failed `let assert` and failed `assert` call
 `gleam_rt_panic(kind, module, function, line, message)`, which prints the
-error to stderr and exits with status 1.
+error to stderr and exits with status 1 in the main process. In a spawned
+process it ends the process instead (see "Processes").
 
-Test runners catch panics: `gleam_rt_catch_panic(run, &result)` calls `run`
-and returns 0 if it panics. The panic is still reported on stderr, then
-`longjmp`s back. The objects that the abandoned frames owned are leaked, so
-`GLEAM_RT_CHECK_LEAKS` does not report at exit after a caught panic.
+`gleam_rt_catch_panic(run, &result)` calls `run` and returns 0 if it
+panics, and `gleam_rt_catch_panic_closure(closure, &result)` does the same
+for a closure, storing the panic's reason (see "Processes") in `result`.
+The panic is still reported on stderr, then `longjmp`s back. The objects
+that the abandoned frames owned are leaked, so `GLEAM_RT_CHECK_LEAKS` does
+not report the process's heap after a caught panic.
+
+## Processes
+
+BEAM-style processes (`runtime/gleam_rt_process.c`) back `gleam_erlang`'s
+`gleam/erlang/process` (the fork in `native/gleam_erlang`, see "The
+standard library"): spawning, subjects and selective receive, links,
+monitors, exit signals, timers and registered names, with Erlang's
+semantics. `gleam_rt.h` has their C API.
+
+- Each process has its own heap ("Allocation") and stack. A process only
+  references objects of its heap and static ones, so reference counts need
+  not be atomic, and when a process exits its heap is freed at once,
+  whatever it still held: a panicking or killed process leaks nothing.
+  `gleam_rt_size_classes` and `gleam_rt_live_objects`, which generated code
+  uses inline, hold the running process's caches and count; a switch swaps
+  them with the heaps' own copies (528 bytes each way).
+- Messages are copied into the receiver's heap (`copy_value`), like on the
+  BEAM. Static objects are shared, not copied. An object referenced more
+  than once is copied once per message (a table maps it to its copy), so the
+  sharing within a message survives (the BEAM copies a shared subterm each
+  time). A bit array slice becomes a bit array holding its bytes.
+- Pids, references and atoms are `ID` objects (kind 8: the header, then a
+  64-bit id). A pid's id is the process's slot in the process table and the
+  slot's generation, shown as `//native(<0.slot.generation>)`. Atoms are
+  static objects, one per name (so equal atoms are the same word), in a
+  table that only grows, like the BEAM's.
+- The scheduler runs on the program's thread. The main process runs on the
+  thread's stack; a spawned one on an 8 MiB stack (`GLEAM_RT_STACK_SIZE`
+  bytes) whose pages the system commits as they are touched, so an idle
+  process takes a few KiB of stack. Stacks are mapped 16 at a time and never
+  unmapped: an exited process's stack is the next new process's. A process
+  starts with a stack limit 64 KiB below the top of its stack; the first
+  time it goes deeper, the stack check moves the limit to the end and marks
+  it deep, and a deep process's stack pages but the top 64 KiB are given
+  back to the system (`madvise`) when it exits. So most processes cost no
+  system call (mapping and unmapping each stack took 20 us a process).
+  There are no guard pages, which would cost a memory mapping each (Linux
+  allows 65530 by default): Gleam code checks the stack instead ("Stack
+  checks").
+- `gleam_rt_context_switch` saves the callee-saved registers on the stack
+  and swaps the stack pointer (assembly for x86_64 System V and AArch64; on
+  other platforms, Windows included, `spawn` exits with an error). A process
+  runs until it waits for a message, sleeps, exits or is preempted, then the
+  first runnable process runs. A waiting process wakes on a message, its
+  timer (a binary heap of deadlines) or an exit signal. With nothing to run,
+  the scheduler sleeps until the next timer, and with no timer either it
+  reports a deadlock and exits with status 1, like Go (the BEAM would wait
+  forever, but nothing could wake it).
+- Preemption: a monitor thread, started by the first `spawn`, sets
+  `gleam_rt_stack_limit` to the maximum when no switch happened for 10 ms.
+  The running process's next stack check then fails: due timers fire and
+  the next runnable process runs.
+- Exit signals and links are Erlang's: a process exiting signals its links
+  with its reason; `kill` (from `gleam_rt_exit` only) kills unconditionally
+  with reason `killed`; others ignore `normal` and exit with any other
+  reason, unless they trap exits, getting `#(EXIT, pid, reason)` messages
+  instead. A monitor gets `#(DOWN, monitor, process, pid, reason)` (`noproc`
+  for a process that is not alive). A process that is not running exits at
+  once on a signal, its stack discarded (so `process.kill` then
+  `process.is_alive` is `False`, as on Erlang); the main process, when it
+  next runs, reports the signal and exits with status 1 (or returns from the
+  `gleam_rt_catch_panic` it runs in).
+- A panic in a spawned process (or a stack overflow) is reported with a
+  `process: <0.slot.generation>` line and ends the process. Its exit reason
+  is a dict like Erlang's Gleam errors: `gleam_error` (the kind, an atom
+  such as `panic`), `message`, `module`, `function` and `line`, with atom
+  keys.
+- The program exits when the main process returns, whatever other
+  processes are doing, like `gleam run` on Erlang, which halts the VM.
+- `GLEAM_RT_CHECK_LEAKS=1` checks the heap of each process that returns
+  normally (after dropping its unread messages), and the main heap at exit.
+- gleeunit's native runner runs each test in a process of its own
+  (`gleam_rt_run_in_process`), like eunit.
+- `send_after` messages wait in a heap of their own until they are copied
+  to their destination (a pid, or a name looked up then).
+
+Costs (`native/bench`, x86_64): `ping_pong` sends an Int back and forth
+500,000 times (a million messages and switches) in 0.37 s, against 1.2 s on
+Erlang (1.43 s, less its start-up); `spawn` starts processes that each send
+a message to their parent, 5 us a process (200,000 in 1.0 s; Erlang takes
+2.4 s for 20,000, its parent's mailbox growing). A process starts with a
+heap of no pages, a 1.2 KiB control block and its stack's top page; most of
+its cost is touching that memory for the first time.
+
+Later phases: one scheduler thread per core with work stealing (a process
+would take its heap along; mailboxes and run queues would need locks);
+an I/O event loop, since a blocking C call (reading stdin) stops every
+process; `gleam_otp`.
+
+### Stack checks
+
+A Gleam function calling a Gleam function or a closure starts by comparing
+the stack pointer (`llvm.stacksave`) with `gleam_rt_stack_limit` (a
+monotonic atomic load), and calls `gleam_rt_stack_check` when it is not
+above it. That function uses the `preserve_all` calling convention, so the
+call on the slow path makes the fast path save no registers. LLVM turns
+self tail calls into a loop starting at the entry block, so a loop checks at
+every iteration. A function calling no Gleam code returns without going
+deeper, so it does not check.
+
+The limit is 64 KiB above the end of the stack (`STACK_SLACK`), room for the
+C code (the runtime, externals) running below Gleam functions. The main
+thread's stack end comes from `pthread_getattr_np` (Linux) or
+`pthread_get_stackaddr_np` (macOS), else `RLIMIT_STACK`. When the stack is
+exhausted, `gleam_rt_stack_check` reports `error: stack overflow` and ends
+the process like a panic, where the program used to crash with a
+segmentation fault. The scheduler preempts through it too ("Processes").
+
+It costs three instructions per call: 10% more instructions for `fib`, 17%
+for `float_loop`, 9% for `int_loop`, 8% for `traverse`, and no change in
+cycles beyond the noise of `native/bench`.
 
 ## Debug info
 
@@ -875,9 +1003,11 @@ language suite that way. Apple and Windows targets are untested.
 - `gleam run --target native [-m module]` and `gleam test --target native`
   also write the entry module `build/dev/native/<root package>/_exe/<module>.entry.bc`
   and link the `.bc` of every module in the build (every package's, found
-  from the build's module interfaces, so stale files are ignored), every
-  copied `.c` file and `gleam_rt.c` with
-  `clang -O2 -g -Wno-override-module [--target=<triple>] [--sysroot=<dir>] [-flto -fuse-ld=lld] ... -I build/dev/native -o build/dev/native/<root package>/_exe/[<triple>/]<module> -lm`,
+  from the build's module interfaces, so stale files are ignored), the
+  root package's copied `.c` files and its dependencies' from `src/` (a
+  path dependency's `test/` files are copied too, but are not part of it),
+  and `gleam_rt.c` with
+  `clang -O2 -g -Wno-override-module [--target=<triple>] [--sysroot=<dir>] [-flto -fuse-ld=lld] ... -I build/dev/native -o build/dev/native/<root package>/_exe/[<triple>/]<module> -lm -pthread`,
   then run the executable (through `$GLEAM_NATIVE_RUNNER` if set) with the
   program's arguments and exit with its status. clang is `$GLEAM_CLANG`, else `$CLANG`, else the first of `clang`
   and `clang-22` on `PATH` reporting LLVM 22 or newer.
@@ -906,8 +1036,21 @@ for every function that has no Gleam implementation, written in C in its
 `src/gleam_stdlib*.c`, plus `@target(native)` variants where the stdlib has
 target-specific code. Its whole test suite runs natively with
 `gleam test --target native`, through its vendored gleeunit (whose `main`
-has a native external using `gleam_rt_tests` and `gleam_rt_catch_panic`).
-Packages use it as a path dependency (`native/README.md`).
+has a native external running each test of `gleam_rt_tests` with
+`gleam_rt_run_in_process`). Packages use it as a path dependency
+(`native/README.md`).
+
+`native/gleam_erlang` is a fork of `gleam_erlang` 1.3.0 in the same way, on
+the runtime's processes (`src/gleam_erlang_ffi.c`): `gleam/erlang/process`,
+`atom`, `reference`, `charlist`, and `node` (a native program is not a
+distributed node). Subjects, selectors and the messages of monitors and
+trapped exits have the same shape as on Erlang, so the Gleam code is
+unchanged but for `map_selector` (C cannot make the closures it needs) and
+`send_exit` (`Normal` is not the atom `normal` on native).
+`application.priv_directory` returns `Error(Nil)`. Its upstream tests pass
+natively but for one using Erlang's `code_server`, and
+`test/gleam/erlang/scheduling_test.gleam` adds tests of preemption, copying,
+exits through links and stack overflows.
 
 ### Ints, Floats and bit arrays
 
@@ -1077,7 +1220,8 @@ closely to the Erlang target as that allows:
 
 - `native/tests/{lower,rc,validate,interp,llvm}.rs`: snapshot and unit tests of
   each stage; `llvm.rs` links hand-written NIR with the runtime, and runs
-  the allocator stress test `runtime_stress.c` (see [Allocation](#allocation)).
+  the allocator stress test `runtime_stress.c` (see [Allocation](#allocation)),
+  which also copies values between heaps.
 - `native/tests/exec.rs`: whole programs. Each directory of
   `native/tests/exec/cases/` is a program (`main.gleam` and any other
   modules, which can `import exec_io` to print) with its expected stdout,
@@ -1096,8 +1240,9 @@ closely to the Erlang target as that allows:
 
 Tests needing clang 22 print `skipped:` without it, unless
 `GLEAM_NATIVE_REQUIRE_TOOLS=1`. `.github/workflows/native.yaml` runs them with
-clang 22, runs `test/project_native`, and checks that `regenerate.sh` leaves
-the expected output unchanged.
+clang 22, runs `test/project_native`, the language suite, the standard
+library's and `gleam_erlang`'s suites, and checks that `regenerate.sh`
+leaves the expected output unchanged.
 
 ## Phases
 
@@ -1115,3 +1260,6 @@ the expected output unchanged.
    measures them.
 4. DWARF debug info (done, see "Debug info"), cross-compilation (done, see
    "Cross-compilation"), wasm.
+5. Processes, BEAM-style (see "Processes"): per-process heaps, stack checks
+   and preemption, a scheduler on one thread, a native `gleam_erlang`
+   (done); then a scheduler per core, an I/O event loop, `gleam_otp`.

@@ -411,6 +411,7 @@ fn run_with_tests(
                 .arg("-w")
                 .args(&inputs)
                 .arg("-lm")
+                .arg("-pthread")
                 .arg("-o")
                 .arg(&exe),
         );
@@ -527,7 +528,8 @@ fn runtime_compiles_without_warnings() {
 }
 
 /// `runtime_stress.c` exercises the allocator with objects of every kind
-/// and size, checking that live objects never change and nothing leaks, with
+/// and size, checking that live objects never change and nothing leaks, and
+/// copies them between heaps, with
 /// the runtime's own allocator and with malloc (which also checks the size
 /// each object's header implies), and with weak hashes (dict collision
 /// nodes). To run it under AddressSanitizer, see its header comment.
@@ -536,7 +538,8 @@ fn runtime_allocator_stress() {
     let Some(clang) = clang() else { return };
     let dir = TestDir::new("runtime-stress");
     let _ = dir.write("gleam_rt.h", runtime::GLEAM_RT_H);
-    let c = dir.write("gleam_rt.c", runtime::GLEAM_RT_C);
+    // The stress test includes it.
+    let _ = dir.write("gleam_rt.c", runtime::GLEAM_RT_C);
     let stress = dir.write("runtime_stress.c", RUNTIME_STRESS_C);
     for defines in [
         &[][..],
@@ -550,9 +553,9 @@ fn runtime_allocator_stress() {
                 .args(defines)
                 .arg("-I")
                 .arg(dir.path(""))
-                .arg(&c)
                 .arg(&stress)
                 .arg("-lm")
+                .arg("-pthread")
                 .arg("-o")
                 .arg(&exe),
         );

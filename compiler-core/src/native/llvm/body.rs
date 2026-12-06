@@ -14,11 +14,11 @@ mod bits;
 use std::collections::{HashMap, HashSet};
 
 use gleam_llvm_ir::builder::{
-    Alignment, Builder, CallConv, FastMathKind, FloatCondition, FunctionAttributes,
+    Alignment, AtomicOrdering, Builder, CallConv, FastMathKind, FloatCondition, FunctionAttributes,
     FunctionInstructionBrCondWeights, FunctionInstructionCallKind,
     FunctionInstructionGetElementPtrKind, FunctionInstructionTag, IntConstValue, IntegerCondition,
-    Intrinsic, MemoryAccessKind, Type, TypeFunctionKind, Value, WipFunction, WipFunctionBlockIndex,
-    WipFunctionBrCondWeights, WipFunctionCursor,
+    Intrinsic, MemoryAccessKind, SyncScope, Type, TypeFunctionKind, Value, WipFunction,
+    WipFunctionBlockIndex, WipFunctionBrCondWeights, WipFunctionCursor,
 };
 
 use super::{
@@ -28,6 +28,40 @@ use super::{
 use crate::native::nir::{self, Expr, ObjectLayout, PrimOp, Repr, Stmt, SwitchOn, Var};
 
 type Block = WipFunctionBlockIndex;
+
+/// Whether `stmt` calls a Gleam function or a closure (and so needs a stack
+/// check: a function calling none returns without going deeper). Not
+/// recursive, since statements nest as deep as a function is long.
+fn calls_gleam(stmt: &Stmt) -> bool {
+    let mut stack = vec![stmt];
+    while let Some(stmt) = stack.pop() {
+        match stmt {
+            Stmt::Let { expr, body, .. } => {
+                if matches!(expr, Expr::Call { .. } | Expr::CallClosure { .. }) {
+                    return true;
+                }
+                stack.push(body);
+            }
+            Stmt::Dup { body, .. } | Stmt::Drop { body, .. } => stack.push(body),
+            Stmt::Switch { cases, default, .. } => {
+                stack.extend(cases.iter().map(|(_, case)| case));
+                stack.push(default);
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                stack.push(then);
+                stack.push(otherwise);
+            }
+            Stmt::Join { body, rest, .. } => {
+                stack.push(body);
+                stack.push(rest);
+            }
+            Stmt::Return(_) | Stmt::Jump { .. } | Stmt::Panic { .. } => {}
+        }
+    }
+    false
+}
 
 /// Defines `function`, which [`State::declare_functions`] has declared.
 pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Function) {
@@ -54,6 +88,9 @@ pub(super) fn define(state: &mut State<'_>, b: &mut Builder, function: &nir::Fun
         let value = body.wip.arg(index as u32);
         body.bind(*param, value);
         body.describe(*param, value, Some(index as u32 + 1));
+    }
+    if calls_gleam(&function.body) {
+        body.stack_check();
     }
     body.stmt(&function.body);
     body.finish();
@@ -267,10 +304,45 @@ impl Body<'_, '_, '_> {
         let callee = self.state.runtime(self.wip.builder, which);
         self.call(
             callee,
-            CallConv::CCC,
+            which.call_conv(),
             FunctionInstructionCallKind::Normal,
             args,
         )
+    }
+
+    /// The stack check on entry to a function making calls: calls
+    /// `gleam_rt_stack_check` when the stack pointer is not above
+    /// `gleam_rt_stack_limit` (see "Stack checks" in the design document).
+    /// The function's own frame is allocated by then. A loop LLVM makes of
+    /// self tail calls starts at the entry block, so it checks every time
+    /// round.
+    fn stack_check(&mut self) {
+        let limit = self
+            .state
+            .runtime_variable(self.wip.builder, RuntimeVariable::StackLimit)
+            .to_value();
+        // Monotonic: the scheduler's monitor thread lowers it to preempt.
+        let limit = self.wip.load_atomic(
+            MemoryAccessKind::Normal,
+            Type::I64,
+            limit,
+            SyncScope::System,
+            AtomicOrdering::Monotonic,
+            Alignment::from_byte_units(8),
+            b"",
+        );
+        let sp = self.call_runtime(RuntimeFunction::StackSave, &[]);
+        let sp = self.word_of(sp);
+        let above = self.icmp(IntegerCondition::Ugt, sp, limit);
+        let check = self.block();
+        let body = self.block();
+        let _ = self
+            .wip
+            .br_cond(above, body, check, WipFunctionBrCondWeights::ThenLikely);
+        self.switch_to(check);
+        let _ = self.call_runtime(RuntimeFunction::StackCheck, &[]);
+        let _ = self.wip.br(body);
+        self.switch_to(body);
     }
 
     /// Allocates an object of `size` bytes with `header`, returning its

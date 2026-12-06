@@ -1,5 +1,6 @@
-/* A stress test of the runtime's allocator, linked with the runtime (which
- * calls `gleam_main`). See "Allocation" in docs/native-backend.md.
+/* A stress test of the runtime's allocator and heaps, including the
+ * runtime (which calls `gleam_main`) to reach its internals. See
+ * "Allocation" and "Processes" in docs/native-backend.md.
  *
  * It keeps SLOTS owned values and replaces random ones with new objects of
  * every kind and of sizes on both sides of the small-object limit: Floats,
@@ -10,8 +11,10 @@
  * dropped, and all of them now and then, so two live objects sharing memory
  * are noticed even where AddressSanitizer cannot see (inside the
  * allocator's pages). Every so often all slots are dropped at once, to
- * empty and reuse pages. The runtime reports leaks at exit when
- * GLEAM_RT_CHECK_LEAKS=1 (exit status 3).
+ * empty and reuse pages. Every so often too, all slots are copied into
+ * another heap, as messages are, and the copies checked against them, then
+ * dropped, or freed with their heap at once. The runtime reports leaks at
+ * exit when GLEAM_RT_CHECK_LEAKS=1 (exit status 3).
  *
  * `tests/llvm.rs` (runtime_allocator_stress) runs it with the runtime as
  * is, with -DGLEAM_RT_SYSTEM_MALLOC (objects malloc'ed one by one, their
@@ -20,15 +23,22 @@
  * sanitizers, with the runtime written out (`runtime::GLEAM_RT_C`):
  *
  *   clang -O1 -g -fsanitize=address,undefined -DGLEAM_RT_SYSTEM_MALLOC \
- *     -I <dir of gleam_rt.h> gleam_rt.c runtime_stress.c -lm -o stress
+ *     -I <dir of gleam_rt.h and gleam_rt.c> runtime_stress.c -lm -pthread \
+ *     -o stress
  *   GLEAM_RT_CHECK_LEAKS=1 ./stress 100000
  *
  * (also without -DGLEAM_RT_SYSTEM_MALLOC: ASan then only sees the pages as
  * a whole, but UBSan and the hash checks still apply). */
-#include "gleam_rt.h"
+#include "gleam_rt.c"
 
 #include <stdio.h>
 #include <stdlib.h>
+
+/* The entry module defines it; nothing here calls a closure. */
+gleam_value gleam_rt_call0(gleam_value closure) {
+  (void)closure;
+  abort();
+}
 
 #define SLOTS 1024
 
@@ -225,6 +235,36 @@ static void replace(size_t slot) {
   hashes[slot] = gleam_rt_hash(slots[slot]);
 }
 
+/* The heap copies go to. */
+static gleam_heap other_heap = HEAP_INIT;
+
+/* Copies every slot into `other_heap` and checks the copies; then drops
+ * them all (`free_all` 0), checking that the heap is left empty, or drops
+ * half of them and frees the heap at once. */
+static void check_copies(int free_all) {
+  static gleam_value copies[SLOTS];
+  for (size_t i = 0; i < SLOTS; i++) {
+    copies[i] = copy_value(&other_heap, slots[i]);
+  }
+  for (size_t i = 0; i < SLOTS; i++) {
+    if (gleam_rt_hash(copies[i]) != hashes[i] || gleam_rt_eq(copies[i], slots[i]) != GLEAM_TRUE) {
+      fail("a copy differs", i);
+    }
+  }
+  heap_switch(&other_heap);
+  for (size_t i = 0; i < SLOTS; i++) {
+    if (!free_all || i % 2 == 0) {
+      gleam_drop(copies[i]);
+    }
+  }
+  heap_switch(&main_heap);
+  if (free_all) {
+    heap_free_all(&other_heap);
+  } else if (other_heap.live != 0) {
+    fail("copies leaked", 0);
+  }
+}
+
 void gleam_main(void) {
   long steps = 100000;
   if (gleam_rt_argc() > 1) {
@@ -241,6 +281,7 @@ void gleam_main(void) {
       for (size_t i = 0; i < SLOTS; i++) {
         check(i);
       }
+      check_copies(step % 10000 == 0);
     }
     if (step % 15000 == 0) {
       for (size_t i = 0; i < SLOTS; i++) {

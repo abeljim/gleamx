@@ -11,10 +11,12 @@
 //! target: the host's, or `--triple`'s (see "Cross-compilation" in the design
 //! document).
 
+use std::collections::HashMap;
+
 use camino::Utf8PathBuf;
 use ecow::EcoString;
 use gleam_core::{
-    build::{Built, Mode, Target},
+    build::{Built, Mode, Origin, Target},
     error::{Error, ShellCommandFailureReason},
     io::{Command, CommandExecutor, Stdio},
     native,
@@ -140,6 +142,8 @@ pub fn link_executable(
     args.push("-o".into());
     args.push(executable.to_string());
     args.push("-lm".into());
+    // The scheduler's monitor thread (see "Processes" in the design document).
+    args.push("-pthread".into());
 
     let status = ProjectIO::new().exec(Command {
         program: clang.clone(),
@@ -278,21 +282,41 @@ fn bitcode_files(paths: &ProjectPaths, built: &Built) -> Vec<Utf8PathBuf> {
 }
 
 /// The C files copied into the build directory of every package in the build.
+/// The C files of every package's externals: the root package's, and the
+/// ones in a dependency's `src` directory. A path dependency's `test` and
+/// `dev` files are copied to its build directory too, but are not part of
+/// it (its test runner's, say, would clash with the root package's).
 fn ffi_files(paths: &ProjectPaths, built: &Built) -> Vec<Utf8PathBuf> {
-    let mut packages: Vec<_> = built
-        .module_interfaces
-        .values()
-        .filter(|interface| interface.name != PRELUDE_MODULE_NAME)
-        .map(|interface| &interface.package)
-        .collect();
+    let mut source_directories: HashMap<&EcoString, Option<Utf8PathBuf>> = HashMap::new();
+    for interface in built.module_interfaces.values() {
+        if interface.name == PRELUDE_MODULE_NAME {
+            continue;
+        }
+        let directory = source_directories.entry(&interface.package).or_default();
+        if directory.is_none() && interface.origin == Origin::Src {
+            *directory = interface
+                .src_path
+                .as_str()
+                .strip_suffix(&format!("{}.gleam", interface.name))
+                .map(|directory| paths.root().join(directory));
+        }
+    }
+    let mut packages: Vec<_> = source_directories.into_iter().collect();
     packages.sort();
-    packages.dedup();
 
     let mut files: Vec<_> = packages
         .into_iter()
-        .flat_map(|package| {
-            fs::native_files(&artefact_directory(paths, package))
+        .flat_map(|(package, source_directory)| {
+            let artefacts = artefact_directory(paths, package);
+            let root = *package == built.root_package.config.name;
+            fs::native_files(&artefacts)
                 .filter(|path| path.extension() == Some("c"))
+                .filter(|path| {
+                    root || source_directory.as_ref().is_none_or(|directory| {
+                        path.strip_prefix(&artefacts)
+                            .is_ok_and(|relative| directory.join(relative).is_file())
+                    })
+                })
                 .collect::<Vec<_>>()
         })
         .collect();

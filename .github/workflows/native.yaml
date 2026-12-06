@@ -130,6 +130,8 @@ jobs:
           gleam="$GITHUB_WORKSPACE/target/debug/gleam"
           triple=aarch64-linux-gnu
           (cd test/language && "$gleam" test --triple "$triple")
+          # Processes switch stacks with assembly of each architecture.
+          (cd native/gleam_erlang && "$gleam" test --triple "$triple")
           cd test/project_native
           "$gleam" export native-executable --triple "$triple"
           executable="build/native-executable/$triple/project_native"
@@ -141,6 +143,13 @@ jobs:
 
       - name: The native gleam_stdlib's tests, natively (leak-checked) and on Erlang
         working-directory: native/gleam_stdlib
+        run: |
+          gleam="$GITHUB_WORKSPACE/target/debug/gleam"
+          GLEAM_NATIVE_LTO=1 GLEAM_RT_CHECK_LEAKS=1 "$gleam" test --target native
+          "$gleam" test --target erlang
+
+      - name: The native gleam_erlang's tests, natively (leak-checked) and on Erlang
+        working-directory: native/gleam_erlang
         run: |
           gleam="$GITHUB_WORKSPACE/target/debug/gleam"
           GLEAM_NATIVE_LTO=1 GLEAM_RT_CHECK_LEAKS=1 "$gleam" test --target native

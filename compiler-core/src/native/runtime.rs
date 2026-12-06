@@ -3,8 +3,9 @@
 /// The runtime's implementation, compiled with every native program.
 /// It is `gleam_rt.c`, then `gleam_rt_int.c` (arbitrary precision `Int`s),
 /// `gleam_rt_bits.c` (bit arrays), which uses `gleam_rt_int.c`'s static
-/// helpers, and `gleam_rt_dict.c` (dicts, hashing and ordering), which
-/// `gleam_rt.c` calls: one translation unit.
+/// helpers, `gleam_rt_dict.c` (dicts, hashing and ordering), which
+/// `gleam_rt.c` calls, and `gleam_rt_process.c` (processes and the
+/// scheduler): one translation unit.
 pub const GLEAM_RT_C: &str = concat!(
     include_str!("runtime/gleam_rt.c"),
     "\n",
@@ -12,7 +13,9 @@ pub const GLEAM_RT_C: &str = concat!(
     "\n",
     include_str!("runtime/gleam_rt_bits.c"),
     "\n",
-    include_str!("runtime/gleam_rt_dict.c")
+    include_str!("runtime/gleam_rt_dict.c"),
+    "\n",
+    include_str!("runtime/gleam_rt_process.c")
 );
 
 /// The runtime's header, for the runtime and for C externals.

@@ -6,7 +6,9 @@ Floats rebuilt at every step (`nbody`, the Benchmarks Game's n-body), list
 pipelines (`lists`), read-only traversals (`traverse`), records read through
 accessor functions (`records`), a loop rebuilding a record state at every
 step (`state`), a persistent tree of records (`tree`),
-strings and string trees (`strings`), and dicts (`dicts`).
+strings and string trees (`strings`), dicts (`dicts`), and processes:
+messages back and forth between two (`ping_pong`) and many short-lived ones
+(`spawn`), using `native/gleam_erlang`.
 
 `./run.sh [benchmark ...]` times each natively (the linked executable) and on
 Erlang (`erl` directly), best of 3 wall-clock runs, and checks they print the

@@ -1,6 +1,6 @@
 /* The native test runner of gleeunit: runs every public function whose name
  * ends in `_test` in the test modules (the compiler lists them in
- * `gleam_rt_tests`), catching panics. Command line arguments, if any, limit
+ * `gleam_rt_tests`), each in a process of its own, like eunit. Command line arguments, if any, limit
  * the run to the modules whose names contain one of them. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,9 +42,7 @@ gleam_value gleeunit_native_main(void) {
     if (!ends_with(test->function, "_test") || !selected(test->module)) {
       continue;
     }
-    gleam_value result;
-    if (gleam_rt_catch_panic(test->run, &result)) {
-      gleam_drop(result);
+    if (gleam_rt_run_in_process(test->run)) {
       passed++;
       fputs("\033[32m.\033[39m", stdout);
     } else {

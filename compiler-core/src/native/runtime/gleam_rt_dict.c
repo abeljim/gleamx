@@ -254,6 +254,9 @@ static uint64_t hash_value(gleam_value value) {
       h = hash_step(h, dict_node_of(x)->size);
       h = hash_step(h, hash_dict(x));
       break;
+    case GLEAM_KIND_ID:
+      h = hash_step(h, gleam_id_value(x));
+      break;
     case GLEAM_KIND_CLOSURE: {
       void *code;
       memcpy(&code, header + 1, sizeof code);
@@ -298,10 +301,20 @@ uint64_t gleam_rt_hash(gleam_value value) {
 
 static work_list order_list;
 
-/* Erlang's term order puts numbers before functions, tuples, maps, lists
- * and binaries. Immediates are Ints, Bools, Nil, `[]` or constructors
- * without fields, which cannot be told apart: they all count as numbers. */
-enum { RANK_NUMBER, RANK_CLOSURE, RANK_FIELDS, RANK_DICT, RANK_BYTES };
+/* Erlang's term order puts numbers before atoms, references, functions,
+ * pids, tuples, maps, lists and binaries. Immediates are Ints, Bools, Nil,
+ * `[]` or constructors without fields, which cannot be told apart: they all
+ * count as numbers. */
+enum {
+  RANK_NUMBER,
+  RANK_ATOM,
+  RANK_REFERENCE,
+  RANK_CLOSURE,
+  RANK_PID,
+  RANK_FIELDS,
+  RANK_DICT,
+  RANK_BYTES
+};
 
 static int order_rank(gleam_value value) {
   if (gleam_is_immediate(value)) {
@@ -318,6 +331,10 @@ static int order_rank(gleam_value value) {
   case GLEAM_KIND_STRING:
   case GLEAM_KIND_BITS:
     return RANK_BYTES;
+  case GLEAM_KIND_ID:
+    return gleam_id_which(value) == GLEAM_ID_ATOM        ? RANK_ATOM
+           : gleam_id_which(value) == GLEAM_ID_REFERENCE ? RANK_REFERENCE
+                                                         : RANK_PID;
   default:
     return RANK_NUMBER;
   }
@@ -417,6 +434,16 @@ static int order_shallow(gleam_value a, gleam_value b, int rank) {
     int order = order_u64(dict_node_of(a)->size, dict_node_of(b)->size);
     return order != 0 ? order : order_u64(hash_value(a), hash_value(b));
   }
+  case RANK_ATOM: {
+    size_t a_length, b_length;
+    const char *a_name = gleam_rt_atom_name(a, &a_length);
+    const char *b_name = gleam_rt_atom_name(b, &b_length);
+    int order = memcmp(a_name, b_name, a_length < b_length ? a_length : b_length);
+    return order != 0 ? order_sign(order) : order_u64(a_length, b_length);
+  }
+  case RANK_REFERENCE:
+  case RANK_PID:
+    return order_u64(gleam_id_value(a), gleam_id_value(b));
   default:
     break;
   }

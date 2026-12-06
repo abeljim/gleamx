@@ -114,6 +114,7 @@ pub(super) fn check_compiled(name: &str, modules: &[nir::Module], main_module: &
                 .arg("-w")
                 .args(&inputs)
                 .arg("-lm")
+                .arg("-pthread")
                 .arg("-o")
                 .arg(&exe),
         );

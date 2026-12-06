@@ -58,7 +58,8 @@ enum {
   GLEAM_KIND_BITS = 4,    /* bit length, data pointer, bytes or owner (below) */
   GLEAM_KIND_INT = 5,     /* an Int outside the fixnum range (below) */
   GLEAM_KIND_DICT = 6,    /* a node of a Dict's trie (see "Dicts" below) */
-  GLEAM_KIND_RAW_FIELDS = 7 /* count fields, some raw doubles, then their mask (below) */
+  GLEAM_KIND_RAW_FIELDS = 7, /* count fields, some raw doubles, then their mask (below) */
+  GLEAM_KIND_ID = 8          /* a pid, reference or atom (see "Processes" below) */
 };
 
 /* The most fields an object can have. */
@@ -88,7 +89,7 @@ enum {
  * take care of it): 8 + 8 * count for FIELDS, 16 + 8 * count for CLOSURE
  * and RAW_FIELDS, 16 for FLOAT, 16 + length + 1 for STRING, 24 + ceil(bits
  * / 8) for BITS holding its bytes and 32 for a slice, 16 + 8 * limbs for
- * INT. */
+ * INT, 16 for ID. */
 void *gleam_rt_alloc(size_t size);
 
 /* Frees the object `value` points to, whose reference count is 1 (the last
@@ -261,6 +262,14 @@ struct gleam_custom_type_desc {
 gleam_value gleam_rt_inspect(gleam_value value, const gleam_type_desc *type);
 
 /* The program's command line, as given to `main`. */
+/* The stack check of Gleam functions (see "Stack checks" in
+ * docs/native-backend.md): a function making calls calls
+ * gleam_rt_stack_check on entry when the stack pointer is not above
+ * gleam_rt_stack_limit. It preserves all registers. */
+#define GLEAM_RT_PRESERVE_ALL __attribute__((preserve_all))
+extern uintptr_t gleam_rt_stack_limit;
+GLEAM_RT_PRESERVE_ALL void gleam_rt_stack_check(void);
+
 /* Runs `run` (such as an entry of `gleam_rt_tests`), catching a panic in
  * it. Returns 1 and stores its owned result in `*result` if it returns, or
  * returns 0 if it panics, after the panic is reported on stderr as usual.
@@ -807,6 +816,122 @@ static inline gleam_value gleam_dynamic_bool(int b) {
 static inline int gleam_is_dynamic_bool(gleam_value value) {
   return gleam_is_dynamic_atom(value) && gleam_header_of(value)->tag != GLEAM_DYNAMIC_NIL;
 }
+
+/* --- Processes (gleam_rt_process.c) ----------------------------------- */
+
+/* BEAM-style processes, each with its own heap: see "Processes" in
+ * docs/native-backend.md. Values sent between processes are copied.
+ *
+ * Pids, references and atoms are ID objects:
+ *
+ *   offset 0   header: tag = GLEAM_ID_*, kind ID, count 0
+ *   offset 8   uint64_t id
+ *
+ * Atoms are static objects, one per name (so equal atoms are the same
+ * word), with their name after the id. */
+enum { GLEAM_ID_PID = 0, GLEAM_ID_REFERENCE = 1, GLEAM_ID_ATOM = 2 };
+
+static inline int gleam_is_id(gleam_value value, unsigned which) {
+  return !gleam_is_immediate(value) && gleam_header_of(value)->kind == GLEAM_KIND_ID &&
+         gleam_header_of(value)->tag == which;
+}
+/* The GLEAM_ID_* of an ID object. */
+static inline unsigned gleam_id_which(gleam_value value) { return gleam_header_of(value)->tag; }
+static inline uint64_t gleam_id_value(gleam_value value) {
+  uint64_t id;
+  memcpy(&id, gleam_header_of(value) + 1, sizeof(id));
+  return id;
+}
+
+/* The atom named by `length` bytes of `name` (never freed: owned or
+ * borrowed alike), created if needed. */
+gleam_value gleam_rt_atom(const char *name, size_t length);
+/* The atom named `name`, or 0 if there is none yet. */
+gleam_value gleam_rt_atom_existing(const char *name, size_t length);
+/* The name of an atom (NUL-terminated), and its length in `*length`. */
+const char *gleam_rt_atom_name(gleam_value atom, size_t *length);
+
+/* A new unique reference (owned). */
+gleam_value gleam_rt_make_reference(void);
+
+/* The running process's Pid (owned). */
+gleam_value gleam_rt_self(void);
+
+/* Starts a process running `function` (a closure without arguments,
+ * owned), linked to the running process if `link`, and returns its Pid. The
+ * new process runs once the running one waits or is preempted. */
+gleam_value gleam_rt_spawn(gleam_value function, int link);
+
+/* Sends `message` (owned) to the process `pid` (borrowed): a copy of it, in
+ * the receiver's heap. Nothing happens if the process has exited. */
+void gleam_rt_send(gleam_value pid, gleam_value message);
+
+/* Takes the first message of the running process's mailbox that `match`
+ * (called with `context` and the message, borrowed) accepts, waiting for
+ * one for up to `timeout` milliseconds (forever if negative). Returns 1 and
+ * stores the message (owned) in `*message`, or returns 0 on timeout.
+ * `match` must not call Gleam code or receive. */
+int gleam_rt_receive(int (*match)(void *context, gleam_value message), void *context,
+                     int64_t timeout, gleam_value *message);
+
+/* Drops every message of the running process's mailbox. */
+void gleam_rt_flush_messages(void);
+
+/* Waits `milliseconds` (forever if negative) without taking messages. */
+void gleam_rt_sleep(int64_t milliseconds);
+
+/* Whether the process `pid` (borrowed) is alive. */
+int gleam_rt_is_alive(gleam_value pid);
+
+/* Links the running process with `pid` (borrowed); 0 if it is not alive. */
+int gleam_rt_link(gleam_value pid);
+void gleam_rt_unlink(gleam_value pid);
+
+/* Monitors `pid` (borrowed): when it exits (or now, if it is not alive,
+ * with reason `noproc`), the running process gets the message
+ * `#(DOWN, monitor, process, pid, reason)` (the atoms `DOWN` and
+ * `process`). Returns the monitor, a reference (owned). */
+gleam_value gleam_rt_monitor(gleam_value pid);
+/* Stops a monitor (borrowed), removing its DOWN message if it came. */
+void gleam_rt_demonitor(gleam_value monitor);
+
+/* Sends an exit signal with `reason` (borrowed) to `pid` (borrowed), like
+ * Erlang's `exit/2`: the atom `kill` kills it; a process trapping exits
+ * gets the message `#(EXIT, sender, reason)`; others ignore `normal` and
+ * exit with any other reason. Exiting processes send their reason to their
+ * links the same way (but `kill` arrives as `killed`). */
+void gleam_rt_exit(gleam_value pid, gleam_value reason);
+/* Whether exit signals become `EXIT` messages for the running process. */
+void gleam_rt_trap_exits(int trap);
+
+/* Sends `message` (owned) to `destination` (borrowed: a Pid, or a name
+ * atom, looked up then) after `delay` milliseconds. Returns the timer, a
+ * reference (owned). */
+gleam_value gleam_rt_send_after(gleam_value destination, int64_t delay, gleam_value message);
+/* Cancels a timer (borrowed): the milliseconds it had left, or -1 if it
+ * already fired or was cancelled. */
+int64_t gleam_rt_cancel_timer(gleam_value timer);
+
+/* Calls `closure` (a function without arguments, owned), catching a panic
+ * in it: returns 1 and stores its result (owned) in `*result`, or returns 0
+ * and stores the panic's reason in `*result` (owned): a dict like the
+ * Erlang error of a Gleam panic, of the atoms `gleam_error` (the kind of
+ * panic, an atom such as `panic`), `message` (a String), `module`,
+ * `function` and `line`. */
+int gleam_rt_catch_panic_closure(gleam_value closure, gleam_value *result);
+
+/* Runs `run` in a new process and waits for it to exit: returns 1 if it
+ * returned, 0 if it panicked or was killed. For test runners: like eunit,
+ * each test runs in a process of its own. */
+int gleam_rt_run_in_process(gleam_value (*run)(void));
+
+/* Registers the process `pid` under `name` (an atom; both borrowed): 0 if
+ * the name is taken, the process is not alive or already has a name. */
+int gleam_rt_register(gleam_value name, gleam_value pid);
+/* 0 if `name` is not registered. */
+int gleam_rt_unregister(gleam_value name);
+/* The Pid registered under `name` (owned), or 0. */
+gleam_value gleam_rt_whereis(gleam_value name);
 
 #ifdef __cplusplus
 }
