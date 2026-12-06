@@ -43,6 +43,8 @@ pub fn main() {
       suite("precedence", precedence_tests()),
       suite("call returned function", call_returned_function_tests()),
       suite("floats", floats_tests()),
+      suite("float equality", float_equality_tests()),
+      suite("negative zero", negative_zero_tests()),
       suite("ints", ints_tests()),
       suite("remainder", remainder_tests()),
       suite("mod with numbers", mod_with_numbers_tests()),
@@ -2567,6 +2569,115 @@ fn tuple_access_tests() {
           },
           5,
         )
+      }),
+  ]
+}
+
+// https://github.com/gleam-lang/gleam/issues/6508
+fn float_equality_tests() -> List(Test) {
+  [
+    "!= is the negation of =="
+      |> example(fn() {
+        let zero = 0.0
+        let negative = -0.0
+        assert_equal(!{ zero == negative }, zero != negative)
+      }),
+    "!= is the negation of == in guards"
+      |> example(fn() {
+        let zero = 0.0
+        let negative = -0.0
+        assert_equal(True, case Nil {
+          _ if { zero != negative } == !{ zero == negative } -> True
+          _ -> False
+        })
+      }),
+  ]
+}
+
+// `==` is Erlang's `=:=`: 0.0 and -0.0 are different values.
+@target(erlang)
+fn negative_zero_tests() -> List(Test) {
+  [
+    "0.0 != -0.0"
+      |> example(fn() { assert_equal(True, 0.0 != -0.0) }),
+    "0.0 == -0.0"
+      |> example(fn() { assert_equal(False, 0.0 == -0.0) }),
+    "0.0 != -0.0 in guards"
+      |> example(fn() {
+        assert_equal(True, case Nil {
+          _ if 0.0 != -0.0 -> True
+          _ -> False
+        })
+      }),
+    "0.0 == -0.0 in guards"
+      |> example(fn() {
+        assert_equal(False, case Nil {
+          _ if 0.0 == -0.0 -> True
+          _ -> False
+        })
+      }),
+    "0.0 does not match -0.0"
+      |> example(fn() {
+        let zero = 0.0
+        assert_equal("other", case zero {
+          -0.0 -> "-0.0"
+          _ -> "other"
+        })
+      }),
+    "-0.0 does not match 0.0"
+      |> example(fn() {
+        let negative = -0.0
+        assert_equal("other", case negative {
+          0.0 -> "0.0"
+          _ -> "other"
+        })
+      }),
+  ]
+}
+
+// JavaScript compares 0.0 and -0.0 as equal.
+@target(javascript)
+fn negative_zero_tests() -> List(Test) {
+  []
+}
+
+// The same as the Erlang tests.
+@target(native)
+fn negative_zero_tests() -> List(Test) {
+  [
+    "0.0 != -0.0"
+      |> example(fn() { assert_equal(True, 0.0 != -0.0) }),
+    "0.0 == -0.0"
+      |> example(fn() { assert_equal(False, 0.0 == -0.0) }),
+    "0.0 != -0.0 in guards"
+      |> example(fn() {
+        assert_equal(True, case Nil {
+          _ if 0.0 != -0.0 -> True
+          _ -> False
+        })
+      }),
+    "0.0 == -0.0 in guards"
+      |> example(fn() {
+        assert_equal(False, case Nil {
+          _ if 0.0 == -0.0 -> True
+          _ -> False
+        })
+      }),
+    "0.0 does not match -0.0"
+      |> example(fn() {
+        let zero = 0.0
+        assert_equal("other", case zero {
+          -0.0 -> "-0.0"
+          _ -> "other"
+        })
+      }),
+    "-0.0 does not match 0.0"
+      |> example(fn() {
+        let negative = -0.0
+        assert_equal("other", case negative {
+          0.0 -> "0.0"
+          _ -> "other"
+        })
       }),
   ]
 }

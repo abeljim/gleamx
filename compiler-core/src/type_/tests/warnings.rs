@@ -4149,6 +4149,18 @@ fn float_literals_redundant_comparison_4() {
     assert_warning!("pub fn main() { 1.0 != 2.0 }");
 }
 
+// `0.0 == -0.0` depends on the target: False on Erlang and native, True on
+// JavaScript.
+#[test]
+fn zero_and_negative_zero_comparison_is_not_redundant() {
+    assert_no_warnings!("pub fn main() { -0.0 != 0.0 }");
+}
+
+#[test]
+fn negative_zero_literals_redundant_comparison() {
+    assert_warning!("pub fn main() { -0.0 == -0.0 }");
+}
+
 #[test]
 fn float_literals_redundant_comparison_5() {
     assert_warning!("pub fn main() { 1.0 >. 2.0 }");
@@ -4191,7 +4203,7 @@ fn float_literals_redundant_comparison_infinity() {
 
 #[test]
 fn float_literals_redundant_comparison_signed_zero() {
-    assert_warning!("pub fn main() { 0.0 == -0.0 }");
+    assert_no_warnings!("pub fn main() { 0.0 == -0.0 }");
 }
 
 #[test]

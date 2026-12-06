@@ -13,7 +13,7 @@
 //!   contain (`error: let assert`, `message: ...`); the exit status must be 1.
 //!   Written by hand.
 //! - `erlang_differs.txt`, when the Erlang target legitimately behaves
-//!   differently (`negative_zero`): why. `regenerate.sh` skips
+//!   differently: why. `regenerate.sh` skips
 //!   the case and `expected.txt` is written by hand.
 //!
 //! For every case:

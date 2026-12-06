@@ -65,9 +65,7 @@ zero: `x /. -0.0` is `-0.0`, as on Erlang.
 `==` on Floats is exact, like Erlang's `=:=`, which Gleam's `==` compiles
 to: two Floats are equal when their bits are, so `0.0 != -0.0`, in
 patterns too, while `<.` and friends compare them as numbers (`-0.0 <. 0.0`
-is False). `!=` is the negation of `==`. (Upstream Gleam compiles `!=` to
-`=/=` since November 2026; this fork's Erlang backend predates that and
-still uses `/=`, under which `0.0 != -0.0` is False.)
+is False). `!=` is the negation of `==` (`=/=` on Erlang).
 
 ### Objects
 
@@ -1045,8 +1043,8 @@ closely to the Erlang target as that allows:
   `expected.txt`, generated from the Erlang target by
   `native/tests/exec/regenerate.sh`. A program that panics has a hand-written
   `panic.txt` with the lines its stderr must contain; a program whose
-  behaviour legitimately differs on Erlang (Int overflow) has an
-  `erlang_differs.txt` saying why and a hand-written `expected.txt`. Every
+  behaviour legitimately differs on Erlang has an `erlang_differs.txt`
+  saying why and a hand-written `expected.txt`. Every
   program is lowered against fresh and cache-decoded module interfaces (the
   NIR must be the same), runs in the NIR interpreter (no leaks, no use after
   free), and, with clang 22, is linked with the runtime and

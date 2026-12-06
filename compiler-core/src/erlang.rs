@@ -1117,7 +1117,7 @@ fn bin_op<'a>(
         BinOp::LtInt | BinOp::LtFloat => "<",
         BinOp::LtEqInt | BinOp::LtEqFloat => "=<",
         BinOp::Eq => "=:=",
-        BinOp::NotEq => "/=",
+        BinOp::NotEq => "=/=",
         BinOp::GtInt | BinOp::GtFloat => ">",
         BinOp::GtEqInt | BinOp::GtEqFloat => ">=",
         BinOp::AddInt => "+",
@@ -2409,7 +2409,7 @@ fn assert<'a>(assert: &'a TypedAssert, env: &mut Env<'a>) -> Document<'a> {
                     return assert_or(left, right, message, *location, env);
                 }
                 BinOp::Eq => "=:=",
-                BinOp::NotEq => "/=",
+                BinOp::NotEq => "=/=",
                 BinOp::LtInt | BinOp::LtFloat => "<",
                 BinOp::LtEqInt | BinOp::LtEqFloat => "=<",
                 BinOp::GtInt | BinOp::GtFloat => ">",

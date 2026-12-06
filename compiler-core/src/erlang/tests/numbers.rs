@@ -89,3 +89,26 @@ pub fn main() {
 "#
     );
 }
+
+// https://github.com/gleam-lang/gleam/issues/6508
+#[test]
+fn not_equal_is_exact() {
+    assert_erl!(
+        r#"
+pub fn main(a: Float, b: Float) {
+  a != b
+}
+"#
+    );
+}
+
+#[test]
+fn assert_not_equal_is_exact() {
+    assert_erl!(
+        r#"
+pub fn main(a: Float, b: Float) {
+  assert a != b
+}
+"#
+    );
+}
