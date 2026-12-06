@@ -1239,6 +1239,15 @@ void gleam_rt_kill(gleam_value pid) {
   }
 }
 
+void gleam_rt_exit_self(gleam_value reason) {
+  if (current == &main_process && reason == REASON_NORMAL) {
+    fflush(stdout);
+    exit(0);
+  }
+  set_exit_reason(current, gleam_dup(reason));
+  process_die(current);
+}
+
 void gleam_rt_trap_exits(int trap) { current->trap_exits = (uint32_t)(trap != 0); }
 
 int gleam_rt_is_alive(gleam_value pid) { return pid_process(pid) != NULL; }

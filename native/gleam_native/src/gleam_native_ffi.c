@@ -5,6 +5,8 @@
  * mailbox messages. */
 #include "gleam_rt.h"
 
+#include <time.h>
+
 gleam_value gleam_native_self(void) { return gleam_rt_self(); }
 
 gleam_value gleam_native_spawn(gleam_value function) {
@@ -147,7 +149,17 @@ gleam_value gleam_native_exit(gleam_value pid, gleam_value reason) {
   return GLEAM_NIL;
 }
 
+gleam_value gleam_native_exit_self(gleam_value reason) { gleam_rt_exit_self(reason); }
+
 /* --- Timers and names -------------------------------------------------------- */
+
+/* Milliseconds since some point in the past (monotonic). */
+gleam_value gleam_native_monotonic_time(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return gleam_int((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
 
 gleam_value gleam_native_send_after(gleam_value destination, gleam_value tag, gleam_value delay,
                                     gleam_value message) {

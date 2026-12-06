@@ -888,8 +888,40 @@ of no pages, a 1.2 KiB control block and its stack's top page; most of its
 cost is touching that memory for the first time.
 
 Later phases: one scheduler thread per core with work stealing (a process
-would take its heap along; mailboxes and run queues would need locks);
-actors and supervisors in `gleam_native`.
+would take its heap along; mailboxes and run queues would need locks).
+
+### Actors and supervisors
+
+`gleam_native` builds OTP's behaviours in Gleam on `gleam/native/process`,
+with an API close to `gleam_otp`'s:
+
+- `gleam/native/actor`: an actor is a process looping over a selector (its
+  subject's, plus any its initialiser or a handler gives), handing each
+  message and its state to `on_message`, which returns `continue(state)`,
+  `stop()` or `stop_abnormal(reason)`. `start` spawns it linked to the
+  caller and waits for its initialiser (with a timeout, after which it is
+  unlinked and killed): an `InitFailed` actor unlinks its parent before it
+  exits, so only a panic in an initialiser takes the caller down. `named`
+  registers it, so that `process.named_subject` reaches it across restarts.
+- `gleam/native/supervisor`: a static supervisor, an actor trapping exits,
+  starts its children (`gleam/native/supervision` specifications) in order
+  and restarts them one for one, one for all or rest for one, as their
+  restart type (`Permanent`, `Transient`, `Temporary`) says, allowing
+  `intensity` restarts in `period` milliseconds (2 in 5 seconds by
+  default). It stops a child by unlinking it and sending it
+  `Abnormal("shutdown")`, then killing it after its timeout (supervisors
+  get as long as they take). When its parent exits it stops its children in
+  reverse order and exits with the same reason; with too many restarts,
+  with `Abnormal("too many restarts")`. Significant children and
+  `auto_shutdown` are as in OTP.
+- `gleam/native/factory_supervisor`: children started while it runs, from
+  one template given an argument (OTP's `simple_one_for_one`): a TCP
+  server's connections, say. Its children are stopped all at once.
+
+`process.exit(reason)` (`gleam_rt_exit_self`) ends the running process with
+any reason, trapping exits or not: an actor stopping abnormally, or a
+supervisor exiting with its parent's reason, uses it. There is no `sys`
+module, logger or hot code upgrade.
 
 ### I/O
 
@@ -1094,9 +1126,11 @@ has a native external running each test of `gleam_rt_tests` with
 
 `native/gleam_native` is the native target's own package (its `target` is
 native): `gleam/native/process` (see "Processes"), with externals in
-`src/gleam_native_ffi.c`. Its tests cover what `gleam_erlang`'s process
-tests do, plus preemption, copying, exits through links and stack
-overflows.
+`src/gleam_native_ffi.c`, `gleam/native/tcp` (see "I/O"), and actors and
+supervisors (see "Actors and supervisors"). Its tests cover what
+`gleam_erlang`'s process tests do, plus preemption, copying, exits through
+links and stack overflows, and the actors' and supervisors' starting,
+restarting and stopping, a supervised TCP server among them.
 
 ### Ints, Floats and bit arrays
 
@@ -1308,5 +1342,5 @@ leaves the expected output unchanged.
    "Cross-compilation"), wasm.
 5. Processes, BEAM-style (see "Processes"): per-process heaps, stack checks
    and preemption, a scheduler on one thread, `gleam_native`'s processes, an
-   I/O event loop and TCP (done, see "I/O"); then actors and supervisors, a
-   scheduler per core.
+   I/O event loop and TCP (done, see "I/O"), actors and supervisors (done,
+   see "Actors and supervisors"); then a scheduler per core.

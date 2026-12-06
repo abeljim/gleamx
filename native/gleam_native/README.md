@@ -17,6 +17,12 @@ pub fn main() {
 - `gleam/native/process`: BEAM-style processes.
 - `gleam/native/tcp`: TCP sockets on the runtime's event loop: a process
   waiting for one lets the others run.
+- `gleam/native/actor`: processes holding a state, handling messages one at
+  a time.
+- `gleam/native/supervisor`, `gleam/native/factory_supervisor` and
+  `gleam/native/supervision`: supervisors restarting their children (one
+  for one, one for all, rest for one), with children fixed at start or
+  started while they run.
 
 `gleam test` runs the tests natively, each in a process of its own;
 `gleam run -m bench/ping_pong`, `bench/spawn` and `bench/tcp_echo` time

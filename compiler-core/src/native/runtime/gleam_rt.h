@@ -907,6 +907,11 @@ void gleam_rt_demonitor(gleam_value monitor);
 void gleam_rt_exit(gleam_value pid, gleam_value reason);
 /* Ends `pid` (borrowed), trapping exits or not, with reason Killed. */
 void gleam_rt_kill(gleam_value pid);
+/* Ends the running process with `reason` (an ExitReason, borrowed), whether
+ * it traps exits or not, as if it got an exit signal: its links and
+ * monitors are told. The main process stops the program (with status 0 for
+ * Normal). */
+GLEAM_NORETURN void gleam_rt_exit_self(gleam_value reason);
 /* Whether exit signals become ExitMessages for the running process. */
 void gleam_rt_trap_exits(int trap);
 

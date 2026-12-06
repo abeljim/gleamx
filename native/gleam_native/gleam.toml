@@ -3,6 +3,7 @@ version = "0.1.0"
 description = "Processes, and other APIs of the native target of gleamx"
 licences = ["Apache-2.0"]
 target = "native"
+internal_modules = ["gleam/native/internal/*"]
 
 [dependencies]
 gleam_stdlib = { path = "../gleam_stdlib" }

@@ -412,20 +412,26 @@ pub fn trap_exits(trap: Bool) -> Nil
 @external(native, "../../gleam_native_ffi.c", "gleam_native_kill")
 pub fn kill(pid: Pid) -> Nil
 
+/// Ends the running process with `reason`, whether it traps exits or not:
+/// its links and monitors are told, as when it returns (`Normal`) or
+/// panics. Ending the main process with `Normal` stops the program.
+@external(native, "../../gleam_native_ffi.c", "gleam_native_exit_self")
+pub fn exit(reason: ExitReason) -> anything
+
 /// Sends a normal exit signal to a process: one trapping exits gets an
 /// `ExitMessage`, others ignore it.
 pub fn send_exit(to pid: Pid) -> Nil {
-  exit(pid, Normal)
+  send_exit_signal(pid, Normal)
 }
 
 /// Sends an abnormal exit signal to a process: one trapping exits gets an
 /// `ExitMessage`, others exit with `Abnormal(reason)`.
 pub fn send_abnormal_exit(pid: Pid, reason: String) -> Nil {
-  exit(pid, Abnormal(reason))
+  send_exit_signal(pid, Abnormal(reason))
 }
 
 @external(native, "../../gleam_native_ffi.c", "gleam_native_exit")
-fn exit(pid: Pid, reason: ExitReason) -> Nil
+fn send_exit_signal(pid: Pid, reason: ExitReason) -> Nil
 
 // --- Timers ------------------------------------------------------------------
 
