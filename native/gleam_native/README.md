@@ -14,6 +14,10 @@ pub fn main() {
 }
 ```
 
+- `gleam/native/process`: BEAM-style processes.
+- `gleam/native/tcp`: TCP sockets on the runtime's event loop: a process
+  waiting for one lets the others run.
+
 `gleam test` runs the tests natively, each in a process of its own;
-`gleam run -m bench/ping_pong` and `gleam run -m bench/spawn` time messages and
-spawning.
+`gleam run -m bench/ping_pong`, `bench/spawn` and `bench/tcp_echo` time
+messages, spawning and TCP round trips.

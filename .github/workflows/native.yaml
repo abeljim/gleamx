@@ -153,6 +153,10 @@ jobs:
         run: |
           gleam="$GITHUB_WORKSPACE/target/debug/gleam"
           GLEAM_NATIVE_LTO=1 GLEAM_RT_CHECK_LEAKS=1 "$gleam" test
+          # The poll() event loop of other systems, on Linux.
+          printf '#!/bin/sh\nexec clang -DGLEAM_RT_POLL "$@"\n' > "$RUNNER_TEMP/clang-poll"
+          chmod +x "$RUNNER_TEMP/clang-poll"
+          GLEAM_CLANG="$RUNNER_TEMP/clang-poll" GLEAM_RT_CHECK_LEAKS=1 "$gleam" test
 
       - name: Execution tests' expected output still matches the Erlang target
         run: |

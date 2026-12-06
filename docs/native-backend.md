@@ -889,8 +889,50 @@ cost is touching that memory for the first time.
 
 Later phases: one scheduler thread per core with work stealing (a process
 would take its heap along; mailboxes and run queues would need locks);
-an I/O event loop, since a blocking C call (reading stdin) stops every
-process; `gleam_otp`.
+actors and supervisors in `gleam_native`.
+
+### I/O
+
+`runtime/gleam_rt_io.c` lets processes wait for I/O without stopping the
+others, with libc only: epoll on Linux, `poll()` elsewhere (or with
+`-DGLEAM_RT_POLL`, which CI tests on Linux too), pthreads for a pool.
+`gleam_native`'s `gleam/native/tcp` is built on it.
+
+- `gleam_rt_wait_fd(fd, events, timeout)`: the running process waits for a
+  non-blocking descriptor to be readable or writable. A descriptor has at
+  most one process waiting to read and one to write. As in Go's netpoller,
+  epoll watches a descriptor from its first wait until it closes,
+  edge-triggered for both directions, and an edge that comes while nobody
+  waits is remembered, so the next wait returns at once: a wait costs no
+  system call (adding and removing the descriptor at each wait cost a
+  fifth of a TCP round trip). `poll()` builds its array from the directions
+  processes wait for, at each poll.
+- The scheduler polls without waiting every 61 schedules when processes
+  are runnable, and when none is, waits in the poller until a descriptor is
+  ready, a blocking call is done or the next timer is due. It reports a
+  deadlock only when no process waits for I/O either.
+- `gleam_rt_blocking(run, cleanup, data)` runs a C function on a pool thread
+  (16 at most, started as needed) while its process waits, for calls with
+  no non-blocking form: `getaddrinfo` (connecting to a host name), and later
+  files. Pool threads queue what they did and write a byte to a pipe the
+  poller watches. If the process exits first, `cleanup` frees `data`
+  instead.
+- Handles are descriptors owned by a process, closed when it exits (like
+  Erlang's ports), unless given to another (`gleam_rt_handle_give`). A
+  handle's id is the descriptor and a 30-bit generation, so it names
+  nothing once closed, even when the system reuses the descriptor's number;
+  closing one wakes the processes waiting for it, which find it closed.
+- `gleam/native/tcp`: `listen`, `accept`, `connect` (resolving names on the
+  pool), `send` (waiting for room as long as it takes), `receive` (the
+  bytes that came), `receive_exact`, `shutdown`, `close` and `give`, with
+  timeouts, and the errors `Closed`, `Timeout`, `ConnectionRefused`,
+  `AddressInUse`, `HostNotFound` and `Failed(reason)`. Sockets have
+  `TCP_NODELAY` and never raise SIGPIPE.
+
+Costs: `gleam_native`'s `dev/bench/tcp_echo`, 50 clients each sending 64
+bytes to an echo server and waiting for them back 2,000 times over the
+loopback interface, takes 1.86 s (most of it the system's TCP); the same
+program in Erlang with `gen_tcp` takes 2.4 to 2.8 s, on every core.
 
 ### Stack checks
 
@@ -1265,5 +1307,6 @@ leaves the expected output unchanged.
 4. DWARF debug info (done, see "Debug info"), cross-compilation (done, see
    "Cross-compilation"), wasm.
 5. Processes, BEAM-style (see "Processes"): per-process heaps, stack checks
-   and preemption, a scheduler on one thread, `gleam_native`'s processes
-   (done); then a scheduler per core, an I/O event loop, `gleam_otp`.
+   and preemption, a scheduler on one thread, `gleam_native`'s processes, an
+   I/O event loop and TCP (done, see "I/O"); then actors and supervisors, a
+   scheduler per core.

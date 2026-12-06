@@ -1,8 +1,8 @@
 //// Messages: two processes sending an Int back and forth.
 
-import gleam/native/process.{type Subject}
 import gleam/int
 import gleam/io
+import gleam/native/process.{type Subject}
 
 const rounds = 500_000
 

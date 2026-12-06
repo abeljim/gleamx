@@ -1,8 +1,8 @@
 //// Processes: spawning many short-lived ones, each sending a message back.
 
-import gleam/native/process.{type Subject}
 import gleam/int
 import gleam/io
+import gleam/native/process.{type Subject}
 
 const count = 200_000
 

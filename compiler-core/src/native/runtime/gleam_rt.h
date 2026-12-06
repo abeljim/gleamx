@@ -933,6 +933,43 @@ gleam_value gleam_rt_whereis(gleam_value name);
  * (owned). */
 int gleam_rt_catch_panic_closure(gleam_value closure, gleam_value *result);
 
+/* --- I/O (gleam_rt_io.c) --------------------------------------------------- */
+
+/* See "I/O" in docs/native-backend.md. Descriptors given to these must be
+ * non-blocking. */
+enum { GLEAM_RT_READABLE = 1, GLEAM_RT_WRITABLE = 2 };
+
+/* Waits up to `timeout` milliseconds (forever if negative) for `fd` to be
+ * ready for `events` (GLEAM_RT_READABLE, GLEAM_RT_WRITABLE or both), other
+ * processes running meanwhile. Returns 1 when it may be (try the call
+ * again: it can still find nothing to do), 0 on timeout, and -1 if another
+ * process already waits for `fd` for one of `events`. A handle's descriptor
+ * can be closed meanwhile: check the handle again. */
+int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout);
+
+/* Runs `run(data)` on a thread of the runtime's pool while the running
+ * process waits (other processes run meanwhile): for calls with no
+ * non-blocking form, such as getaddrinfo. `run` must not touch Gleam
+ * values. Returns 1 when it is done. If the process exits first (killed),
+ * this never returns, and `cleanup(data)` (unless NULL) is called once
+ * `run` is done, to free `data`. */
+int gleam_rt_blocking(void (*run)(void *data), void (*cleanup)(void *data), void *data);
+
+/* Handles: descriptors owned by a process, closed when it exits (unless
+ * given to another). A handle is an id that names its descriptor until it
+ * is closed (never a later descriptor with the same number). */
+/* Makes `fd` (open, non-blocking) a handle of the running process. */
+int64_t gleam_rt_handle_open(int fd);
+/* The descriptor of an open handle, or -1 if it is closed. */
+int gleam_rt_handle_fd(int64_t handle);
+/* Closes a handle: 0 if it was closed already. Processes waiting for its
+ * descriptor wake. */
+int gleam_rt_handle_close(int64_t handle);
+/* Gives a handle of the running process to the process `pid` (borrowed): 0
+ * if the handle is closed, not the running process's, or `pid` is not
+ * alive. */
+int gleam_rt_handle_give(int64_t handle, gleam_value pid);
+
 /* Runs `run` in a new process and waits for it to exit: returns 1 if it
  * returned, 0 if it panicked or was killed. For test runners: like eunit,
  * each test runs in a process of its own. */

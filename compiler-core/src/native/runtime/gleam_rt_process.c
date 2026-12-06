@@ -313,6 +313,11 @@ typedef struct gleam_process {
   /* The monitors of it: (reference, watcher) pairs, flattened. */
   id_list watchers;
   uint64_t name; /* its registered name (a reference's id), or 0 */
+  int wait_fd;       /* the descriptor it waits for (gleam_rt_wait_fd), or -1 */
+  uint32_t io_ready; /* whether it is ready */
+  uint32_t job_done; /* whether its blocking call (`job`) is done */
+  void *job;         /* its blocking call (gleam_rt_blocking), or NULL */
+  id_set handles;    /* the descriptors of its handles */
   struct gleam_process *next_runnable;
   struct gleam_process *previous_runnable;
 } gleam_process;
@@ -710,6 +715,7 @@ static void process_free(gleam_process *process) {
   heap_free_all(&process->own_heap);
   stack_release(process->stack, (int)process->deep);
   id_set_free(&process->links);
+  id_set_free(&process->handles);
   id_list_free(&process->monitors);
   id_list_free(&process->watchers);
   free(process);
@@ -751,21 +757,45 @@ static void switch_to(gleam_process *next) {
 GLEAM_NORETURN static void deadlock(void) {
   fflush(stdout);
   fputs("error: deadlock\n", stderr);
-  fputs("message: Every process is waiting for a message, and no timer is running.\n", stderr);
+  fputs("message: Every process is waiting for a message, with no timer running and no I/O\n"
+        "pending.\n",
+        stderr);
   exit(1);
 }
 
 static void timers_fire(void);
 
-/* Runs the next runnable process, firing timers and sleeping until one
- * fires when there is none. The current process has been made runnable,
- * waiting or exited: this returns when it is running again (never, if it
- * exited). */
+/* I/O, in gleam_rt_io.c (the same translation unit). */
+static int io_active(void);
+static void io_poll(int timeout);
+static void io_maybe_poll(void);
+static void io_forget(gleam_process *process);
+static void handles_close(gleam_process *process);
+
+/* The milliseconds until the next timer is due (rounded up), or -1 if
+ * there is none. */
+static int until_next_timer(void) {
+  if (timer_count == 0) {
+    return -1;
+  }
+  uint64_t now = now_nanoseconds();
+  if (timers[0].deadline <= now) {
+    return 0;
+  }
+  uint64_t wait = (timers[0].deadline - now + 999999u) / 1000000u;
+  return wait > INT32_MAX ? INT32_MAX : (int)wait;
+}
+
+/* Runs the next runnable process, firing timers and waiting for one to be
+ * due, a descriptor to be ready or a blocking call to be done when there is
+ * none. The current process has been made runnable, waiting or exited:
+ * this returns when it is running again (never, if it exited). */
 static void schedule(void) {
   for (;;) {
     if (timer_count != 0) {
       timers_fire();
     }
+    io_maybe_poll();
     gleam_process *next = run_queue_pop();
     if (next != NULL) {
       if (next != current) {
@@ -774,6 +804,10 @@ static void schedule(void) {
         next->state = PROCESS_RUNNING;
       }
       return;
+    }
+    if (io_active()) {
+      io_poll(until_next_timer());
+      continue;
     }
     if (timer_count == 0) {
       deadlock();
@@ -1297,6 +1331,8 @@ static int leaks_found;
 static void process_finish(gleam_process *process, gleam_value reason) {
   process->state = PROCESS_EXITED;
   process_table_remove(process);
+  io_forget(process);
+  handles_close(process);
   if (process->name != 0) {
     (void)unregister_id(process->name);
   }
@@ -1384,6 +1420,7 @@ gleam_value gleam_rt_spawn(gleam_value function, int link) {
   heap_init(&process->own_heap);
   process->heap = &process->own_heap;
   process->last = &process->messages;
+  process->wait_fd = -1;
   process->stack = stack_new();
   stack_prepare(process);
   process->entry = copy_value(process->heap, function);
@@ -1582,6 +1619,7 @@ static void processes_init(void) {
   main_process.heap = &main_heap;
   main_process.state = PROCESS_RUNNING;
   main_process.last = &main_process.messages;
+  main_process.wait_fd = -1;
   main_process.stack_limit = gleam_rt_stack_limit;
   main_process.stack_floor = gleam_rt_stack_limit;
   main_process.deep = 1;
