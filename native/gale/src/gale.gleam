@@ -31,6 +31,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/native/actor
+import gleam/native/file.{type FileError}
 import gleam/native/process.{type Selector, type Subject}
 import gleam/native/supervision
 import gleam/option.{type Option, None, Some}
@@ -64,6 +65,11 @@ pub type ResponseData {
   Bytes(BytesTree)
   /// Sent as it is made, in chunks (empty ones are skipped).
   Chunked(Yielder(BytesTree))
+  /// `length` bytes of an open file from `offset` (see `send_file`): with
+  /// `sendfile` over HTTP, without copying them, a chunk at a time over
+  /// HTTPS. gale closes the file once it is sent (or not, for a HEAD
+  /// request).
+  File(file: file.File, offset: Int, length: Int)
   /// The connection was a WebSocket, run by `websocket`: it closes.
   Websocket(WebsocketDone)
 }
@@ -174,6 +180,44 @@ fn read_chunks(
           read_chunks(connection, bit_array.append(got, bytes), body, max)
         Error(_) -> Error(MalformedBody)
       }
+  }
+}
+
+/// A body of the file at `path`: `limit` bytes of it from `offset` (to its
+/// end, with `None`, or with a limit past it). Its length is the response's
+/// `content-length`.
+///
+/// ```gleam
+/// case gale.send_file("priv/static/index.html", offset: 0, limit: None) {
+///   Ok(body) ->
+///     response.new(200)
+///     |> response.set_header("content-type", "text/html")
+///     |> response.set_body(body)
+///   Error(_) ->
+///     response.new(404)
+///     |> response.set_body(gale.Bytes(bytes_tree.new()))
+/// }
+/// ```
+pub fn send_file(
+  path: String,
+  offset offset: Int,
+  limit limit: Option(Int),
+) -> Result(ResponseData, FileError) {
+  use source <- result.try(file.open(path))
+  case file.info(source) {
+    Ok(info) -> {
+      let offset = int.clamp(offset, 0, info.size)
+      let left = info.size - offset
+      let length = case limit {
+        Some(limit) -> int.clamp(limit, 0, left)
+        None -> left
+      }
+      Ok(File(file: source, offset:, length:))
+    }
+    Error(error) -> {
+      file.close(source)
+      Error(error)
+    }
   }
 }
 
@@ -529,22 +573,37 @@ fn respond(
   case response.body {
     Websocket(_) -> Ok(False)
     Bytes(body) -> {
-      let headers = case
-        message.bodiless(response.status)
-        || list.key_find(headers, "content-length") != Error(Nil)
-      {
-        True -> headers
-        False -> [
-          #("content-length", int.to_string(bytes_tree.byte_size(body))),
-          ..headers
-        ]
-      }
+      let headers =
+        with_length(headers, response.status, bytes_tree.byte_size(body))
       let head = message.response_head(response.status, headers)
       let bytes = case no_body {
         True -> head
         False -> bytes_tree.append_tree(head, body)
       }
       gust.send(connection, bytes) |> result.replace(keep_alive)
+    }
+    File(file: source, offset:, length:) -> {
+      let headers = with_length(headers, response.status, length)
+      let head = message.response_head(response.status, headers)
+      let sent = case no_body {
+        True -> gust.send(connection, head)
+        // Small files are read and sent with the head, in one go.
+        False if length <= small_file_bytes ->
+          case file.read(source, at: offset, bytes: length) {
+            Ok(bytes) ->
+              case bit_array.byte_size(bytes) == length {
+                True -> gust.send(connection, bytes_tree.append(head, bytes))
+                False -> Error(transport.Failed("the file got shorter"))
+              }
+            Error(_) -> Error(transport.Failed("the file could not be read"))
+          }
+        False -> {
+          use _ <- result.try(gust.send(connection, head))
+          gust.send_file(connection, source, at: offset, bytes: length)
+        }
+      }
+      file.close(source)
+      sent |> result.replace(keep_alive)
     }
     // HTTP/1.0 has no chunks: the body ends when the connection closes.
     Chunked(chunks) if minor_version == 0 -> {
@@ -583,6 +642,26 @@ fn respond(
         }
       }
     }
+  }
+}
+
+/// The longest files read and sent with their response's head (longer ones
+/// are sent with `sendfile` over HTTP).
+const small_file_bytes = 65_536
+
+/// The headers of a response whose body is `length` bytes long: with its
+/// content-length, unless they have one or it has no body.
+fn with_length(
+  headers: List(#(String, String)),
+  status: Int,
+  length: Int,
+) -> List(#(String, String)) {
+  case
+    message.bodiless(status)
+    || list.key_find(headers, "content-length") != Error(Nil)
+  {
+    True -> headers
+    False -> [#("content-length", int.to_string(length)), ..headers]
   }
 }
 

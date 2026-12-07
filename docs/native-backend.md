@@ -1011,10 +1011,10 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   too. A deadlock is reported only when no process waits for I/O either.
 - `gleam_rt_blocking(run, cleanup, data)` runs a C function on a pool thread
   (16 at most, started as needed) while its process waits, for calls with
-  no non-blocking form: `getaddrinfo` (connecting to a host name), and later
-  files. Pool threads queue what they did and write a byte to a pipe the
-  poller watches. If the process exits first, `cleanup` frees `data`
-  instead.
+  no non-blocking form: `getaddrinfo` (connecting to a host name), and
+  files (see below). Pool threads queue what they did and write a byte to
+  a pipe the poller watches. If the process exits first, `cleanup` frees
+  `data` instead.
 - Handles are descriptors owned by a process, closed when it exits (like
   Erlang's ports), unless given to another (`gleam_rt_handle_give`). A
   handle's id is the descriptor and a 30-bit generation, so it names
@@ -1024,7 +1024,18 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   the descriptor from the handle: closing shuts the socket down at once,
   but closes the descriptor only once every scheduler running a process has
   switched since (processes get a handle's descriptor again after waiting),
-  so its number is not reused meanwhile.
+  so its number is not reused meanwhile. The closes waiting are a ring in
+  the order they were made, so a scheduler switching closes the ones due
+  from its front, a batch at a time, without holding a lock while it
+  calls `close`.
+- `io_lock` guards the descriptors' state, but finding a handle's
+  descriptor (`gleam_rt_handle_fd`, before each send or receive) takes no
+  lock: the descriptors' table grows a page at a time and never moves, and
+  a handle's generation and owner are written atomically. A handle closing
+  meanwhile can be found open, which is safe for the same reason as above.
+  With 32 schedulers serving small files, the lock taken at each send and
+  the closes' list scanned under it had held gale to 93,000 requests a
+  second; it serves 230,000 since.
 - `gleam_rt_notify_fd(fd, tag)`: instead of waiting, the running process
   asks for a message (with a subject's tag and `Nil`) once a descriptor is
   readable, to wait for it and for other messages at once with a selector,
@@ -1039,12 +1050,36 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   descriptor, so a process using the data it got before the close is done
   with it by then. gust's TLS sessions are such data.
 - `gleam/native/tcp`: `listen`, `accept`, `connect` (resolving names on the
-  pool), `send` (waiting for room as long as it takes), `receive` (the
-  bytes that came), `receive_exact`, `shutdown`, `close`, `give`,
-  `peer_address`, and `notify_readable` and `notify_acceptable` (on
-  `gleam_rt_notify_fd`), with timeouts, and the errors `Closed`, `Timeout`,
-  `ConnectionRefused`, `AddressInUse`, `HostNotFound` and
+  pool), `send` (waiting for room as long as it takes), `send_file`,
+  `receive` (the bytes that came), `receive_exact`, `shutdown`, `close`,
+  `give`, `peer_address`, and `notify_readable` and `notify_acceptable`
+  (on `gleam_rt_notify_fd`), with timeouts, and the errors `Closed`,
+  `Timeout`, `ConnectionRefused`, `AddressInUse`, `HostNotFound` and
   `Failed(reason)`. Sockets have `TCP_NODELAY` and never raise SIGPIPE.
+- `gleam/native/file`: `open` (to read), `info` and `path_info` (size,
+  kind, modification time), `read` (at an offset), `close`, `give`,
+  `read_file`, `write_file` and `delete`, with the errors `NotFound`,
+  `PermissionDenied`, `IsDirectory`, `Closed` and `Failed(reason)`. An open
+  file is a handle, closed when its process exits. Regular files cannot be
+  waited for (epoll refuses them: they are always "ready", though reading
+  them can wait for the disk), so the calls that can block run on the
+  pool. On Linux, opens and reads are first tried at once in ways that fail
+  instead of waiting: `openat2` with `RESOLVE_CACHED` (Linux 5.12) opens
+  only if every directory of the path is in the kernel's caches, and
+  `preadv2` with `RWF_NOWAIT` reads only what is in the page cache. They go
+  to the pool only for what is not; serving the same small file over and
+  over, the pool is never used. Reads on the pool use a `dup` of the
+  descriptor, as the process can be killed, and its handle closed, while
+  the pool reads.
+- `tcp.send_file(socket, file, offset, count)` sends a file's bytes with
+  `sendfile(2)` on Linux, from the page cache to the socket without copying
+  them (elsewhere, and for files `sendfile` cannot send, with `pread` and
+  `send`). `sendfile` has no `MSG_NOSIGNAL`: SIGPIPE is blocked on the
+  thread for each call, and a SIGPIPE it raised taken back with
+  `sigtimedwait` (it can raise it and still return the bytes it sent
+  before). Pages not in the cache are read by the scheduler's thread,
+  which then waits for the disk without letting other processes run on
+  it.
 
 Costs: `gleam_native`'s `dev/bench/tcp_echo`, 50 clients each sending 64
 bytes to an echo server and waiting for them back 2,000 times over the
@@ -1083,14 +1118,22 @@ Erlang/OTP:
   `Expect: 100-continue`), which tells the connection's loop where the next
   request starts with a message to itself; a body not read is skipped (or
   the connection closed, when it is long). Responses are bytes, or chunks
-  from a `Yielder`. `websocket` runs a WebSocket in the connection's
-  process until it closes; frames are unmasked in C, and the handshake's
-  SHA-1 is libcrypto's.
+  from a `Yielder`, or a file's (`send_file`, like mist's: a range of it,
+  with its length as `content-length`), sent with `tcp.send_file` over
+  HTTP (read and encrypted 64 KiB at a time over HTTPS). Files of 64 KiB or
+  less are read and sent with the response's head in one `send` instead:
+  a request then costs one `send` instead of a `send`, a `sendfile` and the
+  signal mask's calls around it. `websocket` runs a WebSocket in the
+  connection's process until it closes; frames are unmasked in C, and the
+  handshake's SHA-1 is libcrypto's.
 
-Costs: `gale`'s `dev/bench/hello` answers 356,000 requests a second to
+Costs: `gale`'s `dev/bench/hello` answers 390,000 requests a second to
 `wrk -t8 -c256` (204,000 with 32 connections) over the loopback interface
 of a 32-core machine, which also runs wrk; mist on Erlang/OTP 28, the same
-way, answers 252,000 (180,000).
+way, answers 252,000 (180,000). Serving files (`dev/bench/files`, with
+mist's `send_file` for mist): a 1 KiB file 230,000 times a second (mist
+20,500), a 64 KiB one 128,000 times (mist 20,000), and a 1 MiB one 13,400
+times with 64 connections (mist 14,000, both copying 13 GB a second).
 
 ### Stack checks
 
@@ -1496,5 +1539,5 @@ leaves the expected output unchanged.
    supervisors"), a scheduler per core (done, see "Schedulers").
 6. Servers (see "Servers"): TCP and TLS servers (`gust`), an HTTP/1.1
    server with WebSockets (`gale`), and linking libraries (done, see
-   "Linking libraries"). Next: files on the event loop (and serving them
-   with `sendfile`), idle connection timeouts, HTTP/2.
+   "Linking libraries"), files (done, see "I/O"; served with `sendfile`).
+   Next: idle connection timeouts, HTTP/2.

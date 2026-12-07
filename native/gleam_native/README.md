@@ -19,6 +19,9 @@ pub fn main() {
 - `gleam/native/tcp`: TCP sockets on the runtime's event loop: a process
   waiting for one lets the others run, or asks for a message when one is
   readable (`notify_readable`), to wait for it and other messages at once.
+- `gleam/native/file`: files, read without stopping other processes (calls
+  that can wait for the disk run on the runtime's threads), and sent on
+  sockets with `tcp.send_file` (`sendfile` on Linux).
 - `gleam/native/actor`: processes holding a state, handling messages one at
   a time.
 - `gleam/native/supervisor`, `gleam/native/factory_supervisor` and

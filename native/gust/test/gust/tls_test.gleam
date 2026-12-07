@@ -1,6 +1,7 @@
 import gleam/bit_array
 import gleam/int
 import gleam/list
+import gleam/native/file
 import gleam/native/process
 import gleam/native/tcp
 import gleam/string
@@ -277,4 +278,37 @@ fn receive_notified(
       receive_notified(socket, readable, got)
     }
   }
+}
+
+pub fn send_file_test() {
+  let path = "build/tls_send_file_test"
+  let bytes =
+    int.range(from: 0, to: 700_000, with: [], run: fn(bytes, i) {
+      [<<{ i % 253 }>>, ..bytes]
+    })
+    |> list.reverse
+    |> bit_array.concat
+  let assert Ok(Nil) = file.write_file(path, bytes)
+  let port =
+    serve(server_context([]), fn(socket) {
+      let assert Ok(source) = file.open(path)
+      let assert Ok(Nil) = tls.send_file(socket, source, at: 0, bytes: 700_000)
+      let assert Ok(Nil) = tls.send_file(socket, source, at: 99, bytes: 10)
+      let assert Error(tls.Failed(_)) =
+        tls.send_file(socket, source, at: 699_999, bytes: 2)
+      file.close(source)
+      // Until the client is done.
+      let _ = tls.receive(socket, 5000)
+      Nil
+    })
+  let assert Ok(socket) = connect(port, client_context([]), "localhost")
+  let received = receive_bytes(socket, 700_011, <<>>)
+  let assert Ok(whole) = bit_array.slice(received, 0, 700_000)
+  assert whole == bytes
+  let assert Ok(part) = bit_array.slice(received, 700_000, 11)
+  let assert Ok(expected) = bit_array.slice(bytes, 99, 10)
+  let assert Ok(last) = bit_array.slice(bytes, 699_999, 1)
+  assert part == bit_array.append(expected, last)
+  tls.close(socket)
+  let assert Ok(Nil) = file.delete(path)
 }

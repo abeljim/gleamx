@@ -27,7 +27,7 @@ pub fn main() {
 
 - `gust`: servers (`new`, `bind`, `with_tls`, `with_protocols` for ALPN,
   `with_close`, `start`, `supervised`) and their connections (`send`,
-  `receive`, `subject`, `get_client_info`, `protocol`).
+  `send_file`, `receive`, `subject`, `get_client_info`, `protocol`).
 - `gust/tls`: TLS sockets over `gleam/native/tcp` ones, as a server or a
   client (verifying servers with the system's authorities or a file's).
 - `gust/transport`: TCP or TLS sockets, used the same way.

@@ -34,15 +34,17 @@ pub fn main() {
 - Requests: keep-alive and pipelining, bodies with `Content-Length` or
   chunked (read with `read_body`; a body not read is skipped), `Expect:
   100-continue`, `HEAD`.
-- Responses: `Bytes`, or `Chunked` from a `Yielder` (sent as they are
-  made).
+- Responses: `Bytes`, `Chunked` from a `Yielder` (sent as they are
+  made), or a file's bytes (`send_file(path, offset:, limit:)`, like
+  mist's), sent with `sendfile` over HTTP.
 - WebSockets: `websocket(request:, on_init:, handler:, on_close:)` runs one
   in the connection's process, with text, binary and custom messages
   (selected with the selector `on_init` gives), fragments, pings and
   close codes.
 - TLS: `with_tls(certificates:, key:)`, through gust (OpenSSL).
 
-Not yet: serving files (`sendfile`), idle connection timeouts, HTTP/2.
+Not yet: idle connection timeouts, HTTP/2.
 
 `gleam run -m bench/hello` serves "Hello, World!" on port 4000, for HTTP
-benchmarks such as `wrk -t8 -c256 http://127.0.0.1:4000/`.
+benchmarks such as `wrk -t8 -c256 http://127.0.0.1:4000/`; `bench/files`
+serves files (`/small`, 1 KiB, and `/large`, 1 MiB) the same way.

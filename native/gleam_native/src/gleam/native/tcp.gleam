@@ -6,6 +6,7 @@
 //// Any process can use a socket, but only one at a time can wait to receive
 //// from it (and one to send).
 
+import gleam/native/file.{type File}
 import gleam/native/process.{type Pid, type Subject}
 import gleam/result
 
@@ -83,6 +84,21 @@ pub fn connect(
 /// Sends bytes, waiting for room as long as it takes.
 pub fn send(on socket: Socket, bytes data: BitArray) -> Result(Nil, TcpError) {
   tcp_send(socket.handle, data)
+}
+
+/// Sends `count` bytes of a file from `offset`, waiting for room as long as
+/// it takes: on Linux, with `sendfile`, from the system's page cache to the
+/// socket without copying them. An error if the file has fewer bytes.
+///
+/// The file's bytes that are not in the page cache are read from the disk
+/// without letting other processes run on the scheduler meanwhile.
+pub fn send_file(
+  on socket: Socket,
+  file source: File,
+  at offset: Int,
+  bytes count: Int,
+) -> Result(Nil, TcpError) {
+  tcp_send_file(socket.handle, file.file_handle(source), offset, count)
 }
 
 /// Waits up to `timeout` milliseconds for bytes, and returns those that
@@ -185,6 +201,14 @@ fn tcp_connect(host: String, port: Int, timeout: Int) -> Result(Int, TcpError)
 
 @external(native, "../../gleam_native_tcp.c", "gleam_native_tcp_send")
 fn tcp_send(handle: Int, data: BitArray) -> Result(Nil, TcpError)
+
+@external(native, "../../gleam_native_tcp.c", "gleam_native_tcp_send_file")
+fn tcp_send_file(
+  handle: Int,
+  file: Int,
+  offset: Int,
+  count: Int,
+) -> Result(Nil, TcpError)
 
 @external(native, "../../gleam_native_tcp.c", "gleam_native_tcp_receive")
 fn tcp_receive(handle: Int, timeout: Int) -> Result(BitArray, TcpError)

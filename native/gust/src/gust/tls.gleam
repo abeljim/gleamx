@@ -6,6 +6,9 @@
 //// with it, and is given with it (`give`). Any process can use it, but
 //// only one at a time can wait to receive from it (and one to send).
 
+import gleam/bit_array
+import gleam/int
+import gleam/native/file.{type File}
 import gleam/native/process.{type Pid, type Subject}
 import gleam/native/tcp
 import gleam/result
@@ -108,6 +111,47 @@ pub fn connect(
 /// Sends bytes, waiting for room as long as it takes.
 pub fn send(on socket: Socket, bytes data: BitArray) -> Result(Nil, TlsError) {
   tls_send(socket.handle, data)
+}
+
+/// Sends `count` bytes of a file from `offset`, read and encrypted a chunk
+/// at a time, waiting for room as long as it takes. An error if the file
+/// has fewer bytes.
+pub fn send_file(
+  on socket: Socket,
+  file source: File,
+  at offset: Int,
+  bytes count: Int,
+) -> Result(Nil, TlsError) {
+  case count {
+    0 -> Ok(Nil)
+    _ if count < 0 || offset < 0 ->
+      Error(Failed("a negative offset or number of bytes"))
+    _ -> {
+      use chunk <- result.try(
+        file.read(source, at: offset, bytes: int.min(count, file_chunk_bytes))
+        |> result.map_error(from_file),
+      )
+      case bit_array.byte_size(chunk) {
+        0 -> Error(Failed("the file is shorter than the bytes to send"))
+        size -> {
+          use _ <- result.try(send(socket, chunk))
+          send_file(socket, source, offset + size, count - size)
+        }
+      }
+    }
+  }
+}
+
+const file_chunk_bytes = 65_536
+
+fn from_file(error: file.FileError) -> TlsError {
+  case error {
+    file.Closed -> Failed("the file is closed")
+    file.NotFound -> Failed("not found")
+    file.PermissionDenied -> Failed("permission denied")
+    file.IsDirectory -> Failed("is a directory")
+    file.Failed(reason:) -> Failed(reason:)
+  }
 }
 
 /// Waits up to `timeout` milliseconds for bytes, and returns those that

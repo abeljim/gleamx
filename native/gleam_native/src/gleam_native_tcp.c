@@ -17,9 +17,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(__linux__)
+#include <pthread.h>
+#include <sys/sendfile.h>
+#endif
 
 #if defined(MSG_NOSIGNAL)
 #define SEND_FLAGS MSG_NOSIGNAL
@@ -377,6 +383,114 @@ gleam_value gleam_native_tcp_send(gleam_value socket, gleam_value bits) {
     }
   }
   free(copy);
+  return result != 0 ? result : gleam_ok(GLEAM_NIL);
+}
+
+/* --- Sending files ------------------------------------------------------------ */
+
+#define FILE_CHUNK_BYTES ((size_t)64 * 1024)
+
+/* Sends up to `count` bytes of the file `in` at `*offset` to the socket
+ * `fd`, advancing `*offset`: what send() would return. */
+static ssize_t send_file_chunk(int fd, int in, int64_t *offset, size_t count, uint8_t **buffer) {
+#if defined(__linux__)
+  /* sendfile has no MSG_NOSIGNAL: SIGPIPE, if a peer gone raises it, is
+   * blocked on this thread for the call, and taken back. The process can
+   * be on another thread after waiting, so it is blocked call by call. */
+  sigset_t pipe_signal, old;
+  sigemptyset(&pipe_signal);
+  sigaddset(&pipe_signal, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &pipe_signal, &old);
+  off_t position = (off_t)*offset;
+  ssize_t n = sendfile(fd, in, &position, count);
+  int error = errno;
+  /* It can raise SIGPIPE and still return the bytes it sent first. */
+  int short_send = n < 0 ? error == EPIPE : (size_t)n < count;
+  if (short_send && !sigismember(&old, SIGPIPE)) {
+    struct timespec zero = {0, 0};
+    while (sigtimedwait(&pipe_signal, NULL, &zero) < 0 && errno == EINTR) {
+    }
+  }
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  if (n > 0) {
+    *offset = (int64_t)position;
+  }
+  if (n >= 0 || (error != EINVAL && error != ENOSYS && error != EOPNOTSUPP)) {
+    errno = error;
+    return n;
+  }
+  /* A file sendfile cannot send (some special files): copied. */
+#endif
+  if (*buffer == NULL) {
+    *buffer = (uint8_t *)malloc(FILE_CHUNK_BYTES);
+    if (*buffer == NULL) {
+      abort();
+    }
+  }
+  size_t size = count < FILE_CHUNK_BYTES ? count : FILE_CHUNK_BYTES;
+  ssize_t got = pread(in, *buffer, size, (off_t)*offset);
+  if (got <= 0) {
+    if (got < 0 && errno == EAGAIN) {
+      errno = EIO;
+    }
+    return got;
+  }
+  ssize_t sent = send(fd, *buffer, (size_t)got, SEND_FLAGS);
+  if (sent > 0) {
+    *offset += sent;
+  }
+  return sent;
+}
+
+/* send_file(socket, file, offset, count): Result(Nil, TcpError). Sends
+ * `count` bytes of the file (a handle of gleam/native/file) from `offset`,
+ * with sendfile(2) on Linux: from the page cache to the socket without
+ * copying them. Pages not in the cache are read by this thread, which then
+ * waits for the disk. */
+gleam_value gleam_native_tcp_send_file(gleam_value socket, gleam_value file, gleam_value offset,
+                                       gleam_value count) {
+  int64_t handle = gleam_int_value(socket);
+  int64_t file_handle = gleam_int_value(file);
+  int64_t at = gleam_int_value(offset);
+  int64_t left = gleam_int_value(count);
+  if (at < 0 || left < 0) {
+    return gleam_error(failed("a negative offset or number of bytes"));
+  }
+  uint8_t *buffer = NULL;
+  gleam_value result = 0;
+  while (left > 0) {
+    int fd = gleam_rt_handle_fd(handle);
+    if (fd < 0) {
+      result = gleam_error(TCP_CLOSED);
+      break;
+    }
+    int in = gleam_rt_handle_fd(file_handle);
+    if (in < 0) {
+      result = gleam_error(failed("the file is closed"));
+      break;
+    }
+    size_t chunk = left < ((int64_t)1 << 30) ? (size_t)left : (size_t)1 << 30;
+    int64_t before = at;
+    ssize_t n = send_file_chunk(fd, in, &at, chunk, &buffer);
+    if (n > 0) {
+      left -= at - before;
+      continue;
+    }
+    if (n == 0) {
+      result = gleam_error(failed("the file is shorter than the bytes to send"));
+      break;
+    }
+    if (!would_block(errno)) {
+      result = error_of(errno);
+      break;
+    }
+    gleam_value error = wait_for(handle, GLEAM_RT_WRITABLE, 0);
+    if (error != 0) {
+      result = error;
+      break;
+    }
+  }
+  free(buffer);
   return result != 0 ? result : gleam_ok(GLEAM_NIL);
 }
 

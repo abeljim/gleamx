@@ -1,5 +1,6 @@
 //// Sockets that are TCP or TLS ones, used the same way.
 
+import gleam/native/file.{type File}
 import gleam/native/process.{type Pid, type Subject}
 import gleam/native/tcp
 import gleam/result
@@ -25,6 +26,22 @@ pub fn send(on socket: Socket, bytes data: BitArray) -> Result(Nil, SocketError)
   case socket {
     Tcp(socket) -> tcp.send(socket, data) |> result.map_error(from_tcp)
     Tls(socket) -> tls.send(socket, data) |> result.map_error(from_tls)
+  }
+}
+
+/// Sends `count` bytes of a file from `offset`, waiting for room as long as
+/// it takes: see `tcp.send_file` and `tls.send_file`.
+pub fn send_file(
+  on socket: Socket,
+  file source: File,
+  at offset: Int,
+  bytes count: Int,
+) -> Result(Nil, SocketError) {
+  case socket {
+    Tcp(socket) ->
+      tcp.send_file(socket, source, offset, count) |> result.map_error(from_tcp)
+    Tls(socket) ->
+      tls.send_file(socket, source, offset, count) |> result.map_error(from_tls)
   }
 }
 

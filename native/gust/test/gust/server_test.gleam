@@ -2,6 +2,7 @@ import gleam/bit_array
 import gleam/bytes_tree
 import gleam/int
 import gleam/list
+import gleam/native/file
 import gleam/native/process.{type Subject}
 import gleam/native/tcp
 import gleam/option.{None, Some}
@@ -292,4 +293,35 @@ pub fn tls_files_test() {
     gust.new(fn(_) { #(Nil, None) }, fn(state, _, _) { gust.continue(state) })
     |> gust.with_tls(certificates: "missing.pem", key: "missing.key")
     |> gust.start(on: 0)
+}
+
+/// A connection sends a file when asked for it.
+pub fn send_file_test() {
+  let path = "build/server_send_file_test"
+  let bytes =
+    int.range(from: 0, to: 300_000, with: [], run: fn(bytes, i) {
+      [<<{ i % 249 }>>, ..bytes]
+    })
+    |> list.reverse
+    |> bit_array.concat
+  let assert Ok(Nil) = file.write_file(path, bytes)
+  let assert Ok(started) =
+    gust.new(fn(_) { #(Nil, None) }, fn(state, message, connection) {
+      let assert gust.Packet(<<offset:32, count:32>>) = message
+      let assert Ok(source) = file.open(path)
+      let assert Ok(Nil) =
+        gust.send_file(connection, source, at: offset, bytes: count)
+      file.close(source)
+      gust.continue(state)
+    })
+    |> gust.bind("127.0.0.1")
+    |> gust.start(on: 0)
+  let socket = connect(started.data)
+  let assert Ok(Nil) = tcp.send(socket, <<0:32, 300_000:32>>)
+  assert receive_bytes(socket, 300_000) == bytes
+  let assert Ok(Nil) = tcp.send(socket, <<1234:32, 5:32>>)
+  let assert Ok(expected) = bit_array.slice(bytes, 1234, 5)
+  assert receive_bytes(socket, 5) == expected
+  tcp.close(socket)
+  let assert Ok(Nil) = file.delete(path)
 }

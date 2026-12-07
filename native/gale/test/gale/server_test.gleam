@@ -7,7 +7,9 @@ import gleam/http/request.{type Request}
 import gleam/http/response
 import gleam/int
 import gleam/list
+import gleam/native/file
 import gleam/native/process
+import gleam/option.{None, Some}
 import gleam/string
 import gleam/yielder
 
@@ -373,4 +375,96 @@ pub fn many_clients_test() {
   list.each(list.repeat(Nil, 50), fn(_) {
     let assert Ok(Nil) = process.receive(parent, 10_000)
   })
+}
+
+/// Serves the file at "build/" + the request's path, with the range of the
+/// query "offset,limit" (from 0, to its end by default).
+fn file_server(request: Request(gale.Connection)) {
+  let #(offset, limit) = case request.query {
+    Some(query) -> {
+      let assert [offset, limit] = string.split(query, ",")
+      let assert Ok(offset) = int.parse(offset)
+      #(offset, int.parse(limit) |> option.from_result)
+    }
+    None -> #(0, None)
+  }
+  case gale.send_file("build" <> request.path, offset:, limit:) {
+    Ok(body) ->
+      response.new(200)
+      |> response.set_header("content-type", "application/octet-stream")
+      |> response.set_body(body)
+    Error(file.NotFound) -> text(404, "not found")
+    Error(file.IsDirectory) -> text(403, "a directory")
+    Error(_) -> text(500, "error")
+  }
+}
+
+/// `size` bytes, not all the same.
+fn content(size: Int) -> BitArray {
+  int.range(from: 0, to: size, with: [], run: fn(bytes, i) {
+    [<<{ i % 241 }>>, ..bytes]
+  })
+  |> list.reverse
+  |> bit_array.concat
+}
+
+pub fn send_file_test() {
+  let bytes = content(1_000_000)
+  let assert Ok(Nil) = file.write_file("build/gale_send_file_test", bytes)
+  let port = serve(file_server)
+  let socket = client.connect(port)
+  // Whole, then parts, on one connection.
+  let response = client.get(socket, "/gale_send_file_test")
+  assert response.status == 200
+  assert list.key_find(response.headers, "content-length") == Ok("1000000")
+  assert response.body == bytes
+  let response = client.get(socket, "/gale_send_file_test?1000,10")
+  let assert Ok(expected) = bit_array.slice(bytes, 1000, 10)
+  assert response.body == expected
+  let response = client.get(socket, "/gale_send_file_test?999990,")
+  let assert Ok(expected) = bit_array.slice(bytes, 999_990, 10)
+  assert response.body == expected
+  // Past the end: nothing.
+  let response = client.get(socket, "/gale_send_file_test?2000000,5")
+  assert response.status == 200
+  assert response.body == <<>>
+  let response = client.get(socket, "/no_such_file")
+  assert response.status == 404
+  let response = client.get(socket, "/")
+  assert response.status == 403
+  // HEAD: the length, no body.
+  let response =
+    client.request(
+      socket,
+      "HEAD /gale_send_file_test HTTP/1.1\r\nhost: localhost\r\n\r\n",
+    )
+  assert list.key_find(response.headers, "content-length") == Ok("1000000")
+  let response = client.get(socket, "/gale_send_file_test?5,3")
+  let assert Ok(expected) = bit_array.slice(bytes, 5, 3)
+  assert response.body == expected
+  client.close(socket)
+  let assert Ok(Nil) = file.delete("build/gale_send_file_test")
+}
+
+pub fn send_file_https_test() {
+  let bytes = content(500_000)
+  let assert Ok(Nil) = file.write_file("build/gale_send_file_https_test", bytes)
+  let assert Ok(started) =
+    gale.new(file_server)
+    |> gale.bind("127.0.0.1")
+    |> gale.port(0)
+    |> gale.with_tls(
+      certificates: "test/certificates/server.pem",
+      key: "test/certificates/server.key",
+    )
+    |> gale.after_start(fn(_, _, _) { Nil })
+    |> gale.start
+  let socket = client.connect_tls(started.data.port)
+  let response = client.get(socket, "/gale_send_file_https_test")
+  assert response.body == bytes
+  let response = client.get(socket, "/gale_send_file_https_test?70000,70000")
+  let assert Ok(expected) = bit_array.slice(bytes, 70_000, 70_000)
+  assert response.body == expected
+  client.close(socket)
+  let assert Ok(Nil) = file.delete("build/gale_send_file_https_test")
 }

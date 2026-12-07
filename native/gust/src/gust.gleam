@@ -25,6 +25,7 @@
 
 import gleam/bytes_tree.{type BytesTree}
 import gleam/native/actor
+import gleam/native/file.{type File}
 import gleam/native/process.{
   type ExitMessage, type Pid, type Selector, type Subject,
 }
@@ -245,6 +246,17 @@ pub fn send(
   bytes: BytesTree,
 ) -> Result(Nil, SocketError) {
   transport.send(connection.socket, bytes_tree.to_bit_array(bytes))
+}
+
+/// Sends `count` bytes of a file from `offset`: with `sendfile` over TCP
+/// (see `tcp.send_file`), read and encrypted a chunk at a time over TLS.
+pub fn send_file(
+  connection: Connection(user_message),
+  file source: File,
+  at offset: Int,
+  bytes count: Int,
+) -> Result(Nil, SocketError) {
+  transport.send_file(connection.socket, source, offset, count)
 }
 
 /// Waits up to `timeout` milliseconds for bytes, and returns those that
