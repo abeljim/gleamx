@@ -1028,14 +1028,22 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   the order they were made, so a scheduler switching closes the ones due
   from its front, a batch at a time, without holding a lock while it
   calls `close`.
-- `io_lock` guards the descriptors' state, but finding a handle's
-  descriptor (`gleam_rt_handle_fd`, before each send or receive) takes no
-  lock: the descriptors' table grows a page at a time and never moves, and
+- Each descriptor has its own lock, for its waiters, readiness, owner and
+  data: processes using different descriptors never wait for each other.
+  It is taken before a process's lock (a process's handles are under its
+  lock), never with another descriptor's. Finding a handle's descriptor
+  (`gleam_rt_handle_fd`, before each send or receive) takes no lock at
+  all: the descriptors' table grows a page at a time and never moves, and
   a handle's generation and owner are written atomically. A handle closing
   meanwhile can be found open, which is safe for the same reason as above.
-  With 32 schedulers serving small files, the lock taken at each send and
-  the closes' list scanned under it had held gale to 93,000 requests a
-  second; it serves 230,000 since.
+  With the `poll()` event loop, the poller marks that it waits before
+  reading what to watch, and a process starting to wait marks what it
+  waits for before reading whether the poller waits, so one of them sees
+  the other (the poller is woken). A process exiting closes its handles
+  once it is out of the process table, so no other process changes its
+  set of handles meanwhile. With 32 schedulers serving 1 KiB files, the one
+  lock all descriptors had, and the closes' list scanned under it, held
+  gale to 93,000 requests a second; it serves 294,000 since.
 - `gleam_rt_notify_fd(fd, tag)`: instead of waiting, the running process
   asks for a message (with a subject's tag and `Nil`) once a descriptor is
   readable, to wait for it and for other messages at once with a selector,
@@ -1077,9 +1085,11 @@ others, with libc only: epoll on Linux, `poll()` elsewhere (or with
   `send`). `sendfile` has no `MSG_NOSIGNAL`: SIGPIPE is blocked on the
   thread for each call, and a SIGPIPE it raised taken back with
   `sigtimedwait` (it can raise it and still return the bytes it sent
-  before). Pages not in the cache are read by the scheduler's thread,
-  which then waits for the disk without letting other processes run on
-  it.
+  before). It sends 4 MiB at a time, each asked first with `cachestat(2)`
+  (Linux 6.5; it does not wait) whether its pages are all in the page
+  cache: if they are, it is sent at once; if not (or it cannot tell), it
+  is sent by a thread of the pool, with `dup`s of the descriptors, so that
+  the scheduler does not wait for the disk.
 
 Costs: `gleam_native`'s `dev/bench/tcp_echo`, 50 clients each sending 64
 bytes to an echo server and waiting for them back 2,000 times over the
@@ -1119,7 +1129,12 @@ Erlang/OTP:
   request starts with a message to itself; a body not read is skipped (or
   the connection closed, when it is long). Responses are bytes, or chunks
   from a `Yielder`, or a file's (`send_file`, like mist's: a range of it,
-  with its length as `content-length`), sent with `tcp.send_file` over
+  with its length as `content-length`; or `serve_file`, which answers a
+  request with a file as a static file server does: its `content-type`
+  from its extension, `last-modified` and an `etag` of its size and
+  modification time, 304 for `if-none-match` and `if-modified-since`, a
+  single `range` with 206 or 416, honouring `if-range`), sent with
+  `tcp.send_file` over
   HTTP (read and encrypted 64 KiB at a time over HTTPS). Files of 64 KiB or
   less are read and sent with the response's head in one `send` instead:
   a request then costs one `send` instead of a `send`, a `sendfile` and the
@@ -1131,9 +1146,10 @@ Costs: `gale`'s `dev/bench/hello` answers 390,000 requests a second to
 `wrk -t8 -c256` (204,000 with 32 connections) over the loopback interface
 of a 32-core machine, which also runs wrk; mist on Erlang/OTP 28, the same
 way, answers 252,000 (180,000). Serving files (`dev/bench/files`, with
-mist's `send_file` for mist): a 1 KiB file 230,000 times a second (mist
-20,500), a 64 KiB one 128,000 times (mist 20,000), and a 1 MiB one 13,400
-times with 64 connections (mist 14,000, both copying 13 GB a second).
+`serve_file`; with mist's `send_file` for mist): a 1 KiB file 318,000 times
+a second (mist 20,500), a 64 KiB one 124,000 times (mist 20,000), and a 1
+MiB one about as often as mist, 13,000 times with 64 connections (both
+copying about 13 GB a second, from one run to the next within 10%).
 
 ### Stack checks
 

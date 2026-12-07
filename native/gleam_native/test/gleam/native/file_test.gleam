@@ -216,3 +216,31 @@ fn send_until_error(
     error, _ -> error
   }
 }
+
+@external(native, "../../gleam_native_test_ffi.c", "gleam_native_test_evict")
+fn evict(path: String) -> Nil
+
+/// Reading and sending a file that is not in the page cache: on the
+/// runtime's pool.
+pub fn not_cached_test() {
+  let path = path("not_cached")
+  let bytes = content(6_000_000)
+  let assert Ok(Nil) = file.write_file(path, bytes)
+  evict(path)
+  let assert Ok(opened) = file.open(path)
+  let assert Ok(read) = file.read(opened, at: 0, bytes: 6_000_000)
+  assert read == bytes
+  evict(path)
+  let #(server, client) = pair()
+  let reply = process.new_subject()
+  let assert Ok(_) =
+    tcp_test.start_with(client, fn(client) {
+      process.send(reply, tcp.receive_exact(client, 6_000_000, 10_000))
+    })
+  let assert Ok(Nil) = tcp.send_file(server, opened, at: 0, bytes: 6_000_000)
+  let assert Ok(Ok(received)) = process.receive(reply, 10_000)
+  assert received == bytes
+  tcp.close(server)
+  file.close(opened)
+  let assert Ok(Nil) = file.delete(path)
+}

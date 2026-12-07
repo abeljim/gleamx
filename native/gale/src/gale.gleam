@@ -20,7 +20,9 @@
 //// }
 //// ```
 
+import gale/internal/date
 import gale/internal/http as message
+import gale/internal/mime
 import gale/internal/websocket as frame
 import gleam/bit_array
 import gleam/bytes_tree.{type BytesTree}
@@ -218,6 +220,220 @@ pub fn send_file(
       file.close(source)
       Error(error)
     }
+  }
+}
+
+/// The response to `request` with the file at `path`, as a static file
+/// server makes it:
+///
+/// - Its `content-type` from its extension (see `mime_type`), with
+///   `last-modified`, an `etag` (of its size and modification time) and
+///   `accept-ranges: bytes`.
+/// - 304 Not Modified when the request's `if-none-match` or
+///   `if-modified-since` says the client has it already (GET and HEAD).
+/// - A `range` of it (`bytes=0-99`, `bytes=100-`, `bytes=-100`) with 206
+///   Partial Content, unless `if-range` says it changed since (GET; a
+///   request for several ranges gets the whole file), or 416 Range Not
+///   Satisfiable.
+/// - 404 when there is no regular file at `path` (a directory, say), 403
+///   when it may not be read.
+///
+/// `path` must be one the client may read: a request's path joined to a
+/// directory's can go out of it with `..` segments.
+pub fn serve_file(
+  request: Request(body),
+  path: String,
+) -> Response(ResponseData) {
+  case file.open(path) {
+    Error(file.NotFound) | Error(file.IsDirectory) -> plain(404, "Not Found")
+    Error(file.PermissionDenied) -> plain(403, "Forbidden")
+    Error(_) -> plain(500, "Internal Server Error")
+    Ok(source) ->
+      case file.info(source) {
+        Ok(file.FileInfo(size:, kind: file.RegularFile, modified:)) ->
+          serve_open_file(request, path, source, size, modified)
+        Ok(_) -> {
+          file.close(source)
+          plain(404, "Not Found")
+        }
+        Error(_) -> {
+          file.close(source)
+          plain(500, "Internal Server Error")
+        }
+      }
+  }
+}
+
+/// The media type of the file at `path`, from its extension, as
+/// `serve_file` gives it (`application/octet-stream` when it is not
+/// known): `text/html; charset=utf-8` for `index.html`, `image/png` for
+/// `logo.png`...
+pub fn mime_type(path: String) -> String {
+  mime.of(path)
+}
+
+fn serve_open_file(
+  request: Request(body),
+  path: String,
+  source: file.File,
+  size: Int,
+  modified: Int,
+) -> Response(ResponseData) {
+  let etag =
+    "\""
+    <> string.lowercase(int.to_base16(modified))
+    <> "-"
+    <> string.lowercase(int.to_base16(size))
+    <> "\""
+  let headers = [
+    #("last-modified", date.format(modified)),
+    #("etag", etag),
+    #("accept-ranges", "bytes"),
+  ]
+  let fetch = request.method == http.Get || request.method == http.Head
+  case fetch && not_modified(request, etag, modified) {
+    True -> {
+      file.close(source)
+      response.Response(304, headers, Bytes(bytes_tree.new()))
+    }
+    False -> {
+      let size_text = int.to_string(size)
+      case requested_range(request, etag, modified, size) {
+        WholeFile ->
+          response.Response(
+            200,
+            [#("content-type", mime.of(path)), ..headers],
+            File(file: source, offset: 0, length: size),
+          )
+        PartOfFile(first:, last:) ->
+          response.Response(
+            206,
+            [
+              #(
+                "content-range",
+                "bytes "
+                  <> int.to_string(first)
+                  <> "-"
+                  <> int.to_string(last)
+                  <> "/"
+                  <> size_text,
+              ),
+              #("content-type", mime.of(path)),
+              ..headers
+            ],
+            File(file: source, offset: first, length: last - first + 1),
+          )
+        Unsatisfiable -> {
+          file.close(source)
+          response.Response(
+            416,
+            [#("content-range", "bytes */" <> size_text), ..headers],
+            Bytes(bytes_tree.new()),
+          )
+        }
+      }
+    }
+  }
+}
+
+fn plain(status: Int, text: String) -> Response(ResponseData) {
+  response.Response(
+    status,
+    [#("content-type", "text/plain; charset=utf-8")],
+    Bytes(bytes_tree.from_string(text)),
+  )
+}
+
+/// Whether the client has the file already (RFC 9110 13.2.2): its
+/// `if-none-match` has the file's tag, or else its `if-modified-since` is
+/// not before the file's modification.
+fn not_modified(request: Request(body), etag: String, modified: Int) -> Bool {
+  case request.get_header(request, "if-none-match") {
+    Ok(tags) ->
+      string.trim(tags) == "*"
+      || string.split(tags, ",")
+      |> list.any(fn(tag) { weak(string.trim(tag)) == weak(etag) })
+    Error(Nil) ->
+      case request.get_header(request, "if-modified-since") {
+        Ok(since) ->
+          case date.parse(since) {
+            Ok(since) -> modified <= since
+            Error(Nil) -> False
+          }
+        Error(Nil) -> False
+      }
+  }
+}
+
+/// An entity tag without its weakness.
+fn weak(tag: String) -> String {
+  case tag {
+    "W/" <> tag -> tag
+    _ -> tag
+  }
+}
+
+type RequestedRange {
+  WholeFile
+  PartOfFile(first: Int, last: Int)
+  Unsatisfiable
+}
+
+/// The part of the file a GET request asks for (RFC 9110 14.2): a single
+/// range of bytes, if `if-range` (when there is one) has the file's tag or
+/// modification time.
+fn requested_range(
+  request: Request(body),
+  etag: String,
+  modified: Int,
+  size: Int,
+) -> RequestedRange {
+  let unchanged = case request.get_header(request, "if-range") {
+    Error(Nil) -> True
+    Ok("\"" <> _ as tag) -> tag == etag
+    Ok("W/" <> _) -> False
+    Ok(since) -> date.parse(since) == Ok(modified)
+  }
+  case request.method, request.get_header(request, "range") {
+    http.Get, Ok(range) if unchanged ->
+      case string.split_once(string.trim(range), "=") {
+        Ok(#(unit, spec)) ->
+          case string.lowercase(string.trim(unit)) {
+            "bytes" -> byte_range(string.trim(spec), size)
+            _ -> WholeFile
+          }
+        Error(Nil) -> WholeFile
+      }
+    _, _ -> WholeFile
+  }
+}
+
+fn byte_range(spec: String, size: Int) -> RequestedRange {
+  case string.contains(spec, ","), string.split_once(spec, "-") {
+    // Several ranges: the whole file, which a server may send instead.
+    True, _ -> WholeFile
+    False, Ok(#("", suffix)) ->
+      case int.parse(suffix) {
+        Ok(length) if length > 0 && size > 0 ->
+          PartOfFile(first: int.max(size - length, 0), last: size - 1)
+        Ok(length) if length >= 0 -> Unsatisfiable
+        _ -> WholeFile
+      }
+    False, Ok(#(first, last)) ->
+      case int.parse(first), last {
+        Ok(first), "" if first >= 0 && first < size ->
+          PartOfFile(first:, last: size - 1)
+        Ok(first), "" if first >= 0 -> Unsatisfiable
+        Ok(first), _ ->
+          case int.parse(last) {
+            Ok(last) if first >= 0 && last >= first && first < size ->
+              PartOfFile(first:, last: int.min(last, size - 1))
+            Ok(last) if first >= 0 && last >= first -> Unsatisfiable
+            _ -> WholeFile
+          }
+        Error(Nil), _ -> WholeFile
+      }
+    False, Error(Nil) -> WholeFile
   }
 }
 

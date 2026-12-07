@@ -90,8 +90,8 @@ pub fn send(on socket: Socket, bytes data: BitArray) -> Result(Nil, TcpError) {
 /// it takes: on Linux, with `sendfile`, from the system's page cache to the
 /// socket without copying them. An error if the file has fewer bytes.
 ///
-/// The file's bytes that are not in the page cache are read from the disk
-/// without letting other processes run on the scheduler meanwhile.
+/// Parts of the file that are not in the page cache are sent by a thread of
+/// the runtime's pool, which waits for the disk instead of the scheduler.
 pub fn send_file(
   on socket: Socket,
   file source: File,

@@ -37,6 +37,10 @@ pub fn main() {
 - Responses: `Bytes`, `Chunked` from a `Yielder` (sent as they are
   made), or a file's bytes (`send_file(path, offset:, limit:)`, like
   mist's), sent with `sendfile` over HTTP.
+- Static files: `serve_file(request, path)` answers with a file, its
+  `content-type` from its extension (`mime_type`), `last-modified` and
+  `etag`, 304 Not Modified for conditional requests, and `range` requests
+  (206 Partial Content, or 416).
 - WebSockets: `websocket(request:, on_init:, handler:, on_close:)` runs one
   in the connection's process, with text, binary and custom messages
   (selected with the selector `on_init` gives), fragments, pings and
@@ -47,4 +51,5 @@ Not yet: idle connection timeouts, HTTP/2.
 
 `gleam run -m bench/hello` serves "Hello, World!" on port 4000, for HTTP
 benchmarks such as `wrk -t8 -c256 http://127.0.0.1:4000/`; `bench/files`
-serves files (`/small`, 1 KiB, and `/large`, 1 MiB) the same way.
+serves files (`/small`, 1 KiB, `/medium`, 64 KiB, and `/large`, 1 MiB)
+with `serve_file` the same way.

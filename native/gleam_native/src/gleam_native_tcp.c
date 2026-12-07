@@ -25,6 +25,7 @@
 #if defined(__linux__)
 #include <pthread.h>
 #include <sys/sendfile.h>
+#include <sys/syscall.h>
 #endif
 
 #if defined(MSG_NOSIGNAL)
@@ -442,11 +443,117 @@ static ssize_t send_file_chunk(int fd, int in, int64_t *offset, size_t count, ui
   return sent;
 }
 
+/* Whether the bytes [offset, offset + count) of the file `in` are all in
+ * the page cache, so that sending them does not wait for the disk: asked
+ * without waiting with cachestat(2) (Linux 6.5). 0 when it is not known. */
+#if defined(__linux__)
+#ifndef SYS_cachestat
+#define SYS_cachestat 451
+#endif
+struct gleam_cachestat_range {
+  uint64_t offset;
+  uint64_t length;
+};
+struct gleam_cachestat {
+  uint64_t cached, dirty, writeback, evicted, recently_evicted;
+};
+static int cachestat_missing; /* atomic */
+#endif
+
+static int cached(int in, int64_t offset, size_t count) {
+#if defined(__linux__)
+  if (__atomic_load_n(&cachestat_missing, __ATOMIC_RELAXED)) {
+    return 0;
+  }
+  static long page_size;
+  if (page_size == 0) {
+    page_size = sysconf(_SC_PAGESIZE);
+  }
+  struct gleam_cachestat_range range = {(uint64_t)offset, (uint64_t)count};
+  struct gleam_cachestat status;
+  if (syscall(SYS_cachestat, in, &range, &status, 0) != 0) {
+    if (errno == ENOSYS || errno == EPERM) {
+      __atomic_store_n(&cachestat_missing, 1, __ATOMIC_RELAXED);
+    }
+    return 0;
+  }
+  uint64_t first = (uint64_t)offset / (uint64_t)page_size;
+  uint64_t end = ((uint64_t)offset + count + (uint64_t)page_size - 1) / (uint64_t)page_size;
+  return status.cached >= end - first;
+#else
+  (void)in;
+  (void)offset;
+  (void)count;
+  return 0;
+#endif
+}
+
+/* A chunk sent on the runtime's pool, with descriptors of its own: the
+ * process can be killed, and its handles closed, while it is sent. */
+typedef struct {
+  int fd, in;
+  int64_t offset;
+  size_t count;
+  ssize_t sent;
+  int error;
+  uint8_t *buffer;
+} send_job;
+
+static void send_job_run(void *data) {
+  send_job *job = (send_job *)data;
+  job->sent = send_file_chunk(job->fd, job->in, &job->offset, job->count, &job->buffer);
+  job->error = errno;
+}
+
+static void send_job_free(void *data) {
+  send_job *job = (send_job *)data;
+  close(job->fd);
+  close(job->in);
+  free(job->buffer);
+  free(job);
+}
+
+/* send_file_chunk, on the pool. */
+static ssize_t send_file_chunk_blocking(int fd, int in, int64_t *offset, size_t count) {
+  send_job *job = (send_job *)calloc(1, sizeof(send_job));
+  if (job == NULL) {
+    abort();
+  }
+  job->fd = dup(fd);
+  job->in = dup(in);
+  if (job->fd < 0 || job->in < 0) {
+    int error = errno;
+    if (job->fd >= 0) {
+      close(job->fd);
+    }
+    if (job->in >= 0) {
+      close(job->in);
+    }
+    free(job);
+    errno = error;
+    return -1;
+  }
+  job->offset = *offset;
+  job->count = count;
+  gleam_rt_blocking(send_job_run, send_job_free, job);
+  ssize_t sent = job->sent;
+  int error = job->error;
+  *offset = job->offset;
+  send_job_free(job);
+  errno = error;
+  return sent;
+}
+
+/* How much of a file is sent at a time: what is not in the page cache is
+ * sent on the pool, a chunk at a time. */
+#define SEND_FILE_CHUNK ((int64_t)4 << 20)
+
 /* send_file(socket, file, offset, count): Result(Nil, TcpError). Sends
  * `count` bytes of the file (a handle of gleam/native/file) from `offset`,
  * with sendfile(2) on Linux: from the page cache to the socket without
- * copying them. Pages not in the cache are read by this thread, which then
- * waits for the disk. */
+ * copying them. A chunk whose pages are not all in the cache is sent by a
+ * thread of the runtime's pool, which waits for the disk instead of the
+ * scheduler. */
 gleam_value gleam_native_tcp_send_file(gleam_value socket, gleam_value file, gleam_value offset,
                                        gleam_value count) {
   int64_t handle = gleam_int_value(socket);
@@ -469,9 +576,10 @@ gleam_value gleam_native_tcp_send_file(gleam_value socket, gleam_value file, gle
       result = gleam_error(failed("the file is closed"));
       break;
     }
-    size_t chunk = left < ((int64_t)1 << 30) ? (size_t)left : (size_t)1 << 30;
+    size_t chunk = (size_t)(left < SEND_FILE_CHUNK ? left : SEND_FILE_CHUNK);
     int64_t before = at;
-    ssize_t n = send_file_chunk(fd, in, &at, chunk, &buffer);
+    ssize_t n = cached(in, at, chunk) ? send_file_chunk(fd, in, &at, chunk, &buffer)
+                                      : send_file_chunk_blocking(fd, in, &at, chunk);
     if (n > 0) {
       left -= at - before;
       continue;

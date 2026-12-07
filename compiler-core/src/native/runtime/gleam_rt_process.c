@@ -549,8 +549,8 @@ typedef struct gleam_process {
   message **last;    /* the `next` of the last one, or &messages */
   uint64_t wait;     /* atomic: the number of its current wait, for timers */
   void *job;         /* its blocking call (gleam_rt_blocking), or NULL */
-  int wait_fd;       /* the descriptor it waits for (under io_lock), or -1 */
-  id_set handles;    /* the descriptors of its handles (under io_lock) */
+  int wait_fd;       /* atomic: the descriptor it waits for, or -1 */
+  id_set handles;    /* the descriptors of its handles (under its lock) */
 
   /* Under its slot's lock: */
   uint32_t state;    /* atomic: PROCESS_* */

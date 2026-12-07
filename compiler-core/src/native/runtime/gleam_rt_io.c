@@ -37,10 +37,14 @@
  *   for other messages at once, like Erlang's `{active, once}` sockets. The
  *   request takes the descriptor's reader's place until the message is
  *   sent, and counts as a process waiting for I/O.
- * - `io_lock` locks the descriptors, the handles and the closes, and is
- *   taken before a process's lock, never after. The descriptors' table
- *   never moves (it grows a page at a time), so that a handle's descriptor
- *   is found without the lock (gleam_rt_handle_fd): a handle's generation
+ * - Each descriptor has its lock, taken before a process's lock, never
+ *   after, and never with another descriptor's: processes waiting for
+ *   different descriptors, or opening and closing them, do not wait for
+ *   each other. A process's handles (the set of their descriptors) are
+ *   under its lock. The closes waiting are under `close_lock`, taken after
+ *   a descriptor's or alone. The descriptors' table never moves (it grows
+ *   a page at a time, under `table_lock`), so that a handle's descriptor
+ *   is found without a lock (gleam_rt_handle_fd): a handle's generation
  *   and owner are written atomically.
  */
 #include <fcntl.h>
@@ -78,9 +82,10 @@ typedef struct {
   uint64_t owner; /* the process owning its handle, or NO_PROCESS */
   void *data;     /* attached to its handle (gleam_rt_handle_attach) */
   void (*release)(void *data);
+  spinlock lock; /* the fields above */
 } descriptor;
 
-static spinlock io_lock = SPINLOCK_INIT;
+static spinlock table_lock = SPINLOCK_INIT; /* making the table's pages */
 static size_t io_waiters; /* atomic: processes in gleam_rt_wait_fd */
 
 /* The descriptors' table: pages of descriptors, made as descriptors with
@@ -90,10 +95,10 @@ static size_t io_waiters; /* atomic: processes in gleam_rt_wait_fd */
 #define DESCRIPTOR_PAGE_SIZE ((size_t)1 << DESCRIPTOR_PAGE_BITS)
 #define DESCRIPTOR_PAGES (((size_t)1 << 26) >> DESCRIPTOR_PAGE_BITS)
 static descriptor *descriptor_pages[DESCRIPTOR_PAGES]; /* atomic */
-static size_t descriptor_count; /* descriptors [0 .. descriptor_count) exist */
+static size_t descriptor_count; /* atomic: [0 .. descriptor_count) exist */
 
 /* The descriptor `fd`, or NULL if its page was never made (it was never
- * used). Without io_lock: its fields may be changing. */
+ * used). Unlocked: its fields may be changing. */
 static descriptor *descriptor_peek(int fd) {
   if (fd < 0 || (size_t)fd >= DESCRIPTOR_PAGES * DESCRIPTOR_PAGE_SIZE) {
     return NULL;
@@ -103,30 +108,46 @@ static descriptor *descriptor_peek(int fd) {
   return page == NULL ? NULL : &page[(size_t)fd & (DESCRIPTOR_PAGE_SIZE - 1)];
 }
 
-/* The descriptor `fd`, io_lock held. */
+/* The descriptor `fd`, its page made if needed. */
 static descriptor *descriptor_of(int fd) {
   descriptor *d = descriptor_peek(fd);
   if (d != NULL) {
     return d;
   }
   size_t index = (size_t)fd >> DESCRIPTOR_PAGE_BITS;
-  if (index >= DESCRIPTOR_PAGES) {
+  if (fd < 0 || index >= DESCRIPTOR_PAGES) {
     fputs("error: a file descriptor's number is too high for the runtime\n", stderr);
     abort();
   }
-  descriptor *page = (descriptor *)malloc(DESCRIPTOR_PAGE_SIZE * sizeof(descriptor));
-  if (page == NULL) {
-    out_of_memory();
+  spin_lock(&table_lock);
+  d = descriptor_peek(fd);
+  if (d == NULL) {
+    descriptor *page = (descriptor *)malloc(DESCRIPTOR_PAGE_SIZE * sizeof(descriptor));
+    if (page == NULL) {
+      out_of_memory();
+    }
+    for (size_t i = 0; i < DESCRIPTOR_PAGE_SIZE; i++) {
+      page[i] = (descriptor){NO_PROCESS, 0,    NO_PROCESS, 0,   0,
+                             0,          NO_PROCESS, NULL, NULL, SPINLOCK_INIT};
+    }
+    __atomic_store_n(&descriptor_pages[index], page, __ATOMIC_RELEASE);
+    if ((index + 1) * DESCRIPTOR_PAGE_SIZE > __atomic_load_n(&descriptor_count, __ATOMIC_RELAXED)) {
+      __atomic_store_n(&descriptor_count, (index + 1) * DESCRIPTOR_PAGE_SIZE, __ATOMIC_RELEASE);
+    }
+    d = &page[(size_t)fd & (DESCRIPTOR_PAGE_SIZE - 1)];
   }
-  for (size_t i = 0; i < DESCRIPTOR_PAGE_SIZE; i++) {
-    page[i] = (descriptor){NO_PROCESS, 0, NO_PROCESS, 0, 0, 0, NO_PROCESS, NULL, NULL};
-  }
-  __atomic_store_n(&descriptor_pages[index], page, __ATOMIC_RELEASE);
-  if ((index + 1) * DESCRIPTOR_PAGE_SIZE > descriptor_count) {
-    descriptor_count = (index + 1) * DESCRIPTOR_PAGE_SIZE;
-  }
-  return &page[(size_t)fd & (DESCRIPTOR_PAGE_SIZE - 1)];
+  spin_unlock(&table_lock);
+  return d;
 }
+
+/* The descriptor `fd`, locked. */
+static descriptor *descriptor_lock(int fd) {
+  descriptor *d = descriptor_of(fd);
+  spin_lock(&d->lock);
+  return d;
+}
+
+static void descriptor_unlock(descriptor *d) { spin_unlock(&d->lock); }
 
 #if IO_EPOLL
 static int epoll_fd = -1;
@@ -189,9 +210,9 @@ static uint64_t epoll_tag(int fd, uint32_t generation) {
 }
 #endif
 
-/* Gets the poller to watch `fd` for what processes wait for, io_lock held.
- * Returns 0 if it cannot (epoll cannot watch regular files, which are
- * always ready). */
+/* Gets the poller to watch `fd` for what processes wait for, its lock
+ * held. Returns 0 if it cannot (epoll cannot watch regular files, which
+ * are always ready). */
 static int descriptor_watch(int fd) {
   descriptor *d = descriptor_of(fd);
 #if IO_EPOLL
@@ -209,9 +230,13 @@ static int descriptor_watch(int fd) {
 #else
   io_init();
   uint32_t before = d->registered;
-  d->registered = (d->reader != NO_PROCESS ? GLEAM_RT_READABLE : 0) |
-                  (d->writer != NO_PROCESS ? GLEAM_RT_WRITABLE : 0);
-  if ((d->registered & ~before) != 0 && __atomic_load_n(&poll_waiting, __ATOMIC_ACQUIRE)) {
+  uint32_t now = (d->reader != NO_PROCESS ? GLEAM_RT_READABLE : 0) |
+                 (d->writer != NO_PROCESS ? GLEAM_RT_WRITABLE : 0);
+  /* The poller sets poll_waiting before reading what to watch, and this
+   * writes it before reading poll_waiting (both sequentially consistent):
+   * either the poller watches it, or it is woken to. */
+  __atomic_store_n(&d->registered, now, __ATOMIC_SEQ_CST);
+  if ((now & ~before) != 0 && __atomic_load_n(&poll_waiting, __ATOMIC_SEQ_CST)) {
     /* poll() watches what was waited for when it started. */
     io_wake_poller();
   }
@@ -220,14 +245,14 @@ static int descriptor_watch(int fd) {
 }
 
 /* Wakes the process with id `id` waiting for `fd`, if it still is, into
- * `s`'s run queue (io_lock held). */
+ * `s`'s run queue (`fd`'s lock held). */
 static void wake_waiter(scheduler *s, uint64_t id, int fd) {
   gleam_process *process = process_lock(id);
   if (process == NULL) {
     return;
   }
   int wake = 0;
-  if (process->wait_fd == fd) {
+  if (__atomic_load_n(&process->wait_fd, __ATOMIC_RELAXED) == fd) {
     __atomic_store_n(&process->io_ready, 1, __ATOMIC_RELAXED);
     if (process->state == PROCESS_WAITING) {
       __atomic_store_n(&process->state, PROCESS_RUNNABLE, __ATOMIC_RELAXED);
@@ -241,7 +266,7 @@ static void wake_waiter(scheduler *s, uint64_t id, int fd) {
 }
 
 /* `fd` is ready for `events` (GLEAM_RT_*): wakes its waiters (or, with
- * epoll, remembers the events nobody waits for). io_lock held. */
+ * epoll, remembers the events nobody waits for). Its lock held. */
 static void descriptor_ready(scheduler *s, int fd, uint32_t events) {
   descriptor *d = descriptor_of(fd);
   uint64_t reader = NO_PROCESS, writer = NO_PROCESS, notify = 0;
@@ -280,7 +305,7 @@ static void descriptor_ready(scheduler *s, int fd, uint32_t events) {
 }
 
 /* Cancels the running process's request to be notified that `fd` is
- * readable, if there is one. io_lock held. */
+ * readable, if there is one. Its lock held. */
 static void notify_cancel(gleam_process *self, descriptor *d) {
   if (d->notify != 0 && d->reader == self->id) {
     d->reader = NO_PROCESS;
@@ -298,8 +323,7 @@ int gleam_rt_notify_fd(int fd, uint64_t tag) {
     struct pollfd poll_fd = {fd, POLLIN, 0};
     readable = poll(&poll_fd, 1, 0) > 0;
   }
-  spin_lock(&io_lock);
-  descriptor *d = descriptor_of(fd);
+  descriptor *d = descriptor_lock(fd);
   notify_cancel(self, d);
   if (tag == 0) {
 #if !IO_EPOLL
@@ -307,11 +331,11 @@ int gleam_rt_notify_fd(int fd, uint64_t tag) {
       descriptor_watch(fd);
     }
 #endif
-    spin_unlock(&io_lock);
+    descriptor_unlock(d);
     return 1;
   }
   if (d->reader != NO_PROCESS) {
-    spin_unlock(&io_lock);
+    descriptor_unlock(d);
     return -1; /* another process waits for it already */
   }
   if (!readable && (d->ready & GLEAM_RT_READABLE) == 0) {
@@ -319,36 +343,34 @@ int gleam_rt_notify_fd(int fd, uint64_t tag) {
     d->notify = tag;
     if (descriptor_watch(fd)) {
       __atomic_add_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
-      spin_unlock(&io_lock);
+      descriptor_unlock(d);
       return 1;
     }
-    d = descriptor_of(fd);
     d->reader = NO_PROCESS;
     d->notify = 0;
   }
   /* Readable, or it cannot be watched. */
   d->ready &= ~(uint32_t)GLEAM_RT_READABLE;
-  spin_unlock(&io_lock);
+  descriptor_unlock(d);
   deliver_self(self, GLEAM_MESSAGE_SUBJECT, tag, GLEAM_NIL);
   return 1;
 }
 
 int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
   gleam_process *self = this_process();
-  spin_lock(&io_lock);
-  descriptor *d = descriptor_of(fd);
+  descriptor *d = descriptor_lock(fd);
   if (events & GLEAM_RT_READABLE) {
     notify_cancel(self, d);
   }
   if (((events & GLEAM_RT_READABLE) && d->reader != NO_PROCESS) ||
       ((events & GLEAM_RT_WRITABLE) && d->writer != NO_PROCESS)) {
-    spin_unlock(&io_lock);
+    descriptor_unlock(d);
     return -1; /* another process waits for it already */
   }
   if (d->ready & events) {
     /* An edge came since the caller last tried. */
     d->ready &= ~events;
-    spin_unlock(&io_lock);
+    descriptor_unlock(d);
     return 1;
   }
   if (events & GLEAM_RT_READABLE) {
@@ -358,16 +380,15 @@ int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
     d->writer = self->id;
   }
   if (!descriptor_watch(fd)) {
-    d = descriptor_of(fd);
     d->reader = d->reader == self->id ? NO_PROCESS : d->reader;
     d->writer = d->writer == self->id ? NO_PROCESS : d->writer;
-    spin_unlock(&io_lock);
+    descriptor_unlock(d);
     return 1;
   }
-  self->wait_fd = fd;
+  __atomic_store_n(&self->wait_fd, fd, __ATOMIC_RELAXED);
   __atomic_store_n(&self->io_ready, 0, __ATOMIC_RELAXED);
   __atomic_add_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
-  spin_unlock(&io_lock);
+  descriptor_unlock(d);
   uint64_t deadline = timeout > 0 ? deadline_after(timeout) : 0;
   int timer_set = 0;
   while (!__atomic_load_n(&self->io_ready, __ATOMIC_RELAXED) && timeout != 0 &&
@@ -375,8 +396,7 @@ int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
     wait_once(self, deadline, WAIT_IO, &timer_set);
   }
   /* Timed out, or the descriptor closed (gleam_rt_handle_close). */
-  spin_lock(&io_lock);
-  d = descriptor_of(fd);
+  d = descriptor_lock(fd);
   if (d->reader == self->id) {
     d->reader = NO_PROCESS;
   }
@@ -389,19 +409,19 @@ int gleam_rt_wait_fd(int fd, unsigned events, int64_t timeout) {
   }
 #endif
   __atomic_sub_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
-  self->wait_fd = -1;
-  spin_unlock(&io_lock);
+  __atomic_store_n(&self->wait_fd, -1, __ATOMIC_RELAXED);
+  descriptor_unlock(d);
   wait_done(self);
   return (int)__atomic_load_n(&self->io_ready, __ATOMIC_RELAXED);
 }
 
 /* `process` exits while waiting for a descriptor. */
 static void io_forget(gleam_process *process) {
-  if (process->wait_fd < 0) {
+  int fd = __atomic_load_n(&process->wait_fd, __ATOMIC_RELAXED);
+  if (fd < 0) {
     return;
   }
-  spin_lock(&io_lock);
-  descriptor *d = descriptor_of(process->wait_fd);
+  descriptor *d = descriptor_lock(fd);
   if (d->reader == process->id) {
     d->reader = NO_PROCESS;
   }
@@ -410,12 +430,12 @@ static void io_forget(gleam_process *process) {
   }
 #if !IO_EPOLL
   if (d->registered) {
-    descriptor_watch(process->wait_fd);
+    descriptor_watch(fd);
   }
 #endif
   __atomic_sub_fetch(&io_waiters, 1, __ATOMIC_RELAXED);
-  process->wait_fd = -1;
-  spin_unlock(&io_lock);
+  __atomic_store_n(&process->wait_fd, -1, __ATOMIC_RELAXED);
+  descriptor_unlock(d);
 }
 
 /* --- The pool of threads for blocking calls ------------------------------- */
@@ -572,22 +592,25 @@ static void io_poll_locked(scheduler *s, int timeout) {
     uint32_t e = events[i].events;
     uint32_t ready = ((e & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) ? GLEAM_RT_READABLE : 0) |
                      ((e & (EPOLLOUT | EPOLLHUP | EPOLLERR)) ? GLEAM_RT_WRITABLE : 0);
-    spin_lock(&io_lock);
+    descriptor *d = descriptor_lock(fd);
     /* Unless it closed meanwhile. */
-    descriptor *d = descriptor_of(fd);
     if (d->registered && d->generation == generation) {
       descriptor_ready(s, fd, ready);
     }
-    spin_unlock(&io_lock);
+    descriptor_unlock(d);
   }
 #else
   static struct pollfd *fds;
   static size_t fds_capacity;
-  spin_lock(&io_lock);
+  if (timeout != 0) {
+    /* Before reading what to watch: see descriptor_watch. */
+    __atomic_store_n(&poll_waiting, 1, __ATOMIC_SEQ_CST);
+  }
+  size_t limit = __atomic_load_n(&descriptor_count, __ATOMIC_ACQUIRE);
   size_t count = 1;
-  for (size_t fd = 0; fd < descriptor_count; fd++) {
+  for (size_t fd = 0; fd < limit; fd++) {
     descriptor *d = descriptor_peek((int)fd);
-    count += d != NULL && d->registered != 0;
+    count += d != NULL && __atomic_load_n(&d->registered, __ATOMIC_SEQ_CST) != 0;
   }
   if (count > fds_capacity) {
     fds_capacity = 2 * count;
@@ -598,9 +621,9 @@ static void io_poll_locked(scheduler *s, int timeout) {
   }
   fds[0] = (struct pollfd){wake_pipe[0], POLLIN, 0};
   size_t n = 1;
-  for (size_t fd = 0; fd < descriptor_count; fd++) {
+  for (size_t fd = 0; fd < limit && n < count; fd++) {
     descriptor *d = descriptor_peek((int)fd);
-    uint32_t want = d == NULL ? 0 : d->registered;
+    uint32_t want = d == NULL ? 0 : __atomic_load_n(&d->registered, __ATOMIC_SEQ_CST);
     if (want != 0) {
       fds[n++] = (struct pollfd){(int)fd,
                                  (short)(((want & GLEAM_RT_READABLE) ? POLLIN : 0) |
@@ -608,10 +631,6 @@ static void io_poll_locked(scheduler *s, int timeout) {
                                  0};
     }
   }
-  if (timeout != 0) {
-    __atomic_store_n(&poll_waiting, 1, __ATOMIC_RELEASE);
-  }
-  spin_unlock(&io_lock);
   int ready = poll(fds, (nfds_t)n, timeout);
   __atomic_store_n(&poll_waiting, 0, __ATOMIC_RELAXED);
   if (ready <= 0) {
@@ -627,12 +646,12 @@ static void io_poll_locked(scheduler *s, int timeout) {
     }
     uint32_t ready = ((e & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) ? GLEAM_RT_READABLE : 0) |
                      ((e & (POLLOUT | POLLHUP | POLLERR | POLLNVAL)) ? GLEAM_RT_WRITABLE : 0);
-    spin_lock(&io_lock);
+    descriptor *d = descriptor_lock(fds[i].fd);
     /* Unless it closed meanwhile. */
-    if (descriptor_of(fds[i].fd)->registered) {
+    if (d->registered) {
       descriptor_ready(s, fds[i].fd, ready);
     }
-    spin_unlock(&io_lock);
+    descriptor_unlock(d);
   }
 #endif
 }
@@ -667,7 +686,7 @@ typedef struct {
   void (*release)(void *data);
 } pending_close;
 
-/* Under close_lock (taken after io_lock, or alone): a ring of the closes
+/* Under close_lock (taken after a descriptor's lock, or alone): a ring of the closes
  * waiting, oldest (lowest epoch) first, `closes_pending` long. */
 static spinlock close_lock = SPINLOCK_INIT;
 static pending_close *pending_closes;
@@ -684,7 +703,7 @@ static void close_now(int fd, void *data, void (*release)(void *data)) {
 }
 
 /* Closes `fd` and releases its handle's data once no thread can be using
- * them (see the top). io_lock held. Returns 1 if the close waits: the
+ * them (see the top). Its lock held. Returns 1 if the close waits: the
  * caller shuts a socket down then, so that its peer knows at once (after
  * unlocking: the descriptor is not closed before the running process
  * waits). */
@@ -764,8 +783,7 @@ static int64_t handle_id(int fd, uint32_t generation) {
 
 int64_t gleam_rt_handle_open(int fd) {
   gleam_process *self = this_process();
-  spin_lock(&io_lock);
-  descriptor *d = descriptor_of(fd);
+  descriptor *d = descriptor_lock(fd);
   __atomic_store_n(&d->generation, d->generation + 1, __ATOMIC_RELEASE);
 #if IO_EPOLL
   if (d->registered) {
@@ -778,17 +796,19 @@ int64_t gleam_rt_handle_open(int fd) {
   }
 #endif
   __atomic_store_n(&d->owner, self->id, __ATOMIC_RELEASE);
+  self_lock(self);
   id_set_add(&self->handles, (uint64_t)fd);
+  process_unlock(self);
   int64_t id = handle_id(fd, d->generation);
-  spin_unlock(&io_lock);
+  descriptor_unlock(d);
   return id;
 }
 
-/* The descriptor of an open handle, or -1. With io_lock held, or without
+/* The descriptor of an open handle, or -1. With its lock held, or without
  * it: a handle closing meanwhile can then be found open, but its
  * descriptor is not closed (nor its number reused) before the process
  * using it waits (see the top). */
-static int handle_fd_locked(int64_t handle) {
+static int handle_fd_of(int64_t handle) {
   int fd = (int)(uint32_t)handle;
   descriptor *d = handle < 0 ? NULL : descriptor_peek(fd);
   if (d == NULL) {
@@ -799,11 +819,27 @@ static int handle_fd_locked(int64_t handle) {
   return owner != NO_PROCESS && handle_id(fd, generation) == handle ? fd : -1;
 }
 
-int gleam_rt_handle_fd(int64_t handle) { return handle_fd_locked(handle); }
+int gleam_rt_handle_fd(int64_t handle) { return handle_fd_of(handle); }
+
+/* The descriptor of an open handle, locked, or NULL. */
+static descriptor *handle_lock(int64_t handle, int *fd) {
+  *fd = handle_fd_of(handle);
+  if (*fd < 0) {
+    return NULL;
+  }
+  descriptor *d = descriptor_lock(*fd);
+  if (handle_fd_of(handle) < 0) {
+    /* Closed meanwhile. */
+    descriptor_unlock(d);
+    *fd = -1;
+    return NULL;
+  }
+  return d;
+}
 
 /* Closes `fd`, the descriptor of an open handle: its waiters wake (and find
- * the handle closed). io_lock held, in a process. Returns what close_later
- * does. */
+ * the handle closed). Its lock held, in a process. Returns what
+ * close_later does. */
 static int descriptor_close(int fd) {
   descriptor *d = descriptor_of(fd);
   gleam_process *owner = process_lock(d->owner);
@@ -814,14 +850,13 @@ static int descriptor_close(int fd) {
   __atomic_store_n(&d->owner, NO_PROCESS, __ATOMIC_RELEASE);
   __atomic_store_n(&d->generation, d->generation + 1, __ATOMIC_RELEASE);
   descriptor_ready(this_process()->scheduler, fd, GLEAM_RT_READABLE | GLEAM_RT_WRITABLE);
-  d = descriptor_of(fd);
 #if IO_EPOLL
   if (d->registered) {
     struct epoll_event event = {0};
     epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, &event);
   }
 #endif
-  d->registered = 0;
+  __atomic_store_n(&d->registered, 0, __ATOMIC_RELAXED);
   d->ready = 0;
   void *data = d->data;
   void (*release)(void *) = d->release;
@@ -831,19 +866,19 @@ static int descriptor_close(int fd) {
 }
 
 int gleam_rt_handle_attach(int64_t handle, void *data, void (*release)(void *data)) {
-  spin_lock(&io_lock);
-  int fd = handle_fd_locked(handle);
-  if (fd >= 0) {
-    descriptor *d = descriptor_of(fd);
-    d->release = release;
-    __atomic_store_n(&d->data, data, __ATOMIC_RELEASE);
+  int fd;
+  descriptor *d = handle_lock(handle, &fd);
+  if (d == NULL) {
+    return 0;
   }
-  spin_unlock(&io_lock);
-  return fd >= 0;
+  d->release = release;
+  __atomic_store_n(&d->data, data, __ATOMIC_RELEASE);
+  descriptor_unlock(d);
+  return 1;
 }
 
 void *gleam_rt_handle_data(int64_t handle) {
-  int fd = handle_fd_locked(handle);
+  int fd = handle_fd_of(handle);
   return fd >= 0 ? __atomic_load_n(&descriptor_peek(fd)->data, __ATOMIC_ACQUIRE) : NULL;
 }
 
@@ -857,44 +892,59 @@ static void close_shutdown(int fd) {
 }
 
 int gleam_rt_handle_close(int64_t handle) {
-  spin_lock(&io_lock);
-  int fd = handle_fd_locked(handle);
-  int later = fd >= 0 && descriptor_close(fd);
-  spin_unlock(&io_lock);
+  int fd;
+  descriptor *d = handle_lock(handle, &fd);
+  if (d == NULL) {
+    return 0;
+  }
+  int later = descriptor_close(fd);
+  descriptor_unlock(d);
   if (later) {
     close_shutdown(fd);
   }
-  return fd >= 0;
+  return 1;
 }
 
 int gleam_rt_handle_give(int64_t handle, gleam_value pid) {
   gleam_process *self = this_process();
-  spin_lock(&io_lock);
-  int fd = handle_fd_locked(handle);
+  int fd;
+  descriptor *d = handle_lock(handle, &fd);
+  if (d == NULL) {
+    return 0;
+  }
   int given = 0;
-  if (fd >= 0 && descriptor_of(fd)->owner == self->id) {
+  if (d->owner == self->id) {
+    /* A process's handles are under its lock: one at a time. */
     gleam_process *to = process_lock(gleam_id_value(pid));
     if (to != NULL) {
-      id_set_remove(&self->handles, (uint64_t)fd);
       id_set_add(&to->handles, (uint64_t)fd);
-      __atomic_store_n(&descriptor_of(fd)->owner, to->id, __ATOMIC_RELEASE);
+      uint64_t to_id = to->id;
       process_unlock(to);
+      if (to_id != self->id) {
+        self_lock(self);
+        id_set_remove(&self->handles, (uint64_t)fd);
+        process_unlock(self);
+      }
+      __atomic_store_n(&d->owner, to_id, __ATOMIC_RELEASE);
       given = 1;
     }
   }
-  spin_unlock(&io_lock);
+  descriptor_unlock(d);
   return given;
 }
 
-/* `process` exits: its handles close. */
+/* `process` exits: its handles close. It is out of the table already, so
+ * no other process changes its handles now (closing one of them, another
+ * finds no owner to take it from). */
 static void handles_close(gleam_process *process) {
-  spin_lock(&io_lock);
   while (process->handles.count != 0) {
     int fd = (int)id_set_pop(&process->handles);
+    descriptor *d = descriptor_lock(fd);
     /* Unless closed meanwhile by another process. */
-    if (descriptor_of(fd)->owner == process->id && descriptor_close(fd)) {
+    int later = d->owner == process->id && descriptor_close(fd);
+    descriptor_unlock(d);
+    if (later) {
       close_shutdown(fd);
     }
   }
-  spin_unlock(&io_lock);
 }
